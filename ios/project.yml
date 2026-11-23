@@ -20,10 +20,6 @@ targets:
   LuchiOS:
     type: application
     platform: iOS
-    settings:
-      base:
-        CODE_SIGN_STYLE: Manual
-        PROVISIONING_PROFILE_SPECIFIER: REDACTED_PROFILE
     sources:
       - path: Sources
         excludes: [Broadcast]
@@ -64,6 +60,11 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGN_STYLE: Automatic
 
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.luch.ios
+        CODE_SIGN_STYLE: Manual
+        PROVISIONING_PROFILE_SPECIFIER: REDACTED_PROFILE
   LuchBroadcast:
     type: app-extension
     platform: iOS
