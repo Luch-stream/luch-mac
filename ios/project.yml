@@ -6,6 +6,9 @@ settings:
     # The team belongs in the project: passing it only on the command line left Xcode with
     # "Team: None" and no profile for the extension.
     DEVELOPMENT_TEAM: REDACTED_TEAM
+    # Xcode 26 splits the binary into a launcher plus a debug dylib. An app extension is loaded by
+    # class name, and the launcher cannot answer that, so the extension never registers.
+    ENABLE_DEBUG_DYLIB: NO
 options:
   bundleIdPrefix: dev.luch
   deploymentTarget:
@@ -21,9 +24,6 @@ targets:
       - path: Sources
         excludes: [Broadcast]
       - Assets.xcassets
-    dependencies:
-      - framework: Frameworks/opus.xcframework
-        embed: false
     dependencies:
       - framework: Frameworks/opus.xcframework
         embed: false
