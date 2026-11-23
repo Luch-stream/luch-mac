@@ -13,7 +13,12 @@ enum BroadcastStarter {
             "port": NSNumber(value: target.port),
             "name": target.name as NSString,
         ]
-        RPBroadcastActivityViewController.load { controller, _ in
+        RPBroadcastActivityViewController.load { controller, error in
+            // The sheet is empty when the system has no broadcast extension to offer; say so
+            // instead of presenting a blank page.
+            NSLog("Luch broadcast: load controller=%@ error=%@",
+                  controller == nil ? "nil" : "ok",
+                  error.map { $0.localizedDescription } ?? "none")
             guard let controller else { return }
             _ = setup
             controller.delegate = Delegate.shared
