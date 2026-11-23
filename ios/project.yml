@@ -3,9 +3,7 @@ settings:
   base:
     # Both targets call libopus from Swift; one project-level header keeps them equal.
     SWIFT_OBJC_BRIDGING_HEADER: Sources/OpusShim.h
-    # The team belongs in the project: passing it only on the command line left Xcode with
-    # "Team: None" and no profile for the extension.
-    DEVELOPMENT_TEAM: REDACTED_TEAM
+    # Signing comes from Local.xcconfig, which is not committed: no account details in the repo.
     # Xcode 26 splits the binary into a launcher plus a debug dylib. An app extension is loaded by
     # class name, and the launcher cannot answer that, so the extension never registers.
     ENABLE_DEBUG_DYLIB: NO
@@ -60,14 +58,19 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGN_STYLE: Automatic
 
+    configFiles:
+      Debug: Local.xcconfig
+      Release: Local.xcconfig
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.luch.ios
-        CODE_SIGN_STYLE: Manual
-        PROVISIONING_PROFILE_SPECIFIER: REDACTED_PROFILE
+        PROVISIONING_PROFILE_SPECIFIER: $(PROVISIONING_PROFILE_SPECIFIER_APP)
   LuchBroadcast:
     type: app-extension
     platform: iOS
+    configFiles:
+      Debug: Local.xcconfig
+      Release: Local.xcconfig
     sources: [Sources/SendCore, Sources/Broadcast]
     dependencies:
       - framework: Frameworks/opus.xcframework
@@ -78,7 +81,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.luch.ios.broadcast
         CODE_SIGN_STYLE: Manual
-        PROVISIONING_PROFILE_SPECIFIER: REDACTED_PROFILE
+        PROVISIONING_PROFILE_SPECIFIER: $(PROVISIONING_PROFILE_SPECIFIER_EXT)
         MARKETING_VERSION: "0.1"
         CURRENT_PROJECT_VERSION: "1"
         INFOPLIST_FILE: Broadcast/Info.plist
