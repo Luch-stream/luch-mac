@@ -85,3 +85,14 @@ targets:
         SWIFT_VERSION: "6.0"
         IPHONEOS_DEPLOYMENT_TARGET: "18.0"
         SWIFT_OBJC_BRIDGING_HEADER: Sources/OpusShim.h
+
+schemes:
+  LuchiOS:
+    build:
+      targets:
+        LuchiOS: all
+        LuchBroadcast: all
+    run:
+      config: Debug
+    archive:
+      config: Release
