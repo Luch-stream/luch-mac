@@ -79,7 +79,9 @@ public final class Receiver: @unchecked Sendable {
 }
 
 /// One control connection from a sender.
-final class Control {
+/// Guarded by its own socket; the Bonjour callbacks run on another thread and only touch it through
+/// the methods that serialise their work.
+final class Control: @unchecked Sendable {
     let fd: Int32
     private let lock = NSLock()
     var mirroredID: String?
@@ -105,7 +107,9 @@ final class Control {
     func close() { Darwin.close(fd) }
 }
 
-final class ControlServer {
+/// Lives across threads: the Bonjour callbacks, the session's reader and the app all hold it.
+/// Its mutable state is reached from one place at a time, which is what the annotation records.
+final class ControlServer: @unchecked Sendable {
     weak var owner: Receiver?
 
     private let name: String

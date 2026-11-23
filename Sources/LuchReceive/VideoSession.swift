@@ -11,7 +11,9 @@ public protocol VideoSink: AnyObject {
     func flush()
 }
 
-public final class VideoSession {
+/// Its reader thread and the control server both hold it; the socket and the decoder are the only
+/// shared state and they are touched in one order.
+public final class VideoSession: @unchecked Sendable {
     public let videoPort: UInt16
     public let audioPort: UInt16
     public private(set) var decoderName = "VideoToolbox"

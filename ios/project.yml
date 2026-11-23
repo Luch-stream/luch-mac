@@ -3,6 +3,9 @@ settings:
   base:
     # Both targets call libopus from Swift; one project-level header keeps them equal.
     SWIFT_OBJC_BRIDGING_HEADER: Sources/OpusShim.h
+    # The team belongs in the project: passing it only on the command line left Xcode with
+    # "Team: None" and no profile for the extension.
+    DEVELOPMENT_TEAM: REDACTED_TEAM
 options:
   bundleIdPrefix: dev.luch
   deploymentTarget:

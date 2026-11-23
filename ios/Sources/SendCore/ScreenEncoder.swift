@@ -6,7 +6,8 @@ import CoreVideo
 import Foundation
 import VideoToolbox
 
-final class ScreenEncoder {
+/// The capture thread owns it and VideoToolbox calls back on its own queue; nothing else touches it.
+final class ScreenEncoder: @unchecked Sendable {
     /// The codec agreed with the receiver; a session that will not start falls back to the other.
     enum Codec { case hevc, avc }
 

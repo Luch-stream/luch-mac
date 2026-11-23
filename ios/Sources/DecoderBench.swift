@@ -15,8 +15,10 @@ enum DecoderBench {
     /// The first frames include the decoder warming up; they are not counted.
     private static let warmup = 5
 
-    private static let lock = NSLock()
-    private static var running = false
+    /// An unfair lock rather than NSLock: this code runs inside an async task, where NSLock's
+    /// methods are unavailable.
+    private static let lock = Mutex()
+    nonisolated(unsafe) private static var running = false
 
     /// Runs the measurement off the main thread and stores the result. Skips when it is already
     /// running; the caller decides when the device is idle.
