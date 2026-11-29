@@ -20,7 +20,7 @@ public enum Plain {
         ("busy", " is busy\\b"),
         // A group: the receiver plays something of this Mac's already, or cannot decode the group's picture.
         ("playingHere", " is playing already\\b"),
-        ("codec", "cannot decode HEVC"),
+        ("codec", "cannot decode (HEVC|AV1)"),
         ("already", "already (mirroring|connected)"),
         ("update", ": update it\\b|cannot \\w+ yet: update"),
         ("unreachable", "went away|did not answer| is not connected|channel closed|timed out|connection refused|no route to host"
