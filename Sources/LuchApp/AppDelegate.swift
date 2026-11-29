@@ -14,7 +14,8 @@ import LuchTV
 import LuchWeb
 import ServiceManagement
 
-final class Preferences {
+/// `@unchecked Sendable`: the only stored property is `UserDefaults`, documented thread-safe.
+final class Preferences: @unchecked Sendable {
     static let shared = Preferences()
     private let defaults = UserDefaults.standard
 
@@ -91,7 +92,9 @@ final class Preferences {
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+/// `@unchecked Sendable`: an AppKit object whose state is touched on the main thread; the background closures it
+/// starts hop back with `DispatchQueue.main.async` before touching the menu or a window.
+final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
     private var statusItem: NSStatusItem!
     let menu = NSMenu()
     private let discovery = Discovery()
@@ -141,7 +144,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.button?.toolTip = "Luch"
         statusItem.menu = menu
         menu.delegate = self
-        setUpShowFiles(statusItem.button)
+        MainActor.assumeIsolated { setUpShowFiles(statusItem.button) } // launch is on the main thread
 
         discovery.onUpdate = { [weak self] in
             DispatchQueue.main.async { self?.refreshReceivers() }
@@ -201,9 +204,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let answer = self.together.intercept(request) { return answer }
             if Self.reportCommands.contains(request["cmd"] as? String ?? "") { return self.handleReport(request) }
             if Self.autoReportCommands.contains(request["cmd"] as? String ?? "") {
-                var answer: [String: Any] = [:]
-                DispatchQueue.main.sync { answer = self.handleAutoReports(request) }
-                return answer
+                return onMain(request) { self.handleAutoReports($0) }
             }
             // What waits for a receiver's answer runs here, on the socket's thread, not on the main one.
             if WebReceiver.commands.contains(request["cmd"] as? String ?? "") { return webReceiver.handle(request) }
@@ -221,10 +222,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 DispatchQueue.main.sync { listed = self.receivers }
                 return self.finding.handle(request, receivers: listed)
             }
-            var response: [String: Any] = [:]
             // The socket thread must not touch AppKit state directly.
-            DispatchQueue.main.sync { response = self.handleLocal(request) }
-            return response
+            return onMain(request) { self.handleLocal($0) }
         }
         do {
             try server.start()
@@ -234,6 +233,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Runs `work` on the main thread and waits for its answer. A request and an answer are JSON dictionaries, which are
+    /// not Sendable: each is handed over through `Handoff` (one write, read under its lock), not shared.
+    private func onMain(_ request: [String: Any],
+                        _ work: @escaping @Sendable @MainActor ([String: Any]) -> [String: Any]) -> [String: Any] {
+        let asked = Handoff<[String: Any]>()
+        let answered = Handoff<[String: Any]>()
+        asked.set(request)
+        DispatchQueue.main.sync {
+            if let request = asked.value { answered.set(work(request)) }
+        }
+        return answered.value ?? ["error": "no answer"]
+    }
+
+    /// Main-actor bound: its one caller is the local server's hop to the main thread, and it builds menu state.
+    @MainActor
     private func handleLocal(_ request: [String: Any]) -> [String: Any] {
         switch request["cmd"] as? String ?? "" {
         case "ping":
@@ -315,7 +329,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case "displays", "windows":
             return sources(request["cmd"] as? String ?? "")
         case "receive":
-            return MainActor.assumeIsolated { handleReceive(request) }
+            return handleReceive(request)
         default:
             return ["error": "unknown command"]
         }
@@ -980,14 +994,20 @@ extension AppDelegate {
 
     /// Off the main thread (it waits for the TV); a refusal is shown, not swallowed.
     func send(_ request: [String: Any], to r: Receiver) {
+        // A retry after pairing sends the same request again: it is handed over (a dictionary is not Sendable).
+        let asked = Handoff<[String: Any]>()
+        asked.set(request)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let self else { return }
+            guard let self, let request = asked.value else { return }
             let response = self.caster.run(request, on: r)
+            let error = response["error"] as? String
             DispatchQueue.main.async {
-                if let error = response["error"] as? String, error.contains("asks for pairing") {
+                if let error, error.contains("asks for pairing") {
                     // The window for the code comes with the pairing; this is done again once paired.
-                    self.pairPrompt.after(r.id) { self.send(request, to: r) }
-                } else if let error = response["error"] as? String, let words = Plain.problem(error) {
+                    self.pairPrompt.after(r.id) {
+                        if let request = asked.value { self.send(request, to: r) }
+                    }
+                } else if let error, let words = Plain.problem(error) {
                     let alert = NSAlert()
                     alert.messageText = r.name
                     alert.informativeText = words

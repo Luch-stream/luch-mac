@@ -62,7 +62,7 @@ let package = Package(
                           dependencies: ["LuchProto", "LuchNet", "LuchMedia", "LuchEngine", "LuchLocal", "LuchCast",
                                          "LuchPresent", "LuchFind", "LuchTV", "LuchWeb", "LuchReport", "LuchReceiveUI",
                                          "LuchCrash"],
-                          path: "Sources/LuchApp", swiftSettings: sender),
+                          path: "Sources/LuchApp"),
         .executableTarget(name: "luchctl", dependencies: ["LuchLocal"], path: "Sources/luchctl"),
         // The receiver alone, as its own app (Tools/make-viewer.sh).
         .executableTarget(name: "LuchViewer", dependencies: ["LuchProto", "LuchReceiveUI"],

@@ -17,7 +17,7 @@ final class Presenter {
     private var mirrorHold: AnyObject?
     private var mirrorGeneration = 0
     /// A 4h message over the mirroring session to that receiver; false when this Mac does not mirror to it.
-    var mirrorSend: ((_ receiver: String, _ msg: [String: Any]) -> Bool)?
+    var mirrorSend: (@Sendable (_ receiver: String, _ msg: [String: Any]) -> Bool)?
     /// The black screen changed (the menu follows it). Called on any thread.
     var onChange: (() -> Void)?
 

@@ -11,7 +11,9 @@ import LuchNet
 import LuchProto
 import LuchTV
 
-final class Together {
+/// `@unchecked Sendable`: menu and group state touched on the main thread; background work hops back with
+/// `DispatchQueue.main.async`.
+final class Together: @unchecked Sendable {
     static let commands: Set<String> = ["group", "group_add", "group_remove", "group_stats", "offset", "audio", "latency",
                                         "calibrate"]
 
@@ -356,7 +358,7 @@ final class Together {
         guard let g else {
             let can = candidates(receivers)
             menu.addItem(.run("Play on Several TVs…", enabled: can.count >= 2, symbol: "hifispeaker.2") { [weak self] in
-                self?.choose(from: can)
+                MainActor.assumeIsolated { self?.choose(from: can) } // a menu acts on the main thread
             })
             if !text.isEmpty { menu.addItem(.label(text)) }
             return
@@ -484,6 +486,8 @@ final class Together {
 
     /// The Play on Several TVs dialog: one of three ready choices, the TVs (all ticked), the picture's TV for "Screen
     /// Here, Sound There", and the timing under More Options. No roles or modes to understand.
+    /// Main-actor bound: it is built and run from the menu, on the main thread.
+    @MainActor
     private func choose(from receivers: [Receiver]) {
         var choice = GroupChoice(receivers.map { ($0.id, $0.name) })
         let alert = NSAlert()

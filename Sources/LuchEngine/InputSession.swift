@@ -145,11 +145,11 @@ public struct InputPermission: Sendable {
 /// The input part of an Engine's session: the gate across the screen's switches, a link per picture.
 public final class InputControl {
     /// Asks the person "May <receiver> control this Mac?" and calls back once, on any thread.
-    public typealias Ask = (_ receiver: String, _ devices: [String], _ reply: @escaping (InputAnswer) -> Void) -> Void
+    public typealias Ask = (_ receiver: String, _ devices: [String], _ reply: @escaping @Sendable (InputAnswer) -> Void) -> Void
 
     private let always: Bool
     private let ask: Ask
-    private let remember: (InputAnswer) -> Void
+    private let remember: @Sendable (InputAnswer) -> Void
     private let permission: InputPermission
     /// How long to wait for the switch in Settings once macOS has asked for it.
     private let permissionWait: TimeInterval
@@ -165,7 +165,7 @@ public final class InputControl {
     private var receiverCan = false
 
     /// `always`: the person said so for this receiver before. `remember` keeps an "always".
-    public init(always: Bool, ask: @escaping Ask, remember: @escaping (InputAnswer) -> Void,
+    public init(always: Bool, ask: @escaping Ask, remember: @escaping @Sendable (InputAnswer) -> Void,
                 permission: InputPermission = .system, permissionWait: TimeInterval = 60,
                 post: @escaping (MacInput) -> Void = InputPoster.post,
                 location: @escaping () -> CGPoint = InputPoster.location) {

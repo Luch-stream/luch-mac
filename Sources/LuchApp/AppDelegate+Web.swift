@@ -9,7 +9,9 @@ import LuchWeb
 /// Allowed browsers and the HTTPS identity live next to the control socket.
 let webReceiver = WebReceiver(dir: Home.support)
 /// The question on screen now, to take away when it is answered elsewhere or nobody answered in time.
-private var askingAbout: String?
+/// `nonisolated(unsafe)`: the main thread only — the menu's alert sets it, WebReceiver's callbacks reach it on the
+/// main queue.
+nonisolated(unsafe) private var askingAbout: String?
 
 extension AppDelegate {
     func startWebReceiver() {

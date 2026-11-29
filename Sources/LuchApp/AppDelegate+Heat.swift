@@ -20,8 +20,10 @@ extension Preferences {
 }
 
 /// The policy of the session now, and the receiver it is for (a new one starts from the person's settings).
-private var heat = HeatPolicy()
-private var heatReceiver: String?
+/// `nonisolated(unsafe)`: the main thread only — set in `beginMirror`, read each second from the stats that arrive on
+/// the main queue, and reset from the menu's Stop.
+nonisolated(unsafe) private var heat = HeatPolicy()
+nonisolated(unsafe) private var heatReceiver: String?
 
 extension AppDelegate {
     /// The person's options, lowered while the policy is applied to this receiver.

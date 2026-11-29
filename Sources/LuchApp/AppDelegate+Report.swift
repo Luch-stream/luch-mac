@@ -10,7 +10,8 @@ import LuchReport
 import LuchTV
 
 /// A report is being made: the menu item waits for it.
-private var reporting = false
+/// `nonisolated(unsafe)`: the main thread only — the menu action sets it, its completion on the main queue clears it.
+nonisolated(unsafe) private var reporting = false
 
 extension AppDelegate {
     static let reportCommands: Set<String> = ["make_report"]
@@ -44,12 +45,15 @@ extension AppDelegate {
 
     /// `luchctl report [--send]`: answered on the socket's thread, as the receivers (and the sending) take a while.
     func handleReport(_ request: [String: Any]) -> [String: Any] {
-        var input: ProblemReport.Input?
-        DispatchQueue.main.sync {
-            input = reportInput(what: request["what"] as? String ?? "", hide: request["keep_names"] as? Bool != true)
-        }
+        // The socket's thread asks the main one for what the report needs; the dictionary itself is not Sendable, so
+        // only the two words read from it are taken across.
+        let what = request["what"] as? String ?? ""
+        let hide = request["keep_names"] as? Bool != true
+        let asked = Handoff<ProblemReport.Input>()
+        DispatchQueue.main.sync { asked.set(reportInput(what: what, hide: hide)) }
         do {
-            let r = try ProblemReport.make(input!)
+            guard let input = asked.value else { return ["error": "the report's input did not arrive"] }
+            let r = try ProblemReport.make(input)
             log("report: \(r.file.path)")
             let dsn = ReportSender.configured()
             var out: [String: Any] = ["ok": true, "file": r.file.path, "description": r.description, "issue": r.issueURL,
@@ -110,11 +114,12 @@ extension AppDelegate {
         reporting = true
         refreshReceivers()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let made = Result { try ProblemReport.make(input) }
+            let made = Handoff<Result<ProblemReport.Result, Error>>()
+            made.set(Result { try ProblemReport.make(input) })
             DispatchQueue.main.async {
                 reporting = false
                 self?.refreshReceivers()
-                self?.showReport(made)
+                if let value = made.value { self?.showReport(value) }
             }
         }
     }
@@ -190,21 +195,23 @@ extension AppDelegate {
         bar.maxValue = 1
         alert.accessoryView = bar
         alert.addButton(withTitle: "Stop")
-        var out: Result<ReportSender.Sent, ReportError> = .failure(ReportError(ReportSender.stopped))
+        // Written by the upload's callback on the main thread and read here after the alert: a handoff, not a shared var.
+        let out = Handoff<Result<ReportSender.Sent, ReportError>>()
         // Ends this alert only: an answer after Stop must not end the next one.
-        var waiting = true
+        let waiting = Handoff<Bool>()
+        waiting.set(true)
         let upload = ReportSender.Upload(r, to: dsn)
         upload.start(progress: { p in DispatchQueue.main.async { bar.doubleValue = p } }) { result in
             DispatchQueue.main.async {
-                guard waiting else { return }
-                out = result
+                guard waiting.value == true else { return }
+                out.set(result)
                 NSApp.abortModal()
             }
         }
         NSApp.activate(ignoringOtherApps: true)
         if alert.runModal() == .alertFirstButtonReturn { upload.cancel() }
-        waiting = false
-        return out
+        waiting.set(false)
+        return out.value ?? .failure(ReportError(ReportSender.stopped))
     }
 
     private func showSent(_ s: ReportSender.Sent) {

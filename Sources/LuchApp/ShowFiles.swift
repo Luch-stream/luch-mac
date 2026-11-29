@@ -7,8 +7,11 @@ import LuchLocal
 import LuchNet
 import LuchTV
 
+// The services and the drop are AppKit's, called on the main thread: everything that draws their menus and alerts
+// is main-actor bound, as MacReceiver is (AppDelegate+Receive.swift).
+@MainActor
 extension AppDelegate {
-    /// Called once at launch with the menu bar icon.
+    /// Called once at launch with the menu bar icon, on the main thread.
     func setUpShowFiles(_ button: NSStatusBarButton?) {
         let service = ShowService { [weak self] files, verb in self?.showFiles(files, verbs: [verb]) }
         let drop = StatusDrop(accepts: FileShow.accepts) { [weak self] files in
@@ -76,12 +79,16 @@ extension AppDelegate {
 }
 
 /// An extension cannot keep them, and AppKit keeps neither the services provider nor a window delegate.
+/// Main-actor bound: both are made at launch on the main thread and only AppKit's main-thread callbacks reach them.
+@MainActor
 private enum ShowFilesHold {
     static var service: ShowService?
     static var drop: StatusDrop?
 }
 
 /// NSServices' NSMessage names: showOnTV and presentOnTV, each `name:userData:error:`.
+/// AppKit sends them on the main thread, and what runs from them draws menus and alerts: main-actor bound.
+@MainActor
 final class ShowService: NSObject {
     private let handle: ([String], ShowVerb) -> Void
     init(_ handle: @escaping ([String], ShowVerb) -> Void) { self.handle = handle }
@@ -101,6 +108,8 @@ final class ShowService: NSObject {
 }
 
 /// The menu bar icon's window takes file drops: its delegate gets them (NSWindow passes a drag on to its delegate).
+/// AppKit calls the delegate on the main thread, and it highlights the icon: main-actor bound.
+@MainActor
 final class StatusDrop: NSObject, NSWindowDelegate, NSDraggingDestination {
     private let accepts: ([String]) -> Bool
     private let dropped: ([String]) -> Void

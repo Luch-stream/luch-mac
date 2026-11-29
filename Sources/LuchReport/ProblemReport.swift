@@ -51,7 +51,7 @@ public enum ProblemReport {
         }
     }
 
-    public struct Result {
+    public struct Result: Sendable {
         public let file: URL
         /// A few lines for a chat: what happened, versions, devices.
         public let description: String
@@ -64,7 +64,7 @@ public enum ProblemReport {
     }
 
     /// The file's texts and what it is about, for "Send to the Developers".
-    public struct Facts {
+    public struct Facts: Sendable {
         public var what: String
         /// (name in the zip, text), about.txt first.
         public var texts: [(String, String)]
@@ -335,7 +335,7 @@ public enum ProblemReport {
     }
 }
 
-public struct ReportError: Error, LocalizedError {
+public struct ReportError: Error, LocalizedError, Sendable {
     public let errorDescription: String?
     public init(_ why: String) { errorDescription = why }
 }

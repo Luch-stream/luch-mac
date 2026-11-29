@@ -7,7 +7,8 @@ import LuchFind
 import LuchNet
 import UserNotifications
 
-final class DirectUI {
+/// `@unchecked Sendable`: menu state on the main thread; background work hops back with `DispatchQueue.main.async`.
+final class DirectUI: @unchecked Sendable {
     /// Answered on the local socket's thread: they wait for Bluetooth, the TV and the person.
     static let commands: Set<String> = ["direct_plan", "direct", "direct_status", "direct_off"]
 

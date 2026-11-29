@@ -87,7 +87,7 @@ extension AppDelegate {
     }
 
     /// "May Living room TV control this Mac?": allow once, always, or not. No answer in a minute is a no.
-    static func askInput(_ receiver: String, _ devices: [String], _ reply: @escaping (InputAnswer) -> Void) {
+    static func askInput(_ receiver: String, _ devices: [String], _ reply: @escaping @Sendable (InputAnswer) -> Void) {
         DispatchQueue.main.async {
             let alert = NSAlert()
             alert.messageText = "May \(receiver) control this Mac?"
@@ -218,7 +218,7 @@ extension AppDelegate {
 
     /// Named: that one; one only: it; else the person picks on this Mac.
     private func pick(_ which: String?, _ all: [ReceiverEntry], what: String, ok: [String: Any],
-                      then: @escaping (String) -> Void) -> [String: Any] {
+                      then: @escaping @Sendable (String) -> Void) -> [String: Any] {
         if let which {
             // "#<id>": what luchctl picked from the list on its terminal.
             let byID = which.hasPrefix("#") ? all.first { "#" + $0.id == which } : nil
