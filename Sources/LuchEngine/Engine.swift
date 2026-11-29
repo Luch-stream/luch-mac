@@ -235,7 +235,10 @@ final class Flag {
     func take() -> Bool { lock.lock(); defer { lock.unlock() }; let v = value; value = false; return v }
 }
 
-public final class Engine {
+/// `@unchecked Sendable`: a session object used from several queues — capture callbacks, the
+/// control channel, timers. The state that crosses those queues is either locked or confined to one
+/// queue; an actor would put `await` into the per-frame path, which the plan forbids.
+public final class Engine: @unchecked Sendable {
     public private(set) var options: MirrorOptions
     /// CLI exits the process on stop; the menu-bar app will keep running instead.
     public var terminateOnStop = false
@@ -713,7 +716,7 @@ public final class Engine {
         }
 
         let started = DispatchSemaphore(value: 0)
-        var failure: Error?
+        let outcome = Handoff<Error>()
         let audio = (options.soundOnly || (plan?.audio ?? options.audio)) && audioTx != nil
         // ScreenCaptureKit hands out sound only from a screen stream; for sound only it is a tiny one, unused.
         let size = options.soundOnly ? (w: 64, h: 36, fps: 1)
@@ -725,12 +728,12 @@ public final class Engine {
                                         windowID: options.window, width: size.w, height: size.h,
                                         fps: size.fps, audio: audio, fit: options.fit)
             } catch {
-                failure = error
+                outcome.set(error)
             }
             started.signal()
         }
         started.wait()
-        if let failure {
+        if let failure = outcome.value {
             log("capture failed: \(failure.localizedDescription)")
             self.capture = nil
             control?.send(["t": "stop"])

@@ -40,7 +40,8 @@ public enum AudioMode: String, CaseIterable {
     }
 }
 
-public final class SyncStore {
+/// `@unchecked Sendable`: the only stored property is `UserDefaults`, documented thread-safe.
+public final class SyncStore: @unchecked Sendable {
     public static let shared = SyncStore()
     private let defaults: UserDefaults
 

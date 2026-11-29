@@ -5,7 +5,8 @@
 import AppKit
 
 public enum MediaKeys {
-    private static var asked = false
+    /// `nonisolated(unsafe)`: a one-way latch for the Accessibility prompt; a race only asks twice.
+    nonisolated(unsafe) private static var asked = false
     /// NX_KEYTYPE_* of IOKit's ev_keymap.h.
     public static func code(_ key: String) -> Int32? {
         switch key {

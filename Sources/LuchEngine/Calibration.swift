@@ -14,7 +14,8 @@ public struct ProbeSignal {
     public var gapMs = 500
     public var gain = 0.3
 
-    public static let standard = ProbeSignal()
+    /// A value type: each caller gets its own copy, so there is nothing to share.
+    public static var standard: ProbeSignal { ProbeSignal() }
 
     public init(n: Int = 4, ms: Int = 200, gapMs: Int = 500, gain: Double = 0.3) {
         (self.n, self.ms, self.gapMs, self.gain) = (n, ms, gapMs, gain)

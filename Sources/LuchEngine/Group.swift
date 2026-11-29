@@ -21,7 +21,8 @@ public struct GroupMember {
     }
 }
 
-public final class GroupSession {
+/// `@unchecked Sendable`: every mutable field is read and written under `lock`.
+public final class GroupSession: @unchecked Sendable {
     /// What the group is about: the picture's latency (interactive) or one delay for all (watching).
     public let mode: SyncMode
     /// The Mac's sound only, every member a speaker; else the screen and its sound.
@@ -505,7 +506,7 @@ public final class GroupSession {
         capture.onAudio = { [weak self] sample in self?.audio?.push(sample) }
         capture.onStop = { [weak self] why in self?.stop(reason: "capture: \(why)") }
         let started = DispatchSemaphore(value: 0)
-        var failure: Error?
+        let outcome = Handoff<Error>()
         // ScreenCaptureKit hands out sound only from a screen stream; for sound only it is a tiny one, unused.
         let size = plan.map { (w: $0.width, h: $0.height, fps: $0.fps) } ?? (w: 64, h: 36, fps: 1)
         let withAudio = audio != nil
@@ -514,12 +515,12 @@ public final class GroupSession {
                 try await capture.start(displayIndex: options.display, width: size.w, height: size.h, fps: size.fps,
                                         audio: withAudio, fit: options.fit)
             } catch {
-                failure = error
+                outcome.set(error)
             }
             started.signal()
         }
         started.wait()
-        if let failure { throw failure }
+        if let failure = outcome.value { throw failure }
     }
 
     /// Test frames or silence at the real pace, without capture: the whole path runs and nothing is seen or heard.

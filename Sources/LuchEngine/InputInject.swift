@@ -187,7 +187,9 @@ public final class InputInjector {
 
 /// Posts what the injector decided, as the HID system would: the Mac's own mouse keeps working meanwhile.
 public enum InputPoster {
-    private static let source: CGEventSource? = {
+    /// `nonisolated(unsafe)`: a CoreGraphics event source is immutable once made, and CoreGraphics
+    /// accepts events posted from any thread with it.
+    nonisolated(unsafe) private static let source: CGEventSource? = {
         let s = CGEventSource(stateID: .hidSystemState)
         s?.localEventsSuppressionInterval = 0
         return s

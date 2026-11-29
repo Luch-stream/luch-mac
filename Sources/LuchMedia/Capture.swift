@@ -21,7 +21,9 @@ public enum FitMode: String, CaseIterable {
     case stretch
 }
 
-public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate {
+/// `@unchecked Sendable`: its mutable state is touched only from its own serial queues and the
+/// ScreenCaptureKit callbacks that feed them; `start`/`stop` are called once per session.
+public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     public var onFrame: ((CVPixelBuffer, CMTime) -> Void)?
     public var onAudio: ((CMSampleBuffer) -> Void)?
     public var onStop: ((String) -> Void)?

@@ -129,11 +129,11 @@ public final class InputLink {
 }
 
 /// Whether macOS lets this app post events, and its request for that; a fake in the tests.
-public struct InputPermission {
-    public var allowed: () -> Bool
-    public var request: () -> Void
+public struct InputPermission: Sendable {
+    public let allowed: @Sendable () -> Bool
+    public let request: @Sendable () -> Void
 
-    public init(allowed: @escaping () -> Bool, request: @escaping () -> Void) {
+    public init(allowed: @escaping @Sendable () -> Bool, request: @escaping @Sendable () -> Void) {
         self.allowed = allowed
         self.request = request
     }

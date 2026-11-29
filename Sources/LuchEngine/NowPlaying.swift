@@ -69,7 +69,8 @@ public struct NowPlayingInfo: Equatable {
 }
 
 /// Runs the helper for as long as it is needed and reports each change.
-public final class NowPlayingWatcher {
+/// `@unchecked Sendable`: the mutable state is under `lock`, and `onChange` is set before `start()`.
+public final class NowPlayingWatcher: @unchecked Sendable {
     public var onChange: ((NowPlayingInfo) -> Void)?
     private var process: Process?
     private var input: Pipe?
