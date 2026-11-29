@@ -11,7 +11,8 @@ public enum Failures {
     public typealias Sink = (String, String) -> Void
 
     private static let lock = NSLock()
-    private static var sink: Sink?
+    /// Guarded by `lock` in `listen` and `report`.
+    nonisolated(unsafe) private static var sink: Sink?
 
     /// The one listener, or nil for none. It is called on the thread that failed, so it must return at once.
     public static func listen(_ s: Sink?) {
