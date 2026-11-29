@@ -35,7 +35,7 @@ let package = Package(
         .target(name: "LuchEngine", dependencies: ["LuchProto", "LuchNet", "LuchMedia"], path: "Sources/LuchEngine",
                 swiftSettings: sender),
         .target(name: "LuchNowPlaying", path: "Sources/LuchNowPlaying", linkerSettings: [.linkedFramework("AppKit")]),
-        .target(name: "LuchLocal", dependencies: ["LuchProto"], path: "Sources/LuchLocal", swiftSettings: sender),
+        .target(name: "LuchLocal", dependencies: ["LuchProto"], path: "Sources/LuchLocal"),
         // Finding receivers past mDNS and waking them (PROTOCOL.md 1, luchd's find/ and wake.rs).
         .target(name: "LuchFind", dependencies: ["LuchProto", "LuchNet"], path: "Sources/LuchFind",
                 swiftSettings: sender),
