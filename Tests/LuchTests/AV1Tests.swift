@@ -213,6 +213,13 @@ final class AV1Tests: XCTestCase {
 
     private func requireAV1Hardware() throws {
         guard AV1.hardwareDecode else { throw XCTSkip("no hardware AV1 decoder here (M3 and later have one)") }
+        // CI's macOS runners are virtual machines: VideoToolbox there says it decodes AV1 in hardware, then decodes
+        // no frame of it.
+        var vm: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        if sysctlbyname("kern.hv_vmm_present", &vm, &size, nil, 0) == 0, vm == 1 {
+            throw XCTSkip("a virtual machine: its paravirtual VideoToolbox decodes no AV1")
+        }
     }
 
     func testTheWelcomeAnnouncesAV1WhereTheHardwareDecodesIt() throws {
