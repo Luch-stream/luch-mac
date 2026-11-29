@@ -215,15 +215,25 @@ final class WebTests: XCTestCase {
         XCTAssertTrue(set.hasPrefix("HTTP/1.1 204") && set.contains("Set-Cookie: luch_web=\(token);") && set.contains("HttpOnly"), set)
 
         // The Engine's side: a Luch receiver on loopback.
-        let ctl = try XCTUnwrap(ControlChannel.open(ip: r.address, port: r.port, interfaceIndex: r.interfaceIndex))
-        ctl.send(["t": "hello", "v": 0, "id": "test", "name": "Mac", "app": Proto.app, "want": ["mirror"]])
-        let welcome = try XCTUnwrap(ctl.waitFor("welcome", timeout: 5))
-        XCTAssertEqual(welcome["decoders"] as? [String], ["video/avc"])
-        ctl.send(["t": "start", "mode": "mirror", "video": ["codec": "video/avc", "width": 1920, "height": 1080, "fps": 60]])
+        let ctl = try XCTUnwrap(runBlocking {
+            await AsyncControlChannel.open(ip: r.address, port: r.port, interfaceIndex: r.interfaceIndex)
+        })
+        _ = try runBlocking {
+            await ctl.send(.hello(HelloPayload(app: Proto.app, id: "test", name: "Mac", v: 0, want: ["mirror"])))
+        }
+        let first = try XCTUnwrap(try runBlocking { await ctl.waitFor("welcome", timeout: 5) })
+        guard case let .welcome(welcome) = first else { return XCTFail("not a welcome: \(first.type)") }
+        XCTAssertEqual(welcome.decoders, ["video/avc"])
+        _ = try runBlocking {
+            await ctl.send(.start(StartPayload(
+                mode: "mirror",
+                video: StartVideoPayload(codec: "video/avc", width: 1920, height: 1080, fps: 60))))
+        }
         XCTAssertNotNil(b.expect("start"))
         b.send(["t": "ready", "video_port": 0, "audio_port": 0])
-        let ready = try XCTUnwrap(ctl.waitFor("ready", timeout: 5))
-        let videoPort = try XCTUnwrap((ready["video_port"] as? NSNumber)?.uint16Value)
+        let answer = try XCTUnwrap(try runBlocking { await ctl.waitFor("ready", timeout: 5) })
+        guard case let .ready(ready) = answer else { return XCTFail("not a ready: \(answer.type)") }
+        let videoPort = try XCTUnwrap(ready.video_port.flatMap { (1...65535).contains($0) ? UInt16($0) : nil })
         XCTAssertGreaterThan(videoPort, 0, "the bridge's own port, not the page's 0")
         let tx = try XCTUnwrap(UdpSender.open(kind: .video, ip: "127.0.0.1", port: videoPort, interfaceIndex: r.interfaceIndex, dscp: 0))
         let frame = (0..<5000).map { UInt8($0 % 251) }
@@ -239,7 +249,7 @@ final class WebTests: XCTestCase {
 
         // The page goes: the Engine is told the receiver left.
         b.send(["t": "bye"])
-        XCTAssertNotNil(ctl.waitFor("bye", timeout: 5))
+        XCTAssertNotNil(try runBlocking { await ctl.waitFor("bye", timeout: 5) })
 
         // Next time the cookie lets it straight in.
         let again = try TestBrowser(port: web.port, cookie: "luch_web=\(token)")
@@ -274,7 +284,7 @@ final class WebTests: XCTestCase {
         let started = DispatchSemaphore(value: 0)
         var failure: Error?
         DispatchQueue.global().async {
-            do { try engine.start(receiver: r) } catch { failure = error }
+            do { try runBlocking { try await engine.start(receiver: r) } } catch { failure = error }
             started.signal()
         }
         let start = try XCTUnwrap(b.expect("start"), "the Engine's start reaches the page")
@@ -283,7 +293,7 @@ final class WebTests: XCTestCase {
         b.send(["t": "keyframe"])
         XCTAssertEqual(started.wait(timeout: .now() + 10), .success)
         XCTAssertNil(failure)
-        defer { engine.stop(reason: "test") }
+        defer { try? runBlocking { await engine.stop(reason: "test") } }
         var key: Data?
         let until = Date().addingTimeInterval(10)
         while key == nil, Date() < until, let m = b.next(timeout: 5) {

@@ -21,10 +21,10 @@ final class SealTests: XCTestCase {
     }
 
     func testTheMediaKeyComesFromReady() throws {
-        XCTAssertNil(try MediaSeal.key(ready: ["t": "ready"]))
-        XCTAssertEqual(try MediaSeal.key(ready: ["crypt": "aes-128-gcm", "key": "AAECAwQFBgcICQoLDA0ODw=="]), key)
-        XCTAssertThrowsError(try MediaSeal.key(ready: ["crypt": "aes-128-gcm", "key": "AAEC"]))
-        XCTAssertThrowsError(try MediaSeal.key(ready: ["crypt": "chacha", "key": "AAEC"]))
+        XCTAssertNil(try MediaSeal.key(ready: ReadyPayload()))
+        XCTAssertEqual(try MediaSeal.key(ready: ReadyPayload(crypt: "aes-128-gcm", key: "AAECAwQFBgcICQoLDA0ODw==")), key)
+        XCTAssertThrowsError(try MediaSeal.key(ready: ReadyPayload(crypt: "aes-128-gcm", key: "AAEC")))
+        XCTAssertThrowsError(try MediaSeal.key(ready: ReadyPayload(crypt: "chacha", key: "AAEC")))
     }
 
     /// Sealed frames go out sharded like plain ones, the length counting the tag; opened the receiver's way (the

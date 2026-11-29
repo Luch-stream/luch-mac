@@ -181,29 +181,29 @@ final class DirectAnswerTests: XCTestCase {
                              "addr": "192.168.49.1", "port": 47800, "tls_port": 47802]
 
     func testTheGroupIsReadAndCheckedForWPA2() throws {
-        XCTAssertEqual(try DirectAnswer.parse(ok, tv: "TV"),
+        XCTAssertEqual(try DirectAnswer.parse(message(ok), tv: "TV"),
                        DirectAnswer(ssid: "DIRECT-xy-Luch", pass: "k3y-of-twelve", freq: 5180, addr: "192.168.49.1",
                                     port: 47800, tlsPort: 47802))
         var noFreq = ok
         noFreq["freq"] = nil
-        XCTAssertEqual(try DirectAnswer.parse(noFreq, tv: "TV").freq, 0)
+        XCTAssertEqual(try DirectAnswer.parse(message(noFreq), tv: "TV").freq, 0)
         for (key, bad) in [("pass", "short12" as Any), ("pass", String(repeating: "p", count: 64)), ("ssid", ""),
                            ("addr", "0.0.0.0"), ("addr", "nowhere"), ("tls_port", 0), ("port", 70000)] {
             var m = ok
             m[key] = bad
-            XCTAssertThrowsError(try DirectAnswer.parse(m, tv: "TV"), "\(key)=\(bad)") { e in
+            XCTAssertThrowsError(try DirectAnswer.parse(message(m), tv: "TV"), "\(key)=\(bad)") { e in
                 XCTAssertEqual(e.localizedDescription, "TV answered with a Wi-Fi Direct network this Mac cannot join")
             }
         }
         var noTLS = ok
         noTLS["tls_port"] = nil
-        XCTAssertThrowsError(try DirectAnswer.parse(noTLS, tv: "TV"))
+        XCTAssertThrowsError(try DirectAnswer.parse(message(noTLS), tv: "TV"))
     }
 
     func testRefusalsAreSaidInWords() {
         func said(_ code: String, _ detail: String = "") -> String {
             do {
-                _ = try DirectAnswer.parse(["t": "error", "for": "direct", "code": code, "detail": detail], tv: "Living room TV")
+                _ = try DirectAnswer.parse(message(["t": "error", "for": "direct", "code": code, "detail": detail]), tv: "Living room TV")
                 return "no error"
             } catch {
                 return error.localizedDescription
@@ -359,7 +359,7 @@ final class DirectFlowTests: XCTestCase {
                 if let s = direct?.status(), s["state"] as? String == "pairing", let id = s["id"] as? String,
                    connector?.pairing(id)["step"] as? String == "code" {
                     XCTAssertEqual(id, "0b6f1c2a", "known only by its card yet")
-                    _ = try? connector?.pair(id, code: "123456")
+                    _ = try? runBlocking { try await connector?.pair(id, code: "123456") }
                     typed.fulfill()
                     return
                 }

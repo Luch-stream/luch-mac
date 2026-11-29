@@ -22,14 +22,14 @@ final class PresetTests: XCTestCase {
 
     /// The preset sets the height, the size mode the aspect: 4K keeps the Mac's aspect.
     func testPlanFollowsPreset() {
-        let caps = ReceiverCaps(welcome: [
+        let caps = ReceiverCaps(welcome: message([
             "t": "welcome", "name": "tv", "model": "m", "max": "1920x1080", "modes": ["mirror"],
             "decoders": ["video/avc", "video/hevc"],
             "hw": ["video": [
                 "video/avc": ["decoder": "a", "max": "1920x1080", "1080p60": true, "low_latency": true],
                 "video/hevc": ["decoder": "b", "max": "1920x1080", "1080p60": true, "low_latency": true],
             ], "display": ["type": "tv", "modes": ["1920x1080@60"]]],
-        ])!
+        ]))!
         var options = MirrorOptions()
         options.codec = .auto
         options.preset = .low

@@ -115,10 +115,11 @@ final class ControlProtocolTests: XCTestCase {
     }
 
     func testTypesCaughtByRunningLuchProto() throws {
-        // input.accept is a bool, ink.id a number, and ready has a codec (luch-proto 0.4.0, live dump).
-        let input = try JSONDecoder().decode(Message.self, from: Data("{\"t\":\"input\",\"accept\":true,\"grant\":\"g\",\"token\":\"t\"}".utf8))
+        // input.accept is the list of what the sender can inject (PROTOCOL.md 4i), ink.id a number, and ready has a
+        // codec.
+        let input = try JSONDecoder().decode(Message.self, from: Data("{\"t\":\"input\",\"accept\":[\"touch\",\"keyboard\"],\"grant\":\"g\",\"token\":\"t\"}".utf8))
         guard case let .input(i) = input else { return XCTFail("not input") }
-        XCTAssertEqual(i.accept, true)
+        XCTAssertEqual(i.accept, ["touch", "keyboard"])
         XCTAssertEqual(i.grant, "g")
 
         let ink = try JSONDecoder().decode(Message.self, from: Data("{\"t\":\"ink\",\"do\":\"stroke\",\"id\":3,\"width\":0.004}".utf8))

@@ -141,7 +141,7 @@ final class BluetoothTests: XCTestCase {
     }
 
     /// Another Luch device that can advertise sends the remote's signal for us; one that cannot is passed over.
-    func testTheRemotesSignalIsRelayedByAReceiverThatCan() throws {
+    func testTheRemotesSignalIsRelayedByAReceiverThatCan() async throws {
         let cannot = LoopbackReceiver(id: "aaaaaaaa-0000-4000-8000-000000000001", name: "Bedroom TV")
         let can = LoopbackReceiver(id: "bbbbbbbb-0000-4000-8000-000000000002", name: "Kitchen phone", modes: ["ble_wake"])
         func relay(_ r: LoopbackReceiver, _ name: String) -> Receiver {
@@ -151,15 +151,19 @@ final class BluetoothTests: XCTestCase {
         let relays = [relay(cannot, "Bedroom TV"), relay(can, "Kitchen phone")]
         let adv = parseHex("7e8089b6a22f1cffffff3043524b544d")!
         let me = ProbeIdentity(id: "s", name: "Test Mac")
-        XCTAssertEqual(try WakeRelay.ask(relays, data: adv, holdMs: 100, me: me), "Kitchen phone")
+        let relayed = try await WakeRelay.ask(relays, data: adv, holdMs: 100, me: me)
+        XCTAssertEqual(relayed, "Kitchen phone")
         let asked = can.requests.first { $0["t"] as? String == "ble_wake" }
         XCTAssertEqual(asked?["data"] as? String, "7e8089b6a22f1cffffff3043524b544d")
         XCTAssertEqual(asked?["company"] as? Int, 0x46)
         XCTAssertNil(cannot.requests.first { $0["t"] as? String == "ble_wake" })
-        XCTAssertThrowsError(try WakeRelay.ask([relays[0]], data: adv, holdMs: 100, me: me)) {
-            XCTAssertTrue($0.localizedDescription.contains("no \"ble_wake\""), $0.localizedDescription)
+        do {
+            _ = try await WakeRelay.ask([relays[0]], data: adv, holdMs: 100, me: me)
+            XCTFail("it cannot send it, so it must be refused")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("no \"ble_wake\""), error.localizedDescription)
         }
-        XCTAssertEqual(WakeRelay.refusal(["t": "error", "for": "ble_wake", "code": "no_ble"], from: "TV"),
+        XCTAssertEqual(WakeRelay.refusal(message(["t": "error", "for": "ble_wake", "code": "no_ble"]), from: "TV"),
                        "TV has no Bluetooth that can advertise")
     }
 }

@@ -3,6 +3,7 @@
 // test vectors are luchd's (luch-linux luchd/src/tv/tests.rs), so both senders agree.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
+import LuchProto
 import XCTest
 @testable import LuchCast
 @testable import LuchTV
@@ -14,7 +15,7 @@ final class States {
     private var read = 0
 
     var sink: StateSink {
-        { [weak self] _, v in self?.add(v) }
+        { [weak self] _, m in self?.add(m.dictionary.jsonObject) }
     }
 
     func add(_ v: [String: Any]) {
@@ -263,13 +264,13 @@ final class TVTests: XCTestCase {
         XCTAssertEqual(m.subs.count, 1)
         XCTAssertEqual(m.subs[0].lang, "en")
         XCTAssertTrue(try media([temp("a.jpg", Data("jpeg".utf8)).path], srv).photo)
-        XCTAssertThrowsError(try Media(message: ["t": "open_app", "app": "youtube", "id": "x"]))
-        XCTAssertThrowsError(try Media(message: ["t": "doc"]))
+        XCTAssertThrowsError(try Media(message: message(["t": "open_app", "app": "youtube", "id": "x"])))
+        XCTAssertThrowsError(try Media(message: message(["t": "doc"])))
     }
 
     func testStatesAreToldOnChangeNotOnEveryPoll() {
         var got: [[String: Any]] = []
-        let s = TVSession(device: castDevice(1)) { _, v in got.append(v) }
+        let s = TVSession(device: castDevice(1)) { _, m in got.append(m.dictionary.jsonObject) }
         let t = s.tell
         t.tell("loading", pos: 0, dur: nil, rate: 1)
         t.tell("playing", pos: 0, dur: 60, rate: 1)
@@ -348,17 +349,17 @@ final class TVTests: XCTestCase {
         }
         XCTAssertEqual(Array(fake.actions.prefix(3)), ["Stop", "SetAVTransportURI", "Play"])
 
-        XCTAssertNoThrow(try s.ask(.cmd(["do": "pause"])).get())
+        XCTAssertNoThrow(try s.ask(.cmd(MediaCmdPayload(do: "pause"))).get())
         XCTAssertEqual(states.until("paused")["by"] as? String, "sender")
-        XCTAssertNoThrow(try s.ask(.cmd(["do": "seek", "pos": 2])).get())
+        XCTAssertNoThrow(try s.ask(.cmd(MediaCmdPayload(do: "seek", pos: 2))).get())
         states.until("paused at 2") { $0["state"] as? String == "paused" && $0["pos"] as? Double == 2 }
-        XCTAssertThrowsError(try s.ask(.cmd(["do": "rate", "rate": 1.5])).get()) {
+        XCTAssertThrowsError(try s.ask(.cmd(MediaCmdPayload(do: "rate", rate: 1.5))).get()) {
             XCTAssertEqual($0.localizedDescription, "this TV plays at one speed only")
         }
-        XCTAssertEqual(try s.ask(.volume(["t": "volume", "level": 40])).get() as NSDictionary, ["level": 40, "muted": false])
-        XCTAssertEqual(try s.ask(.volume(["t": "volume", "step": 1])).get() as NSDictionary, ["level": 45, "muted": false])
-        XCTAssertEqual(try s.ask(.volume(["t": "volume", "muted": true])).get() as NSDictionary, ["level": 45, "muted": true])
-        XCTAssertNoThrow(try s.ask(.cmd(["do": "play"])).get())
+        XCTAssertEqual(try s.ask(.volume(VolumePayload(level: 40))).get(), VolumePayload(level: 40, muted: false))
+        XCTAssertEqual(try s.ask(.volume(VolumePayload(step: 1))).get(), VolumePayload(level: 45, muted: false))
+        XCTAssertEqual(try s.ask(.volume(VolumePayload(muted: true))).get(), VolumePayload(level: 45, muted: true))
+        XCTAssertNoThrow(try s.ask(.cmd(MediaCmdPayload(do: "play"))).get())
         states.until("ended")
         XCTAssertEqual(states.until("stopped")["reason"] as? String, "ended")
     }
@@ -402,26 +403,26 @@ final class TVTests: XCTestCase {
             XCTAssertEqual(tv.tracks.map(\.1), [true], "with CORS")
             XCTAssertEqual(tv.activeTracks, [1])
         }
-        XCTAssertNoThrow(try s.ask(.cmd(["do": "pause"])).get())
+        XCTAssertNoThrow(try s.ask(.cmd(MediaCmdPayload(do: "pause"))).get())
         XCTAssertEqual(states.until("paused")["by"] as? String, "sender")
-        XCTAssertNoThrow(try s.ask(.cmd(["do": "seek", "pos": 1])).get())
+        XCTAssertNoThrow(try s.ask(.cmd(MediaCmdPayload(do: "seek", pos: 1))).get())
         states.until("paused at 1") { $0["state"] as? String == "paused" && $0["pos"] as? Double == 1 }
-        XCTAssertNoThrow(try s.ask(.cmd(["do": "sub", "id": NSNull()])).get())
+        XCTAssertNoThrow(try s.ask(.cmd(MediaCmdPayload(do: "sub"))).get())
         XCTAssertTrue(fake.with { $0.activeTracks.isEmpty })
-        XCTAssertNoThrow(try s.ask(.cmd(["do": "rate", "rate": 2.0])).get())
+        XCTAssertNoThrow(try s.ask(.cmd(MediaCmdPayload(do: "rate", rate: 2.0))).get())
         states.until("rate 2") { $0["rate"] as? Double == 2 }
-        XCTAssertThrowsError(try s.ask(.cmd(["do": "audio", "id": "a1"])).get())
-        XCTAssertEqual(try s.ask(.volume(["t": "volume", "level": 40])).get() as NSDictionary, ["level": 40, "muted": false])
-        XCTAssertEqual(try s.ask(.volume(["t": "volume", "step": 1])).get() as NSDictionary, ["level": 45, "muted": false])
+        XCTAssertThrowsError(try s.ask(.cmd(MediaCmdPayload(do: "audio", id: "a1"))).get())
+        XCTAssertEqual(try s.ask(.volume(VolumePayload(level: 40))).get(), VolumePayload(level: 40, muted: false))
+        XCTAssertEqual(try s.ask(.volume(VolumePayload(step: 1))).get(), VolumePayload(level: 45, muted: false))
         XCTAssertEqual(fake.with { $0.volume }, 0.45, accuracy: 1e-9)
-        XCTAssertNoThrow(try s.ask(.cmd(["do": "play"])).get())
+        XCTAssertNoThrow(try s.ask(.cmd(MediaCmdPayload(do: "play"))).get())
         states.until("playing")
         // Paused with the TV's remote: told as the receiver's doing.
         Thread.sleep(forTimeInterval: 3)
         fake.pressPause()
         XCTAssertEqual(states.until("paused")["by"] as? String, "receiver")
-        XCTAssertNoThrow(try s.ask(.cmd(["do": "seek", "pos": 28])).get())
-        XCTAssertNoThrow(try s.ask(.cmd(["do": "play"])).get())
+        XCTAssertNoThrow(try s.ask(.cmd(MediaCmdPayload(do: "seek", pos: 28))).get())
+        XCTAssertNoThrow(try s.ask(.cmd(MediaCmdPayload(do: "play"))).get())
         states.until("ended")
         XCTAssertEqual(states.until("stopped")["reason"] as? String, "ended")
     }
@@ -465,8 +466,8 @@ final class TVTests: XCTestCase {
         states.until("playing")
         Thread.sleep(forTimeInterval: 11)
         XCTAssertGreaterThanOrEqual(fake.with { $0.pingsFromSender }, 2)
-        XCTAssertEqual(s.state["state"] as? String, "playing")
-        XCTAssertNoThrow(try s.ask(.cmd(["do": "state"])).get())
+        XCTAssertEqual(s.state.state, "playing")
+        XCTAssertNoThrow(try s.ask(.cmd(MediaCmdPayload(do: "state"))).get())
     }
 
     // MARK: - through the local API
@@ -482,14 +483,14 @@ final class TVTests: XCTestCase {
         tvs.saw(castDevice(castTV.port))
         let srv = try files()
         let states = States()
-        tvs.onState = { _, v in states.add(v) }
+        tvs.onState = { _, m in states.add(m.dictionary.jsonObject) }
         let groups = tvs.groups(luch: [])
         XCTAssertEqual(groups.count, 1, "one TV, one row: \(groups)")
         let id = groups[0][0].id
         XCTAssertTrue(id.hasPrefix("cast:"), "Cast ranks above DLNA")
         XCTAssertEqual(groups[0].map(\.kind), [.cast, .dlna])
         func run(_ r: [String: Any]) -> [String: Any] {
-            tvs.handle(r, row: id, luch: [], files: { srv }) ?? ["error": "not a TV's command"]
+            tvs.handle(r, row: id, luch: [], files: { srv })?.jsonObject ?? ["error": "not a TV's command"]
         }
         XCTAssertEqual(run(["cmd": "receiver_modes"])["modes"] as? [String], ["media", "photo"])
         let item = [videoAndSubs()[0]]
@@ -499,7 +500,7 @@ final class TVTests: XCTestCase {
         XCTAssertEqual((run(["cmd": "media_state"])["state"] as? [String: Any])?["state"] as? String, "playing")
         XCTAssertNil(run(["cmd": "media_cmd", "media": ["do": "pause"]])["error"])
         states.until("paused")
-        XCTAssertEqual((run(["cmd": "volume", "what": "40"])["volume"] as? [String: Any])?["level"] as? Int, 40)
+        XCTAssertEqual((run(["cmd": "volume", "what": "40"])["volume"] as? [String: Any])?["level"] as? Double, 40)
         XCTAssertNotNil(run(["cmd": "page", "what": "next"])["error"])
         XCTAssertNil(run(["cmd": "stop_cast"])["error"])
         XCTAssertEqual(states.until("stopped")["reason"] as? String, "sender")

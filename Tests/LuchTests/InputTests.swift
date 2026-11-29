@@ -7,6 +7,7 @@ import XCTest
 @testable import LuchEngine
 @testable import LuchMedia
 @testable import LuchNet
+import LuchProto
 
 /// The receiver's side of the format: what luchd's tests encode with.
 func encode(_ p: InputWire.Packet) -> [UInt8] {
@@ -415,17 +416,19 @@ final class InputPermissionTests: XCTestCase {
         XCTAssertTrue(g.granted)
         XCTAssertEqual(g.request(), .reply(.once), "asked again in the session: the same answer")
         let m = InputGate.message(.once, token: 0xab, area: (1920, 1080))
-        XCTAssertEqual(m["grant"] as? String, "once")
-        XCTAssertEqual(m["token"] as? String, "00000000000000ab")
-        XCTAssertEqual(m["accept"] as? [String], ["touch", "pointer", "keyboard"])
-        XCTAssertEqual(m["area"] as? [Int], [1920, 1080])
+        guard case let .input(input) = m else { return XCTFail("not an input: \(m.type)") }
+        XCTAssertEqual(input.grant, "once")
+        XCTAssertEqual(input.token, "00000000000000ab")
+        XCTAssertEqual(input.accept, ["touch", "pointer", "keyboard"])
+        XCTAssertEqual(input.area, [1920, 1080])
 
         var no = InputGate(canInject: true)
         XCTAssertEqual(no.request(), .ask)
         no.answer(.no)
         XCTAssertFalse(no.granted)
         XCTAssertEqual(no.request(), .reply(.no), "no holds for the session")
-        XCTAssertEqual(InputGate.message(.no, token: 1, area: (1, 1)) as NSDictionary, ["t": "input", "grant": "no"])
+        XCTAssertEqual(InputGate.message(.no, token: 1, area: (1, 1)).dictionary.jsonObject as NSDictionary,
+                       ["t": "input", "grant": "no"])
 
         // "Always" before: granted at the start, no question.
         var always = InputGate(canInject: true)
@@ -497,25 +500,25 @@ final class InputFlowTests: XCTestCase {
     func testRequestAnswerGrantAndInjection() throws {
         let (video, r, to) = flow()
         defer { close(r) }
-        let posted = Box<MacInput>(), sent = Box<[String: Any]>(), asked = Box<String>(), kept = Box<InputAnswer>()
+        let posted = Box<MacInput>(), sent = Box<Message>(), asked = Box<String>(), kept = Box<InputAnswer>()
         let control = InputControl(always: false, ask: { name, devices, reply in
             asked.add("\(name): \(devices.joined(separator: ","))")
             reply(.once)
         }, remember: { kept.add($0) }, permission: InputPermission(allowed: { true }, request: {}),
            post: posted.add, location: { .zero })
-        control.welcome(["t": "welcome", "input": ["touch", "keyboard"]], name: "Living room TV")
+        control.welcome(WelcomePayload(input: ["touch", "keyboard"]), name: "Living room TV")
         control.started(video: video, geometry: { InputGeometry(area: CGRect(x: 1920, y: 0, width: 1920, height: 1080)) },
                         send: sent.add)
         XCTAssertTrue(sent.all.isEmpty, "nothing granted before a request")
 
         // Before the grant nothing is injected (the token is not known to the receiver yet, but even with it).
-        XCTAssertTrue(control.handle(["t": "input_request", "devices": ["touch"]]))
+        XCTAssertTrue(control.handle(message(["t": "input_request", "devices": ["touch"]])))
         wait { !sent.all.isEmpty }
         XCTAssertEqual(asked.all, ["Living room TV: touch"])
         XCTAssertTrue(kept.all.isEmpty, "once is not remembered")
         let grant = try XCTUnwrap(sent.all.first)
         XCTAssertEqual(grant["grant"] as? String, "once")
-        XCTAssertEqual(grant["area"] as? [Int], [1920, 1080])
+        XCTAssertEqual(grant["area"] as? [Double], [1920, 1080])
         let token = try XCTUnwrap(UInt64(grant["token"] as? String ?? "", radix: 16))
 
         // A wrong token is dropped; the right one lands on the TV's part of the desktop.
@@ -540,10 +543,10 @@ final class InputFlowTests: XCTestCase {
         // Taken back: the receiver is told, nothing more is injected, a new request is answered no.
         control.takeBack()
         wait { sent.all.count >= 2 }
-        XCTAssertEqual(sent.all[1] as NSDictionary, ["t": "input", "grant": "off"])
+        XCTAssertEqual(sent.all[1].dictionary.jsonObject as NSDictionary, ["t": "input", "grant": "off"])
         let before = posted.all.count
         send(InputWire.Packet(seq: 5, token: token, records: [.touch([finger(3, 1, 1)])]), from: r, to: to)
-        _ = control.handle(["t": "input_request"])
+        _ = control.handle(message(["t": "input_request"]))
         wait { sent.all.count >= 3 }
         XCTAssertEqual(sent.all[2]["grant"] as? String, "no")
         XCTAssertEqual(posted.all.count, before)
@@ -553,11 +556,11 @@ final class InputFlowTests: XCTestCase {
     func testAlwaysIsGrantedAtTheStartAndANewPictureGetsANewToken() throws {
         let (video, r, _) = flow()
         defer { close(r) }
-        let sent = Box<[String: Any]>()
+        let sent = Box<Message>()
         let control = InputControl(always: true, ask: { _, _, _ in XCTFail("not asked") }, remember: { _ in },
                                    permission: InputPermission(allowed: { true }, request: {}),
                                    post: { _ in }, location: { .zero })
-        control.welcome(["t": "welcome", "input": ["keyboard"]], name: "TV")
+        control.welcome(WelcomePayload(input: ["keyboard"]), name: "TV")
         let geometry = { InputGeometry(area: CGRect(x: 0, y: 0, width: 1280, height: 720)) }
         control.started(video: video, geometry: geometry, send: sent.add)
         XCTAssertEqual(sent.all.first?["grant"] as? String, "always")
@@ -573,28 +576,28 @@ final class InputFlowTests: XCTestCase {
     func testWithoutMacOSsPermissionTheAnswerIsNoAndAReceiverWithoutInputIsNeverGranted() throws {
         let (video, r, _) = flow()
         defer { close(r) }
-        let sent = Box<[String: Any]>(), requested = Box<Bool>()
+        let sent = Box<Message>(), requested = Box<Bool>()
         let control = InputControl(always: false, ask: { _, _, reply in reply(.always) }, remember: { _ in },
                                    permission: InputPermission(allowed: { false }, request: { requested.add(true) }),
                                    permissionWait: 0.1, post: { _ in }, location: { .zero })
-        control.welcome(["t": "welcome", "input": ["touch"]], name: "TV")
+        control.welcome(WelcomePayload(input: ["touch"]), name: "TV")
         control.started(video: video, geometry: { InputGeometry(area: .zero) }, send: sent.add)
-        _ = control.handle(["t": "input_request"])
+        _ = control.handle(message(["t": "input_request"]))
         wait { !sent.all.isEmpty }
         XCTAssertEqual(requested.all, [true], "macOS was asked")
-        XCTAssertEqual(sent.all.first as NSDictionary?, ["t": "input", "grant": "no"])
+        XCTAssertEqual(sent.all.first.map { $0.dictionary.jsonObject as NSDictionary }, ["t": "input", "grant": "no"])
         control.ended()
 
         let quiet = InputControl(always: true, ask: { _, _, _ in XCTFail("not asked") }, remember: { _ in },
                                  permission: InputPermission(allowed: { true }, request: {}),
                                  post: { _ in }, location: { .zero })
-        quiet.welcome(["t": "welcome"], name: "TV")
-        let none = Box<[String: Any]>()
+        quiet.welcome(WelcomePayload(), name: "TV")
+        let none = Box<Message>()
         quiet.started(video: video, geometry: { InputGeometry(area: .zero) }, send: none.add)
         XCTAssertTrue(none.all.isEmpty, "no grant up front")
-        _ = quiet.handle(["t": "input_request"])
+        _ = quiet.handle(message(["t": "input_request"]))
         wait { !none.all.isEmpty }
-        XCTAssertEqual(none.all.first as NSDictionary?, ["t": "input", "grant": "no"])
+        XCTAssertEqual(none.all.first.map { $0.dictionary.jsonObject as NSDictionary }, ["t": "input", "grant": "no"])
         quiet.ended()
     }
 }

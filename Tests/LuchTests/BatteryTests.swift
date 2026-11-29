@@ -8,7 +8,7 @@ final class BatteryTests: XCTestCase {
                       max: String = "2340x1080") -> ReceiverCaps {
         var device: [String: Any] = ["charging": charging, "thermal": thermal, "power_save": powerSave]
         if battery >= 0 { device["battery"] = battery } // a TV without a battery sends none (PROTOCOL.md 5)
-        return ReceiverCaps(welcome: [
+        return ReceiverCaps(welcome: message([
             "t": "welcome", "name": "phone", "model": "m", "max": max, "modes": ["mirror"],
             "decoders": ["video/avc", "video/hevc"],
             "hw": ["video": [
@@ -17,7 +17,7 @@ final class BatteryTests: XCTestCase {
             ], "display": ["type": "phone", "current": "2340x1080@120", "modes": ["2340x1080@120"],
                          "refresh": 60],
                    "device": device],
-        ])!
+        ]))!
     }
 
     /// The user decides; we only warn. A client on battery still gets the preset it asked for.

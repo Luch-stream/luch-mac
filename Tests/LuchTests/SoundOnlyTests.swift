@@ -105,8 +105,8 @@ final class SoundOnlyTests: XCTestCase {
     func testSoundOnlyStartsWithoutVideoAndSendsConfigFirst() throws {
         let tv = FakeReceiver(modes: ["mirror", "audio"])
         let engine = Engine(options: options())
-        try engine.start(receiver: tv.receiver)
-        defer { engine.stop(reason: "test") }
+        try runBlocking { try await engine.start(receiver: tv.receiver) }
+        defer { try? runBlocking { await engine.stop(reason: "test") } }
         XCTAssertTrue(tv.waitStart())
         XCTAssertEqual(tv.start?["mode"] as? String, "audio")
         XCTAssertNil(tv.start?["video"], "sound only sends no video block")
@@ -142,9 +142,9 @@ final class SoundOnlyTests: XCTestCase {
             var o = options()
             o.watchDevice = watch
             let engine = Engine(options: o)
-            try engine.start(receiver: tv.receiver)
+            try runBlocking { try await engine.start(receiver: tv.receiver) }
             XCTAssertTrue(tv.waitStart())
-            engine.stop(reason: "test")
+            try? runBlocking { await engine.stop(reason: "test") }
             if watch { XCTAssertEqual(tv.start?["watch_device"] as? Bool, true) }
             else { XCTAssertNil(tv.start?["watch_device"], "missing means off, as from an older sender") }
         }
@@ -153,7 +153,7 @@ final class SoundOnlyTests: XCTestCase {
     func testAReceiverWithoutSoundOnlyIsRefused() {
         let tv = FakeReceiver(modes: ["mirror"])
         let engine = Engine(options: options())
-        XCTAssertThrowsError(try engine.start(receiver: tv.receiver)) { error in
+        XCTAssertThrowsError(try runBlocking { try await engine.start(receiver: tv.receiver) }) { error in
             guard case .noSoundOnly? = error as? EngineError else { return XCTFail("\(error)") }
         }
         XCTAssertNil(tv.start, "no start is sent")

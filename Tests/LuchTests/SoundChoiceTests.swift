@@ -9,12 +9,12 @@ import XCTest
 
 final class SoundChoiceTests: XCTestCase {
     private func caps(audio: [String]) -> ReceiverCaps {
-        ReceiverCaps(welcome: [
+        ReceiverCaps(welcome: message([
             "t": "welcome", "name": "tv", "model": "m", "max": "1920x1080", "modes": ["mirror"],
             "decoders": ["video/avc"],
             "hw": ["video": ["video/avc": ["decoder": "a", "max": "1920x1080", "1080p60": true]],
                    "audio": audio, "display": ["type": "tv", "modes": ["1920x1080@60"]]],
-        ])!
+        ]))!
     }
 
     func testTheReceiversOwnOrderPicksTheSound() {
@@ -33,9 +33,9 @@ final class SoundChoiceTests: XCTestCase {
 
     func testTheStartSaysWhichSound() {
         let block = AudioMode.on.startBlock(limits: [], frameMs: 5, codec: "audio/pcm")
-        XCTAssertEqual(block?["codec"] as? String, "audio/pcm")
-        XCTAssertEqual(block?["frame_ms"] as? Int, 5)
-        XCTAssertEqual(AudioMode.on.startBlock(limits: [], frameMs: 20)?["codec"] as? String, "audio/opus")
+        XCTAssertEqual(block?.codec, "audio/pcm")
+        XCTAssertEqual(block?.frame_ms, 5)
+        XCTAssertEqual(AudioMode.on.startBlock(limits: [], frameMs: 20)?.codec, "audio/opus")
     }
 
     func testPCMFramesAreFiveMillisecondsOfLittleEndianSamples() throws {

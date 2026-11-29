@@ -3,6 +3,7 @@
 import Darwin
 import Foundation
 import PDFKit
+import LuchProto
 import XCTest
 @testable import LuchCast
 @testable import LuchNet
@@ -92,7 +93,7 @@ final class PresentSessionTests: XCTestCase {
 
     func testTheCastChannelCarriesThePresenterViewBothWays() throws {
         let tv = DocReceiver()
-        let session = try CastSession.open(tv.receiver)
+        let session = try runBlocking { try await CastSession.open(tv.receiver) }
         XCTAssertTrue(session.can("ink"))
         let files = FileServer()
         try files.start(port: 0, address: "127.0.0.1")
@@ -102,29 +103,34 @@ final class PresentSessionTests: XCTestCase {
         doc.insert(PDFPage(), at: 1)
         let pdf = FileManager.default.temporaryDirectory.appendingPathComponent("luch-talk-\(UUID().uuidString).pdf")
         doc.write(to: pdf)
-        XCTAssertEqual(try session.cast([pdf.path], options: CastOptions(json: ["title": "talk.pdf"]), server: files), "doc")
+        XCTAssertEqual(try runBlocking {
+            try await session.cast([pdf.path], options: CastOptions(json: ["title": "talk.pdf"]), server: files)
+        }, "doc")
 
         let show = Show(receiver: "test", receiverName: "Living room TV", name: "talk.pdf", pdf: pdf, notes: [],
-                        ink: true, page: 0, pages: 2) { [weak session] m in session?.send(m) }
+                        ink: true, page: 0, pages: 2) { [weak session] m in
+            guard let session else { return }
+            try? runBlocking { await session.send(m) }
+        }
         session.onMessage = { show.heard($0) }
-        show.send(["t": "pointer", "x": 0.25, "y": 0.5])
+        show.send(.pointer(PointerPayload(x: 0.25, y: 0.5)))
         wait("the pointer reached the receiver") { tv.heard("pointer").count == 1 }
         tv.say(["t": "doc_page", "page": 1])
         tv.say(["t": "blank", "on": true])
         wait("the presenter view follows the TV") { show.hello()["page"] as? Int == 1 && show.hello()["blank"] as? Bool == true }
         tv.say(["t": "stop", "by": "receiver", "reason": "back"])
         wait("Back on the TV ends the show") { show.isOver }
-        session.close()
+        try? runBlocking { await session.close() }
     }
 
     func testStoppingFromThisMacEndsTheShowToo() throws {
         let tv = DocReceiver()
-        let session = try CastSession.open(tv.receiver)
+        let session = try runBlocking { try await CastSession.open(tv.receiver) }
         let show = Show(receiver: "test", receiverName: "TV", name: "a.pdf", pdf: URL(fileURLWithPath: "/nonexistent.pdf"),
                         notes: [], ink: false, page: 0, pages: 1) { _ in }
         session.onMessage = { show.heard($0) }
-        session.stop()
+        try? runBlocking { await session.stop() }
         XCTAssertTrue(show.isOver)
-        session.close()
+        try? runBlocking { await session.close() }
     }
 }

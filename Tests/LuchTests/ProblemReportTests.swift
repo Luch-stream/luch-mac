@@ -127,9 +127,9 @@ final class ReceiverLogsTests: XCTestCase {
         let a = gz.prefix(5), b = gz.dropFirst(5)
         for first in [0, 1] {
             var s = ReceiverLogs.Assembler()
-            try s.take(["t": "logs", "part": first + 1, "parts": 2, "gz": Data(b).base64EncodedString()])
+            try s.take(LogsPayload(gz: Data(b).base64EncodedString(), part: first + 1, parts: 2))
             XCTAssertFalse(s.isComplete)
-            try s.take(["t": "logs", "part": first, "parts": 2, "gz": Data(a).base64EncodedString()])
+            try s.take(LogsPayload(gz: Data(a).base64EncodedString(), part: first, parts: 2))
             XCTAssertTrue(s.isComplete)
             XCTAssertEqual(s.joined, gz)
         }
@@ -137,10 +137,10 @@ final class ReceiverLogsTests: XCTestCase {
 
     func testSlicesOfTwoLogsDoNotMix() throws {
         var s = ReceiverLogs.Assembler()
-        try s.take(["t": "logs", "part": 0, "parts": 2, "gz": "AAAA"])
-        XCTAssertThrowsError(try s.take(["t": "logs", "part": 1, "parts": 3, "gz": "AAAA"]))
-        XCTAssertThrowsError(try s.take(["t": "logs", "part": 9, "parts": 2, "gz": "AAAA"]))
-        XCTAssertThrowsError(try s.take(["t": "logs", "part": 1, "parts": 2, "gz": "%%%"]))
+        try s.take(LogsPayload(gz: "AAAA", part: 0, parts: 2))
+        XCTAssertThrowsError(try s.take(LogsPayload(gz: "AAAA", part: 1, parts: 3)))
+        XCTAssertThrowsError(try s.take(LogsPayload(gz: "AAAA", part: 9, parts: 2)))
+        XCTAssertThrowsError(try s.take(LogsPayload(gz: "%%%", part: 1, parts: 2)))
     }
 }
 
@@ -236,9 +236,9 @@ final class ProblemReportTests: XCTestCase {
         let never = receiver("tv-3", "Hall", tls: 1)
 
         let downloads = try tempDir()
-        let r = try ProblemReport.make(try input([receiver("tv-1", "Living room TV", tls: tv.port),
-                                                  receiver("tv-2", "Kitchen", tls: forgot.port), never],
-                                                 downloads: downloads))
+        let ask = try input([receiver("tv-1", "Living room TV", tls: tv.port),
+                             receiver("tv-2", "Kitchen", tls: forgot.port), never], downloads: downloads)
+        let r = try runBlocking { try await ProblemReport.make(ask) }
         XCTAssertEqual(r.file.deletingLastPathComponent().path, downloads.path)
         XCTAssertTrue(r.file.lastPathComponent.hasPrefix("Luch-report-") && r.file.pathExtension == "zip")
         XCTAssertEqual(r.notes.count, 3)
@@ -279,7 +279,8 @@ final class ProblemReportTests: XCTestCase {
     }
 
     func testKeepNamesLeavesEverythingAsItIs() throws {
-        let r = try ProblemReport.make(try input([receiver("tv-3", "Hall", tls: 0)], downloads: try tempDir(), hide: false))
+        let ask = try input([receiver("tv-3", "Hall", tls: 0)], downloads: try tempDir(), hide: false)
+        let r = try runBlocking { try await ProblemReport.make(ask) }
         XCTAssertEqual(r.notes, ["Hall: not paired with this Mac: its log is not asked for (that would ask on the TV)"])
         let about = try String(contentsOf: try unzip(r.file).appendingPathComponent("about.txt"), encoding: .utf8)
         XCTAssertTrue(about.contains("1. Hall (in use)"))
@@ -288,8 +289,9 @@ final class ProblemReportTests: XCTestCase {
     }
 
     func testWhatASentReportCarriesIsTheFilesTexts() throws {
-        let r = try ProblemReport.make(try input([receiver("tv-1", "Living room TV", tls: 0), receiver("tv-3", "Hall", tls: 0)],
-                                                 downloads: try tempDir()))
+        let ask = try input([receiver("tv-1", "Living room TV", tls: 0), receiver("tv-3", "Hall", tls: 0)],
+                            downloads: try tempDir())
+        let r = try runBlocking { try await ProblemReport.make(ask) }
         let f = r.facts
         XCTAssertEqual(f.texts.map(\.0), ["about.txt", "luch-mac.log", "receiver-reports.json"], "about.txt first")
         let out = try unzip(r.file)
@@ -307,7 +309,8 @@ final class ProblemReportTests: XCTestCase {
         let old = try FakeTLSReceiver(dir: try tempDir())
         old.trust(me.fp)
         try Pins.pin("tv-1", fp: old.certificate.fp, name: "Living room TV", dir: dir)
-        let r = try ProblemReport.make(try input([receiver("tv-1", "Living room TV", tls: old.port)], downloads: try tempDir()))
+        let ask = try input([receiver("tv-1", "Living room TV", tls: old.port)], downloads: try tempDir())
+        let r = try runBlocking { try await ProblemReport.make(ask) }
         XCTAssertEqual(r.notes, ["Receiver 1: its Luch cannot hand over its log yet (update it)"])
         XCTAssertNil(old.messages.first { $0["t"] as? String == "logs" }, "not asked: its welcome has no \"logs\"")
     }

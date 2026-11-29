@@ -3,11 +3,19 @@
 import Darwin
 import Foundation
 import PDFKit
+import LuchProto
 import XCTest
 @testable import LuchPresent
 
 final class PresentTests: XCTestCase {
-    private func same(_ a: [String: Any]?, _ b: [String: Any]?, _ why: String = "", line: UInt = #line) {
+    /// The message as the receiver reads it on the wire, against what a test writes.
+    private func same(_ a: Message?, _ b: [String: Any]?, _ why: String = "", line: UInt = #line) {
+        XCTAssertEqual(a.map { $0.dictionary.jsonObject as NSDictionary }, b.map { NSDictionary(dictionary: $0) },
+                       why, line: line)
+    }
+
+    /// Two wrote-down JSON objects compared.
+    private func sameJSON(_ a: [String: Any]?, _ b: [String: Any]?, _ why: String = "", line: UInt = #line) {
         XCTAssertEqual(a.map { NSDictionary(dictionary: $0) }, b.map { NSDictionary(dictionary: $0) }, why, line: line)
     }
 
@@ -36,16 +44,17 @@ final class PresentTests: XCTestCase {
 
     func testPointerMovesAreCoalescedToTheNewest() {
         let ms = { (n: Int) in Double(n) / 1000 }
-        let p = { (x: Double) -> [String: Any] in ["t": "pointer", "x": x, "y": 0.5] }
+        let p = { (x: Double) -> Message in .pointer(PointerPayload(x: x, y: 0.5)) }
+        let wire = { (x: Double) -> [String: Any] in ["t": "pointer", "x": x, "y": 0.5] }
         var c = Coalescer()
-        same(c.offer(ms(0), p(0.1)), p(0.1), "the first goes at once")
+        same(c.offer(ms(0), p(0.1)), wire(0.1), "the first goes at once")
         same(c.offer(ms(2), p(0.2)), nil)
         same(c.offer(ms(5), p(0.3)), nil)
         XCTAssertEqual(c.deadline(now: ms(5))!, ms(16), accuracy: 1e-9)
         same(c.due(ms(10)), nil, "not yet")
-        same(c.due(ms(16)), p(0.3), "only the newest of those")
+        same(c.due(ms(16)), wire(0.3), "only the newest of those")
         XCTAssertNil(c.deadline(now: ms(16)))
-        same(c.offer(ms(40), p(0.4)), p(0.4), "after a pause it goes at once again")
+        same(c.offer(ms(40), p(0.4)), wire(0.4), "after a pause it goes at once again")
         // 1000 moves in a second at 1 ms intervals come out as about 60.
         var sent = 0
         c = Coalescer()
@@ -54,7 +63,7 @@ final class PresentTests: XCTestCase {
             if c.due(ms(n)) != nil { sent += 1 }
         }
         XCTAssertTrue((55...65).contains(sent), "\(sent)")
-        same(c.due(ms(2000)), p(0.999), "the last position is never lost")
+        same(c.due(ms(2000)), wire(0.999), "the last position is never lost")
     }
 
     func testOnlyThisMachineMayAsk() {
@@ -136,7 +145,7 @@ final class PresentTests: XCTestCase {
     final class Sent {
         private let lock = NSLock()
         private var all: [[String: Any]] = []
-        func add(_ m: [String: Any]) { lock.lock(); all.append(m); lock.unlock() }
+        func add(_ m: Message) { lock.lock(); all.append(m.dictionary.jsonObject); lock.unlock() }
         var list: [[String: Any]] { lock.lock(); defer { lock.unlock() }; return all }
     }
 
@@ -204,13 +213,13 @@ final class PresentTests: XCTestCase {
                         ["t": "pointer", "x": 0.7, "y": 0.5]].map { NSDictionary(dictionary: $0) },
                        "coalesced; stop is not the page's")
         // The TV's remote turns the page: the presenter view follows; Back on the TV ends it.
-        show.heard(["t": "doc_page", "page": 0])
-        same(try next(), ["t": "state", "page": 0, "pages": 2, "blank": false])
-        show.heard(["t": "blank", "on": true])
+        show.heard(message(["t": "doc_page", "page": 0]))
+        sameJSON(try next(), ["t": "state", "page": 0, "pages": 2, "blank": false])
+        show.heard(message(["t": "blank", "on": true]))
         XCTAssertEqual(try next()["blank"] as? Bool, true)
         XCTAssertNotNil(held, "quiet while it is shown")
-        show.heard(["t": "stop", "reason": "back"])
-        same(try next(), ["t": "ended"])
+        show.heard(message(["t": "stop", "reason": "back"]))
+        sameJSON(try next(), ["t": "ended"])
         XCTAssertNil(held, "do-not-disturb let go when it ends")
         XCTAssertEqual(get(port, path, host: host).0, 404, "the show is over")
         ws.cancel()

@@ -118,13 +118,13 @@ final class SyncTests: XCTestCase {
 
     // luchd/src/limits.rs's: the sound mode decides the start's audio block.
     func testAutoSyncsOnlyWhereSoundLags() {
-        XCTAssertEqual(AudioMode.auto.startBlock(limits: ["audio_lag"], frameMs: 5)?["sync"] as? Bool, true)
-        XCTAssertNil(AudioMode.auto.startBlock(limits: [], frameMs: 5)?["sync"])
+        XCTAssertEqual(AudioMode.auto.startBlock(limits: ["audio_lag"], frameMs: 5)?.sync, true)
+        XCTAssertNil(AudioMode.auto.startBlock(limits: [], frameMs: 5)?.sync)
         XCTAssertNil(AudioMode.off.startBlock(limits: ["audio_lag"], frameMs: 5))
-        XCTAssertNil(AudioMode.on.startBlock(limits: ["audio_lag"], frameMs: 5)?["sync"])
-        XCTAssertEqual(AudioMode.sync.startBlock(limits: [], frameMs: 5)?["sync"] as? Bool, true)
-        XCTAssertEqual(AudioMode.on.startBlock(limits: [], frameMs: 20)?["frame_ms"] as? Int, 20)
-        let caps = ReceiverCaps(welcome: ["t": "welcome", "limits": ["audio_latency_ms": 120, "limits": ["audio_lag"]]])
+        XCTAssertNil(AudioMode.on.startBlock(limits: ["audio_lag"], frameMs: 5)?.sync)
+        XCTAssertEqual(AudioMode.sync.startBlock(limits: [], frameMs: 5)?.sync, true)
+        XCTAssertEqual(AudioMode.on.startBlock(limits: [], frameMs: 20)?.frame_ms, 20)
+        let caps = ReceiverCaps(welcome: message(["t": "welcome", "limits": ["audio_latency_ms": 120, "limits": ["audio_lag"]]]))
         XCTAssertEqual(caps?.limits, ["audio_lag"])
     }
 
