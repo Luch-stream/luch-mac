@@ -291,7 +291,13 @@ address is a DSN set when building, `REPORT_DSN="https://<key>@<host>/<project>"
 ## Not yet
 
 - gamepads from the TV: a virtual one needs a DriverKit HID driver (`com.apple.developer.hid.virtual.device`);
-- a stylus's pressure: the stylus is the pointer, as a finger.
+- a stylus's pressure: the stylus is the pointer, as a finger;
+- a page for old TV browsers: this repository's earlier web receiver also served, over plain HTTP, a page that needs
+  only MediaSource (it repackages H.264 into fragmented MP4 itself), sealed its messages with a key from a pairing
+  code and showed a QR code; it is in the history before the merge (`Sources/LuchWeb`) and not yet carried over to
+  the web receiver above, which needs WebCodecs and HTTPS;
+- raw PCM in a group (Play on Several TVs) and in Sound Only: there the sound is Opus only, so a receiver that
+  plays only PCM (the iOS app) gets the picture without sound in a group.
 
 ## Numbers
 
