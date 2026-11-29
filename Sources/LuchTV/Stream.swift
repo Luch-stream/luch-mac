@@ -2,9 +2,12 @@
 // that drive a TV read and write in order and wait anyway.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
+import LuchProto
 import Network
 
-public final class ByteStream {
+/// `@unchecked Sendable`: all shared state is under `cond` (an `NSCondition`); the connection's
+/// callbacks only take that lock.
+public final class ByteStream: @unchecked Sendable {
     let conn: NWConnection
     private let queue = DispatchQueue(label: "luch.tv.stream")
     private let cond = NSCondition()
@@ -38,12 +41,12 @@ public final class ByteStream {
     /// Starts an accepted or new connection and waits until it is ready.
     public func start(timeout: Double) throws {
         let ready = DispatchSemaphore(value: 0)
-        var why: String?
+        let why = Handoff<String>()
         conn.stateUpdateHandler = { [weak self] st in
             switch st {
             case .ready: ready.signal()
             case .failed(let e), .waiting(let e):
-                why = e.localizedDescription
+                why.set(e.localizedDescription)
                 ready.signal()
                 self?.fail(e.localizedDescription)
             case .cancelled: self?.fail("closed")
@@ -51,9 +54,9 @@ public final class ByteStream {
             }
         }
         conn.start(queue: queue)
-        guard ready.wait(timeout: .now() + timeout) == .success, why == nil else {
+        guard ready.wait(timeout: .now() + timeout) == .success, why.value == nil else {
             conn.cancel()
-            throw TVError(why ?? "no answer")
+            throw TVError(why.value ?? "no answer")
         }
     }
 

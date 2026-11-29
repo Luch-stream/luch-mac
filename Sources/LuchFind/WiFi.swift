@@ -132,7 +132,9 @@ public final class DirectWiFi {
 }
 
 /// The Mac's Wi-Fi through CoreWLAN.
-public final class CoreWiFi: NSObject, WiFiClient, CLLocationManagerDelegate {
+/// `@unchecked Sendable`: `location` is set and cleared on the main queue, the delegate callback runs
+/// on it, and `decided` is a semaphore handoff.
+public final class CoreWiFi: NSObject, WiFiClient, CLLocationManagerDelegate, @unchecked Sendable {
     private var location: CLLocationManager?
     private let decided = DispatchSemaphore(value: 0)
 
