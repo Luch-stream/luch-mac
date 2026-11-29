@@ -88,7 +88,8 @@ enum NativeHost {
     }
 
     /// Receivers something was cast to: their state is followed (the local socket answers, it does not call back).
-    private static var watched: Set<String> = []
+    /// Guarded by `watchLock`.
+    nonisolated(unsafe) private static var watched: Set<String> = []
     private static let watchLock = NSLock()
 
     static func run() -> Never {
