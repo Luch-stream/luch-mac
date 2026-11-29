@@ -53,7 +53,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>Luch finds receivers on the local network with Bonjour and streams the screen to them.</string>
+    <string>Luch finds receivers on the local network with Bonjour and streams the screen to them, and shows other senders' screens when Receive on This Mac is on.</string>
     <key>NSBluetoothAlwaysUsageDescription</key>
     <string>Luch finds receivers nearby over Bluetooth, and learns your TV remote's power key to turn the TV on.</string>
     <key>NSMicrophoneUsageDescription</key>

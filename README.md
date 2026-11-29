@@ -1,22 +1,41 @@
-# Luch — macOS sender
+# Luch — macOS and iOS
 
-A second sender for the Luch protocol: the same receiver, the same UDP format, a different platform
-underneath. It speaks v0 exactly as [PROTOCOL.md](https://github.com/Toxblh/luch-android/blob/main/PROTOCOL.md)
-describes, so no change is needed on the TV side.
+Linux sender: [luch-linux](https://github.com/Toxblh/luch-linux) · Receiver: [luch-android](https://github.com/Toxblh/luch-android) · Windows sender: [luch-win](https://github.com/Luch-stream/luch-win)
+
+Luch mirrors a screen to an Android TV, a projector, a phone or another computer with the latency of game streaming.
+This repository holds the Apple side of it: the Mac as a **sender** (its screen and sound to a TV), the Mac as a
+**receiver** (another sender's screen in a window), and an **iOS app** that does both on an iPhone or iPad. All of it
+speaks the protocol of [PROTOCOL.md](https://github.com/Toxblh/luch-android/blob/main/PROTOCOL.md), so the same
+receivers and senders work with it unchanged.
+
+| Part | What it does |
+|---|---|
+| `Luch.app` (`Sources/LuchApp`) | The menu bar app: mirrors this Mac's screen and sound, casts files and links, presents, plays on several TVs in step; with **Receive on This Mac** it is a receiver too. |
+| `luchctl` | The app from a terminal, with Tab completion for zsh, bash and fish. |
+| `luch` | The sender's engine without the app, for testing and for receivers found by address. |
+| `LuchViewer.app` (`Sources/LuchViewer`) | The receiver alone, as its own app. |
+| `ios/` | The iOS app: a receiver, and a sender through a broadcast extension. |
+| `receiver/` | A patch for luch-android's receiver that makes it a better partner for this sender. |
+
+The sender in this repository grew in luch-linux's `macos/` directory and moved here with its history; the
+receiver, the iOS app and the receiver patch were made here. `docs/OVERVIEW.ru.md` is a Russian overview of this repository's earlier
+sender, how it was checked and the receiver patch.
 
 | Part | What it uses |
 |---|---|
 | Capture | ScreenCaptureKit: display, NV12 video range, cursor drawn in; the size follows the client |
-| Audio | ScreenCaptureKit system audio → libopus, 48 kHz stereo, CBR 128 kbit/s, 20 ms frames |
+| Audio | ScreenCaptureKit system audio → libopus, 48 kHz stereo, CBR 128 kbit/s, 20 ms frames; raw PCM for a receiver without Opus |
 | Video | VideoToolbox H.264 or HEVC, real time, no B-frames, IDR on request, Annex-B with SPS/PPS before every IDR |
 | Discovery | DNS-SD (Bonjour), a sweep of the LAN, Bluetooth LE, the TV's sound and its QR code; every socket is pinned to a LAN interface, never a VPN's |
 | Control | Unix socket + JSON, the stand-in for the Linux sender's D-Bus API |
+| Receiving | DNS-SD announcement as `_luch._tcp`, VideoToolbox decode with honest timing, Opus playback with packet-loss concealment |
 
 ## Requirements
 
 - macOS 14 or newer
-- Swift 5.9+ (Xcode command line tools)
+- Swift 6 (Xcode 16 or newer, or its command line tools)
 - libopus: `brew install opus`
+- for the iOS app: Xcode, [XcodeGen](https://github.com/yonaskolb/XcodeGen) and CMake (`brew install xcodegen cmake`)
 
 ## Build and run
 
@@ -24,6 +43,7 @@ describes, so no change is needed on the TV side.
 swift build -c release
 ./Tools/make-app.sh          # builds Luch.app next to the package
 open .build/Luch.app
+./Tools/make-viewer.sh       # LuchViewer.app, the receiver alone
 ```
 
 macOS asks for **Screen Recording** and **Local Network** access on first use. The Screen Recording
@@ -34,8 +54,17 @@ stable identity to keep it:
 SIGN_ID="<your code-signing identity>" ./Tools/make-app.sh
 ```
 
-`swift test` runs 27 tests: header layout, shard reassembly, OpusHead, Opus frame cutting, AVCC→Annex-B,
-the keepalive bounds, the codec weights and the quality presets.
+`swift test` runs the package's tests (over 300): the wire format, the codec grading, casting, pairing, groups, the
+web receiver, and the Mac's sender mirroring to the Mac's receiver on loopback. A few of them check that the pages
+the Mac shares with luch-linux (luchd's web, presenter and latency pages, GNOME's plain words) are still the same
+files: they read a luch-linux checkout from `LUCH_LINUX` or next to this one (`../luch-linux`), and are skipped
+without it. `Tools/sync-present.sh` copies the presenter page from the same place.
+
+`LUCH_HOME=/some/dir` runs a test instance beside an installed app: its own state, socket and logs, nothing
+announced, no receivers looked for on its own.
+
+The receiver's modules (LuchReceive, LuchAudio, LuchReceiveUI, LuchViewer) follow `.swift-format`; `Tools/format.sh`
+formats and checks them.
 
 ## The codec
 
@@ -84,6 +113,10 @@ hot, the menu's line says `🔋 on battery` and `the TV is hot: lower the qualit
 lowers the quality behind the user's back. Off, nothing of it is shown; `luchctl stats` and the line's tooltip keep
 the numbers.
 
+Under it, **When the TV Is Hot** is Only Say So unless chosen otherwise: Lower the Bitrate (to 60%), Lower the Quality
+(one preset down), 30 Frames a Second, or the bitrate and 30 fps; with **Back When It Cools** the chosen settings
+come back once the TV is well under the hot line. Each change starts the session again, once per episode.
+
 ## Use
 
 `luchctl` in a terminal: the app links it into Homebrew's `bin` and registers its Tab completion for zsh, bash and
@@ -99,32 +132,87 @@ line's tooltip. A refusal is told in plain words with what to do (`Plain.swift`,
 **Settings**: **Send This Mac's Sound**, the warm picture (a slider: pulls the blue chroma down and the red up in
 the NV12 plane before the encoder, weighted by luma so dark UI stays neutral — for night viewing, applied live),
 **Quality** (`auto/720p/1080p/2K/4K`), **Picture Fit** (`fit/source/client/average`), **Display**, do not disturb,
-**Mirror When Luch Starts**, **Start at Login**, and under Advanced **Codec** (`auto/H.264/HEVC`) and **Bitrate**.
+**Mirror When Luch Starts**, **Start at Login**, and under Advanced **Codec** (`auto/H.264/HEVC`), **Bitrate**
+(Auto: from the size, frame rate and codec, 20 Mbit/s at 1080p60 HEVC; or 10, 20, 30 Mbit/s), **Sound Bitrate**
+(Auto, 64 to 192 kbit/s) and, while mirroring, **Play a Test Tone** (a short beep through the TV, to hear how late
+the sound is).
 
 Without the app:
 
 ```sh
 .build/debug/luchctl list
-.build/debug/luchctl mirror "XGIMI MoGo 4 Laser"
+.build/debug/luchctl mirror "Living room TV"
 .build/debug/luchctl mirror "S24+" --codec hevc --preset 1080p --size-mode fit
 .build/debug/luchctl warmth 0.35      # 0...1, applied live
 .build/debug/luchctl stats
 .build/debug/luchctl stop
+.build/debug/luchctl receive on    # this Mac as a receiver too; off, or no word to ask
 ```
 
 `luch` is the engine without the app, useful for testing and for receivers found by address:
 
 ```sh
 .build/debug/luch list
-.build/debug/luch caps "XGIMI MoGo 4 Laser"      # graders, plan, receiver state
+.build/debug/luch caps "Living room TV"      # graders, plan, receiver state
 .build/debug/luch hw                            # what this Mac's encoders can do
-.build/debug/luch mirror "XGIMI MoGo 4 Laser" --preset 720p --size-mode source --warm 0.3
+.build/debug/luch mirror "Living room TV" --preset 720p --size-mode source --warm 0.3
 .build/debug/luch mirror --synthetic --ip 127.0.0.1   # no capture permission needed
 .build/debug/luch sound "Living room TV"               # the TV as a speaker: this Mac's sound, no picture
 ```
 
 `luchctl` talks to `Luch.app` over `~/Library/Application Support/Luch/control.sock`; if the app is not
 running it says so instead of opening a second session.
+
+## Receiving on this Mac
+
+**Receive on This Mac** in the menu (or `luchctl receive on`) makes the Mac a Luch receiver as well: it announces
+itself as `_luch._tcp`, takes one sender at a time and shows its screen in a window. Any Luch sender can use it:
+another Mac, luch-linux, luch-win, the iOS app. While it is on, the menu says who is shown and has **Stop
+Showing**; **Receiver Window** has Show Window, Full Screen, Always on Top, Show Stats (an overlay of fps, decode
+time, lost and dropped frames) and Take New Senders. The choice is kept across launches. This Mac's own receiver is
+left out of its list of receivers.
+
+Video is decoded by `VTDecompressionSession` (H.264 or HEVC) and handed to the display layer already decoded, so
+the receiver reports an honest `decode_ms`; those measurements are remembered and offered back to senders as
+`bench`, so their codec choice starts from real numbers. Audio is Opus, played through `AVAudioEngine`, with the
+decoder's packet-loss concealment. A sender that goes quiet is asked for a keyframe after 5 s and let go after 10 s;
+one that sends nothing at all for 4 s is gone. The window keeps its place between launches.
+
+`LuchViewer.app` is the same receiver on its own, with its own menu bar item:
+
+```sh
+./Tools/make-viewer.sh
+open .build/LuchViewer.app
+luch list                       # the Mac now appears as a receiver
+luch mirror "<Mac name>"        # or pick it from a sender's menu
+```
+
+Receiving needs Local Network access (Bonjour and the control channel), not Screen Recording.
+
+## iOS
+
+`ios/` is an app for iPhone and iPad, built from the same package (it links LuchProto and LuchReceive):
+
+- **receiver**: announces itself as `_luch._tcp`, decodes with VideoToolbox, plays Opus or raw PCM, lays itself out
+  for wide screens and foldables (a split view on iPad, the two halves on either side of a fold);
+- **sender**: a broadcast extension (ReplayKit) sends the screen to a Luch receiver; the codec is chosen by
+  scoring both sides, as the Mac does, and the extension stays inside its memory cap (1280 wide, 30 fps);
+- a decoder bench of its own, so its welcome prefers the codec it really decodes fastest.
+
+```sh
+cd ios
+./scripts/build-opus.sh                 # libopus as Frameworks/opus.xcframework (not committed)
+cp Local.xcconfig.example Local.xcconfig  # your team and profile ids (not committed)
+xcodegen generate
+open LuchiOS.xcodeproj
+```
+
+## Receiver side
+
+The sender works with an unmodified receiver. A patch with client-side changes that make it better — device state in
+`welcome`/`stats`, the wider overlay, the heat badge, the session lifecycle fix that makes a codec switch instant,
+letterboxing and the display-mode hint — is in [`receiver/`](receiver/README.md). It was made against an earlier
+luch-android, which has since taken several of these on its own.
 
 ## Test without a TV
 
@@ -141,7 +229,8 @@ python3 Tools/fakerecv.py --seconds 20 --out .tmp/capture.h264 &
 
 - display mirroring with the cursor, H.264 and HEVC, a size that follows the client;
 - codec choice by weighted grading, remembering what a real session measured;
-- system audio (Opus, 20 ms frames), `OpusHead` before every IDR;
+- system audio (Opus, 20 ms frames), `OpusHead` before every IDR; raw 16-bit PCM in 5 ms frames for a receiver that
+  lists `audio/pcm` before Opus or has no Opus decoder (the iOS app);
 - sound only (`luch sound`, "Sound Only (as a Speaker)" in the menu): the TV plays this Mac's sound and shows what plays;
 - what plays (title, artist, album, cover, position) goes to the TV as `now_playing` during any session (below);
 - VPN-safe: the control channel and both media sockets are bound to the interface the receiver was
@@ -161,7 +250,8 @@ python3 Tools/fakerecv.py --seconds 20 --out .tmp/capture.h264 &
   (keys by position, the Mac's own layout makes the characters; a finger is the pointer). "Allow TV to
   Control This Mac" in the TV's menu; the first use asks (once, always, no), then macOS asks once for
   Accessibility. "Always" is kept per TV; "Take Back Control" ends it during a session;
-- pairing and encryption (below): TLS to the receiver, its certificate pinned, every frame sealed.
+- pairing and encryption (below): TLS to the receiver, its certificate pinned, every frame sealed;
+- receiving: this Mac as a receiver too (below).
 
 ## Pairing and encryption
 
@@ -238,7 +328,7 @@ luchctl cast https://youtu.be/<id>         # opens in the TV's own YouTube app
 luchctl cast https://example.com/v.m3u8    # the TV fetches the link; --relay passes it through this Mac
 luchctl media pause                        # play | pause | toggle | seek 1:30 | skip -10 | rate 1.5 | audio a2 | sub s0
 luchctl volume 3 | page next | sleep | stop-cast
-luchctl browser install                    # lets the Luch browser extension (luch-linux browser-extension/) reach the app
+luchctl browser install                    # lets the Luch browser extension (luch-linux's browser-extension/) reach the app
 ```
 
 Luch.app serves cast files on TCP port 47810 to that receiver only (a random token per file); macOS asks to let the
@@ -265,7 +355,7 @@ Folders.
 `luchctl present [r] talk.pptx` (or *Present…* in a TV's menu) shows a PDF or a presentation on the TV and opens the
 presenter view in the browser: the current and next slide, the speaker notes, a timer. The mouse over the slide is
 the TV's laser pointer, dragging draws, a clicker or the arrow keys turn the slides; the TV draws pointer and ink
-itself (PROTOCOL.md 4h). It is luchd's own page (`luchd/src/present.html`, `present.js`; `Tools/sync-present.sh`
+itself (PROTOCOL.md 4h). It is luchd's own page (luch-linux's `luchd/src/present.html`, `present.js`; `Tools/sync-present.sh`
 copies them), served on 127.0.0.1 only; slides are drawn with PDFKit. Notes come from the `.pptx`/`.odp` itself, or a
 PDF's `.pdfpc` file or sticky notes. `luchctl blank [r] on|off` (*Black Screen* in the menu) blacks out the TV, also
 while mirroring.
@@ -294,8 +384,8 @@ luchctl group remove Kitchen               # one out, the others play on
 luchctl offset Kitchen 40                  # its own correction (positive = later), kept per output route
 luchctl stats                              # also D and each member's need, route and correction
 luchctl audio "Living room TV" sync        # auto | on | off | sync: the sound of the next session
-luchctl latency on                         # the lab's page opens here, the TV draws its pattern (docs/latency-lab.md)
-luchctl latency analyze clip.mov           # runs luch-latency (cargo install --path luch-latency; brew install ffmpeg)
+luchctl latency on                         # the lab's page opens here, the TV draws its pattern (luch-linux's docs/latency-lab.md)
+luchctl latency analyze clip.mov           # runs luch-latency (from luch-linux: cargo install --path luch-latency; brew install ffmpeg)
 ```
 
 The TV's menu has its sound mode, Add to / Remove from Several TVs and, in a group, a Timing slider for its
