@@ -442,7 +442,8 @@ final class InputPermissionTests: XCTestCase {
 /// The whole way over a UDP pair, as luchd's tests.rs: the request, the person's answer, the grant, the datagrams on
 /// the video flow, the gate, the tracker and the injector.
 final class InputFlowTests: XCTestCase {
-    private final class Box<T> {
+    /// `@unchecked Sendable`: every read and write of `items` is under `lock`.
+    private final class Box<T>: @unchecked Sendable {
         private let lock = NSLock()
         private var items: [T] = []
         func add(_ v: T) { lock.lock(); items.append(v); lock.unlock() }
@@ -500,7 +501,7 @@ final class InputFlowTests: XCTestCase {
         let control = InputControl(always: false, ask: { name, devices, reply in
             asked.add("\(name): \(devices.joined(separator: ","))")
             reply(.once)
-        }, remember: kept.add, permission: InputPermission(allowed: { true }, request: {}),
+        }, remember: { kept.add($0) }, permission: InputPermission(allowed: { true }, request: {}),
            post: posted.add, location: { .zero })
         control.welcome(["t": "welcome", "input": ["touch", "keyboard"]], name: "Living room TV")
         control.started(video: video, geometry: { InputGeometry(area: CGRect(x: 1920, y: 0, width: 1920, height: 1080)) },

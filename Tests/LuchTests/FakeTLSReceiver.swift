@@ -6,7 +6,9 @@ import Network
 /// A receiver's TLS port as luch-android's ControlServer runs it (PROTOCOL.md 3a), on loopback: its own certificate,
 /// every client's asked for, a paired one let in at once, an unknown one asked for the code and checked round by
 /// round the receiver's way (luchd's pair::tests::receiver_side).
-final class FakeTLSReceiver {
+/// `@unchecked Sendable`: a fake the listener's queue reaches; `pairedFPs` and `heard` are read and written only
+/// through `lock`.
+final class FakeTLSReceiver: @unchecked Sendable {
     let certificate: SenderCertificate
     private(set) var port: UInt16 = 0
     var code = "123456"

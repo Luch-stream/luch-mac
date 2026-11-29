@@ -1,9 +1,9 @@
 // swift-tools-version:6.0
 import PackageDescription
 
-// The sender's modules are written in the Swift 5 language mode; the receiver's (LuchReceive, LuchAudio,
-// LuchViewer, also built into the iOS app) were written for Swift 6 and keep its data-race checking.
-let sender: [SwiftSetting] = [.swiftLanguageMode(.v5)]
+// Every target is in the Swift 6 language mode, the default this tools version gives a package. The receiver's modules
+// (LuchReceive, LuchAudio, LuchViewer, also built into the iOS app) say so explicitly: they were written for Swift 6
+// and keep its data-race checking.
 let receiver: [SwiftSetting] = [.swiftLanguageMode(.v6)]
 
 let package = Package(
@@ -71,6 +71,6 @@ let package = Package(
                     dependencies: ["LuchProto", "LuchNet", "LuchMedia", "LuchEngine", "LuchCast", "LuchLocal",
                                    "LuchPresent", "LuchFind", "LuchTV", "LuchWeb", "LuchReport", "LuchReceive",
                                    "LuchCrash", "LuchCrashProbe"],
-                    path: "Tests/LuchTests", swiftSettings: sender),
+                    path: "Tests/LuchTests"),
     ]
 )
