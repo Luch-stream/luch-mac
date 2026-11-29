@@ -462,7 +462,7 @@ luchctl cast https://youtu.be/<id>         # opens in the TV's own YouTube app
 luchctl cast https://example.com/v.m3u8    # the TV fetches the link; --relay passes it through this Mac
 luchctl media pause                        # play | pause | toggle | seek 1:30 | skip -10 | rate 1.5 | audio a2 | sub s0
 luchctl volume 3 | page next | sleep | stop-cast
-luchctl browser install                    # lets the Luch browser extension (luch-linux's browser-extension/) reach the app
+luchctl browser install                    # lets the Luch browser extension reach the app (Luch.app does it at each launch)
 ```
 
 Luch.app serves cast files on TCP port 47810 to that receiver only (a random token per file); macOS asks to let the

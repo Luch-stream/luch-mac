@@ -12,7 +12,10 @@ struct HostError: Error {
 }
 
 enum NativeHost {
-    static let chromeID = "enoggfebgncdlpimolmheljkneecempd"
+    /// The ids Chromium browsers give the extension: a copy loaded unpacked has the one the `key` in its manifest.json
+    /// fixes; one from the Chrome Web Store has the store's. The same list as luch-linux's luchctl/src/native.rs
+    /// CHROME_IDS and luch-win's browser.rs (luch-linux browser-extension/store/README.md, "Extension ids").
+    static let chromeIDs = ["enoggfebgncdlpimolmheljkneecempd"]
     static let firefoxID = "luch@toxblh.github.io"
 
     /// The version of the Luch.app this luchctl is in (Contents/MacOS/luchctl next to Contents/Info.plist).
@@ -178,7 +181,11 @@ enum NativeHost {
     static func manifest(path: String, firefox: Bool) -> [String: Any] {
         var m: [String: Any] = ["name": "dev.luch.host", "description": "Luch: cast a video from a web page to a TV",
                                 "path": path, "type": "stdio"]
-        if firefox { m["allowed_extensions"] = [firefoxID] } else { m["allowed_origins"] = ["chrome-extension://\(chromeID)/"] }
+        if firefox {
+            m["allowed_extensions"] = [firefoxID]
+        } else {
+            m["allowed_origins"] = chromeIDs.map { "chrome-extension://\($0)/" }
+        }
         return m
     }
 

@@ -1,8 +1,9 @@
-// What a terminal needs of Luch, put in place at every launch, so nobody runs a setup command: `luchctl` on the PATH
-// (Homebrew's bin, a link into this bundle) and each shell told that luchctl completes its own words (the shells
-// ask `luchctl __complete`; this only registers it, as a package manager would), and the browser extension's host
-// (`luchctl browser install`, for the browsers there are). Nothing is overwritten that is not ours, and a file is
-// written only when it changed. Not from a test instance (LUCH_HOME), whose links would take the installed app's
+// What a terminal and the browsers need of Luch, put in place at every launch, so nobody runs a setup command:
+// `luchctl` on the PATH (Homebrew's bin, a link into this bundle), each shell told that luchctl completes its own
+// words (the shells ask `luchctl __complete`; this only registers it, as a package manager would), and the browser
+// extension's host for every browser here (`luchctl browser install`: a browser installed after Luch, or a new copy
+// of the extension the host allows, needs nothing done by hand). Nothing is overwritten that is not ours, and a file
+// is written only when it changed. Not from a test instance (LUCH_HOME), whose links would take the installed app's
 // place, nor from a translocated copy (Downloads), whose path is gone once it quits.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
