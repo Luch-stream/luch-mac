@@ -2,7 +2,8 @@
 // with the playout delay D in each packet; each member gets the streams of its role, its clock requests are answered,
 // and D follows what the members report, chosen by SyncPolicy as luchd chooses it. Members join and leave while it
 // plays, as luchd's: one that joins starts at the next keyframe and OpusHead, at the group's D; the last one out
-// ends the group.
+// ends the group. This Mac's own speakers can play along (ThisMac.swift): a speaker attached to the group, with its
+// need in D and its own correction.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import CoreMedia
 import Foundation
@@ -40,6 +41,8 @@ public final class GroupSession {
     public var onWaitingForAllow: ((String) -> Void)?
     /// A member's other messages, with its receiver id: a calibration's probe_done or error.
     public var onMessage: ((String, [String: Any]) -> Void)?
+    /// The attached speaker (this Mac) gave up by itself, and why: the group plays on without it.
+    public var onSpeakerEnded: ((String) -> Void)?
 
     /// Picture tolerance and the watching floor, as luchd's.
     static let toleranceMs = 20.0
@@ -73,6 +76,9 @@ public final class GroupSession {
     private var lastFrames: UInt64 = 0
     private var lastBytes: UInt64 = 0
     private var lastLatency: UInt64 = 0
+    /// This Mac's own speakers playing along, and their correction for the output they play to.
+    private var speaker: GroupSpeaker?
+    private var speakerOffset = 0.0
 
     /// One member: its connection, its sockets and what it reported.
     private final class Part {
@@ -166,7 +172,10 @@ public final class GroupSession {
         clocks.forEach { $0.stop() }
         lock.lock()
         running = false
+        let speaker = self.speaker
+        self.speaker = nil
         lock.unlock()
+        speaker?.stop()
         onStopped?(reason)
     }
 
@@ -174,6 +183,13 @@ public final class GroupSession {
     @discardableResult
     public func setOffset(_ ms: Double, for receiverID: String) -> Bool {
         lock.lock()
+        if let s = speaker, s.id == receiverID {
+            speakerOffset = ms
+            let at = speakerDelay()
+            lock.unlock()
+            s.setDelay(ms: at)
+            return true
+        }
         guard let p = parts.first(where: { $0.receiver.id == receiverID && $0.present }) else {
             lock.unlock()
             return false
@@ -189,7 +205,14 @@ public final class GroupSession {
     public func send(_ message: [String: Any], to receiverID: String) -> Bool {
         lock.lock()
         let p = parts.first { $0.present && $0.receiver.id == receiverID }
+        let s = speaker?.id == receiverID ? speaker : nil
         lock.unlock()
+        if let s {
+            // This Mac answers a calibration's probe as a receiver does; nothing else is for it.
+            guard message["t"] as? String == "probe" else { return false }
+            s.probe(message, clockZero: clockZero) { [weak self] answer in self?.onMessage?(receiverID, answer) }
+            return true
+        }
         guard let c = p?.control else { return false }
         return c.send(message)
     }
@@ -207,6 +230,73 @@ public final class GroupSession {
         lock.lock()
         defer { lock.unlock() }
         return parts.filter(\.present).map { GroupMember($0.receiver, role: $0.role) }
+    }
+
+    /// Who plays the sound, with their names: the receivers of role audio or both, then this Mac when it plays along.
+    public var sounding: [(id: String, name: String)] {
+        lock.lock()
+        defer { lock.unlock() }
+        var all = parts.filter { $0.present && $0.role.audio }.map { ($0.receiver.id, $0.receiver.name) }
+        if let s = speaker { all.append((s.id, s.name)) }
+        return all
+    }
+
+    // MARK: - this Mac's own speakers
+
+    /// The speaker playing along, if any.
+    public var attached: GroupSpeaker? {
+        lock.lock()
+        defer { lock.unlock() }
+        return speaker
+    }
+
+    /// This Mac's speakers play along from now on, at the group's D plus their correction for the output they play
+    /// to (kept as a receiver's per route). A speaker already attached is stopped, and so is this one when the group
+    /// has ended.
+    public func attach(_ s: GroupSpeaker) {
+        lock.lock()
+        // A group that has ended (or is ending) takes no one: the speaker is let go at once.
+        guard running, !stopping else {
+            lock.unlock()
+            s.stop()
+            return
+        }
+        let old = speaker
+        speaker = s
+        lock.unlock()
+        if let old, old !== s { old.stop() }
+        speakerRouteChanged()
+        log("group: \(s.name) plays along on \(s.route)")
+    }
+
+    /// Takes the speaker out and stops it: the Mac plays at once again.
+    @discardableResult
+    public func detach() -> GroupSpeaker? {
+        lock.lock()
+        let s = speaker
+        speaker = nil
+        lock.unlock()
+        s?.stop()
+        if let s { log("group: \(s.name) plays at once again") }
+        return s
+    }
+
+    /// The speaker's output changed (another device became the default): its correction for that one.
+    public func speakerRouteChanged() {
+        lock.lock()
+        guard let s = speaker else { lock.unlock(); return }
+        let route = s.route
+        if store.route(s.id) != route { store.rememberRoute(route, for: s.id) }
+        speakerOffset = store.offset(Sync.offsetKey(s.id, route: route)) ?? 0
+        let at = speakerDelay()
+        lock.unlock()
+        s.setDelay(ms: at)
+    }
+
+    /// Where the speaker plays: D (the sound's) plus its correction, never sooner than it can. Under the lock.
+    private func speakerDelay() -> Double {
+        let need = min(speaker?.needMs ?? 0, ThisMac.needCapMs)
+        return max(d.audio + speakerOffset, need)
     }
 
     /// The pts clock's zero on the host clock, in seconds: pts µs p is host time clockZero + p / 1e6.
@@ -615,7 +705,9 @@ public final class GroupSession {
     private func tick() {
         lock.lock()
         let video = parts.filter { $0.present && $0.role.video }.compactMap(\.report.videoPtsMs)
-        let need = parts.filter { $0.present && (mode == .watching || $0.role.audio) }.compactMap(\.report.needMs)
+        var need = parts.filter { $0.present && (mode == .watching || $0.role.audio) }.compactMap(\.report.needMs)
+        // This Mac's speakers count as one more speaker, unless their output is too slow to wait for.
+        if let n = speaker?.needMs, n <= ThisMac.needCapMs { need.append(n) }
         d = policy.update(nowS: Date().timeIntervalSince(started), videoPtsMs: video, needMs: need)
         let (dv, da) = (Sync.headerUnits(d.video), Sync.headerUnits(d.audio))
         let offsets = pending.map { (parts[$0.0], $0.1) }
@@ -625,8 +717,12 @@ public final class GroupSession {
              "need_ms": p.report.needMs ?? NSNull(), "video_pts_ms": p.report.videoPtsMs ?? NSNull(),
              "route": p.report.route ?? NSNull(), "offset_ms": p.offset.ms]
         }
-        let group: [String: Any] = ["id": id, "mode": mode.wire, "sound_only": soundOnly,
+        var group: [String: Any] = ["id": id, "mode": mode.wire, "sound_only": soundOnly,
                                     "d_video_ms": d.video, "d_audio_ms": d.audio, "members": members]
+        let speaker = self.speaker
+        let speakerAt = speakerDelay()
+        let speakerOffset = self.speakerOffset
+        let audio = self.audio
         let live = parts.filter(\.present)
         // The receiver's numbers are the first member's still playing.
         let primary = live.first?.stats ?? [:]
@@ -637,6 +733,25 @@ public final class GroupSession {
             p.audio?.setDelay(da)
         }
         for (p, ms) in offsets { p.control?.send(["t": "offset", "ms": ms]) }
+        if let speaker {
+            // Read outside the group's lock: the encoder's callback takes it while it holds the encoder's.
+            let heard = (audio?.lastSoundAt).map { Date().timeIntervalSince($0) < 2 } ?? false
+            if speaker.check(sourceHeard: heard) {
+                speaker.setDelay(ms: speakerAt)
+                var mac = speaker.json
+                mac["offset_ms"] = speakerOffset
+                mac["playing"] = true
+                group["this_mac"] = mac
+            } else {
+                let why = speaker.why ?? "it stopped"
+                lock.lock()
+                if self.speaker === speaker { self.speaker = nil }
+                lock.unlock()
+                speaker.stop()
+                log("group: \(speaker.name) plays at once again: \(why)")
+                onSpeakerEnded?(why)
+            }
+        }
 
         let first = live.compactMap { $0.video ?? $0.audio }.first
         let snap = first?.snapshot()

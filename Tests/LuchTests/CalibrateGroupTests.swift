@@ -216,6 +216,43 @@ final class CalibrateGroupTests: XCTestCase {
         XCTAssertNil(store.offset(Sync.offsetKey("den", route: "hdmi_arc")))
     }
 
+    func testThisMacsSpeakersAreTimedWithTheReceiversAndGetTheirOwnCorrection() throws {
+        let room = FakeRoom(rate: 48000)
+        let kitchen = FakeSyncReceiver(name: "Kitchen", needMs: 20)
+        let den = FakeSyncReceiver(name: "Den", needMs: 20)
+        var group: GroupSession?
+        // Den's projector adds 45 ms after its DAC; this Mac's speakers 2 ms more than it reckons.
+        plays(kitchen, hidden: 0, room: room) { group }
+        plays(den, hidden: 45, room: room) { group }
+        let mac = FakeSpeaker(needMs: 30)
+        mac.onProbe = { m, zero, d in
+            let at = (m["at"] as? NSNumber)?.int64Value ?? 0
+            let (n, ms, gap) = (m["n"] as? Int ?? 0, m["ms"] as? Int ?? 0, m["gap_ms"] as? Int ?? 0)
+            let gain = (m["gain"] as? NSNumber)?.doubleValue ?? 0
+            let played = (0..<n).map { at + Int64($0 * (ms + gap)) * 1000 + Int64((d * 1000).rounded()) }
+            for p in played { room.sound(atHost: zero + Double(p) / 1e6 + 0.002, gain: gain) }
+            return ["t": "probe_done", "id": m["id"] ?? "", "played": played, "src": "timestamp"]
+        }
+        let g = GroupSession(members: [GroupMember(kitchen.receiver, role: .audio), GroupMember(den.receiver, role: .audio)],
+                             mode: .watching, soundOnly: true, options: options(), store: store)
+        group = g
+        try g.start()
+        defer { g.stop(reason: "test") }
+        g.attach(mac)
+        XCTAssertTrue(waitUntil { g.delay.audio == 150 && mac.delay == 150 })
+
+        let out = try Calibrator(group: g, mic: room, store: store, signal: ProbeSignal(n: 2)).run()
+        XCTAssertEqual(out.map(\.id), ["kitchen", "den", ThisMac.macID])
+        XCTAssertEqual(out.map(\.measured), [true, true, true], out.map(\.why).joined(separator: "; "))
+        let offsets = Dictionary(uniqueKeysWithValues: out.map { ($0.id, $0.offsetMs) })
+        XCTAssertEqual(offsets["den"]!, 0, accuracy: 0.3)
+        XCTAssertEqual(offsets["kitchen"]!, 45, accuracy: 0.3)
+        XCTAssertEqual(offsets[ThisMac.macID]!, 43, accuracy: 0.3)
+        // Kept for the output it plays to, and played with at once.
+        XCTAssertEqual(store.offset(Sync.offsetKey(ThisMac.macID, route: mac.route)) ?? 0, offsets[ThisMac.macID]!, accuracy: 0.01)
+        XCTAssertEqual(mac.delay ?? 0, 150 + offsets[ThisMac.macID]!, accuracy: 0.01)
+    }
+
     func testOneSoundingReceiverIsNotEnough() throws {
         let tv = FakeSyncReceiver(name: "TV", needMs: 20)
         let speaker = FakeSyncReceiver(name: "Speaker", needMs: 20)

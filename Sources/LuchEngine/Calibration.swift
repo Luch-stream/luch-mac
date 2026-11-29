@@ -209,7 +209,8 @@ public final class Calibrator {
 
     /// Plays, records, measures and sets each sounding member's correction. Throws when it cannot start at all.
     public func run() throws -> [Outcome] {
-        let members = group.members.filter(\.role.audio)
+        // The receivers that play sound, and this Mac's own speakers when they play along.
+        let members = group.sounding
         guard members.count >= 2 else {
             throw CalibrationError("calibration needs two or more receivers playing sound in the group")
         }
@@ -225,14 +226,14 @@ public final class Calibrator {
                                    "Privacy & Security, Microphone)?")
         }
         // Who played but was not heard well enough is asked once more, louder; who refused is not.
-        let again = members.filter { results.measured[$0.receiver.id]?.accepted == false }
+        let again = members.filter { results.measured[$0.id]?.accepted == false }
         if !again.isEmpty {
             let retry = pass(again, gain: Calibration.retryGain)
             for (id, a) in retry { answers[id] = a }
             let second = detect(retry)
             for (id, r) in second.measured { results.measured[id] = r }
         }
-        return finish(members, answers: answers, results: results.measured, retried: Set(again.map(\.receiver.id)))
+        return finish(members, answers: answers, results: results.measured, retried: Set(again.map(\.id)))
     }
 
     // MARK: - one pass
@@ -253,7 +254,7 @@ public final class Calibrator {
     }
 
     /// Sends each member its probe, its turn after the one before, and waits for every answer (or its time).
-    private func pass(_ members: [GroupMember], gain: Double) -> [String: Answer] {
+    private func pass(_ members: [(id: String, name: String)], gain: Double) -> [String: Answer] {
         let probe = UUID().uuidString
         let now = nowUS()
         let d = group.delay
@@ -261,10 +262,10 @@ public final class Calibrator {
                                               count: members.count, signal: signal)
         var answers: [String: Answer] = [:]
         for (m, at) in zip(members, starts) where !group.send(signal.message(id: probe, at: at, gain: gain),
-                                                              to: m.receiver.id) {
-            answers[m.receiver.id] = .refused("not connected")
+                                                              to: m.id) {
+            answers[m.id] = .refused("not connected")
         }
-        let waiting = Set(members.map(\.receiver.id)).subtracting(answers.keys)
+        let waiting = Set(members.map(\.id)).subtracting(answers.keys)
         // Each sweep is heard at its pts + D + the member's offset; probe_done comes after its last one.
         let end = (starts.last ?? now) + signal.slotUS + Int64(max(d.video, d.audio) * 1000)
         let got = inbox.wait(probe: probe, from: waiting, until: Date() + Double(end - now) / 1e6 + Self.answerS)
@@ -372,18 +373,18 @@ public final class Calibrator {
 
     // MARK: - the corrections
 
-    private func finish(_ members: [GroupMember], answers: [String: Answer], results: [String: Detected],
+    private func finish(_ members: [(id: String, name: String)], answers: [String: Answer], results: [String: Detected],
                         retried: Set<String>) -> [Outcome] {
         var heard: [Calibration.Heard] = []
         for m in members {
-            let id = m.receiver.id
+            let id = m.id
             if case .played(let played, _) = answers[id], let r = results[id] {
                 heard.append(Calibration.Heard(id: id, played: played, heard: r.heard))
             }
         }
         let offsets = Dictionary(Calibration.offsets(fromHeard: heard).map { ($0.id, $0.ms) }) { a, _ in a }
         return members.map { m in
-            let id = m.receiver.id
+            let id = m.id
             let h = heard.first { $0.id == id }
             let r = results[id]
             var src: String?
@@ -396,7 +397,7 @@ public final class Calibrator {
             if let ms = offsets[id] ?? nil {
                 store.setOffset(ms, key: Sync.offsetKey(id, route: store.route(id)))
                 group.setOffset(ms, for: id)
-                return Outcome(id: id, name: m.receiver.name, measured: true, delayMs: h?.delayMs, offsetMs: ms,
+                return Outcome(id: id, name: m.name, measured: true, delayMs: h?.delayMs, offsetMs: ms,
                                psrDb: psr, spreadMs: spread, retried: retried.contains(id), src: src, why: "ok")
             }
             let why: String
@@ -404,7 +405,7 @@ public final class Calibrator {
             case .refused(let text)?: why = text
             default: why = r.map { $0.accepted ? "the sweeps disagree" : $0.result.why } ?? "not heard"
             }
-            return Outcome(id: id, name: m.receiver.name, measured: false, delayMs: nil,
+            return Outcome(id: id, name: m.name, measured: false, delayMs: nil,
                            offsetMs: store.currentOffset(id), psrDb: psr, spreadMs: spread,
                            retried: retried.contains(id), src: src, why: why)
         }

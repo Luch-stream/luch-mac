@@ -12,6 +12,13 @@ import LuchProto
 public final class OpusAudio {
     /// (packet, capture time of the buffer this frame came from).
     public var onPacket: ((Data, CMTime) -> Void)?
+    /// When the last captured buffer that was not silence came.
+    public var lastSoundAt: Date? {
+        lock.lock()
+        defer { lock.unlock() }
+        return soundAt
+    }
+    private var soundAt: Date?
 
     private var encoder: OpaquePointer?
     /// The capture's queue feeds it; a test tone may come from another thread.
@@ -108,6 +115,12 @@ public final class OpusAudio {
         var sum = 0.0
         for sample in samples { sum += Double(sample * sample) }
         rmsSum += (samples.isEmpty ? 0 : (sum / Double(samples.count)).squareRoot())
+        // Sound at all, above -80 dBFS: what this Mac's own speakers check their tap against (ThisMac.swift).
+        if !samples.isEmpty && sum / Double(samples.count) > 1e-8 {
+            lock.lock()
+            soundAt = Date()
+            lock.unlock()
+        }
         rmsCount += 1
         if rmsCount >= 100 {
             let rms = rmsSum / Double(rmsCount)
