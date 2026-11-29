@@ -1,0 +1,1120 @@
+diff --git a/Bylaws.swift b/Bylaws.swift
+index e84db5d..d3b17ee 100644
+--- a/Bylaws.swift
++++ b/Bylaws.swift
+@@ -1,9 +1,9 @@
+ // Project-wide architecture rules, checked by `bylaws lint`.
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ 
+-// The package layers: LuchProto is the base, transport and media sit above it,
+-// the engine above them, and the executables on top. An import that reaches
+-// back up through a layer is a violation.
++// The upstream package layers: the protocol on the bottom, transport above it, media
++// next, then the engine, then the device channels, then the products, and the
++// executables on top. An import that reaches back up through a layer is a violation.
+ let sources = Codebase(
+   including: ["Sources/**"],
+   excluding: ["**/*.docc/**"]
+@@ -11,40 +11,36 @@ let sources = Codebase(
+ 
+ let appLayers = Layering(
+   Layer("Proto", files: ["Sources/LuchProto/**"]),
++  Layer("Net", files: ["Sources/LuchNet/**"], mayImport: ["Proto"]),
+   Layer(
+-    "Transport",
+-    files: [
+-      "Sources/LuchNet/**",
+-      "Sources/LuchLocal/**",
+-      "Sources/LuchReceive/**",
+-    ],
++    "Media",
++    files: ["Sources/LuchMedia/**", "Sources/CVirtualDisplay/**"],
+     mayImport: ["Proto"]
+   ),
+-  Layer("Media", files: ["Sources/LuchMedia/**"], mayImport: ["Proto"]),
+   Layer(
+     "Engine",
+-    files: ["Sources/LuchEngine/**"],
+-    mayImport: ["Proto", "Transport", "Media"]
++    files: ["Sources/LuchEngine/**", "Sources/LuchNowPlaying/**"],
++    mayImport: ["Proto", "Net", "Media"]
+   ),
+   Layer(
+-    "Audio",
+-    files: ["Sources/LuchAudio/**"],
+-    mayImport: ["Proto", "Transport"]
++    "Devices",
++    files: ["Sources/LuchFind/**", "Sources/LuchTV/**", "Sources/LuchCast/**"],
++    mayImport: ["Proto", "Net", "Engine"]
+   ),
+   Layer(
+-    "Web",
+-    files: ["Sources/LuchWeb/**"],
+-    mayImport: ["Proto", "Transport"]
++    "Products",
++    files: [
++      "Sources/LuchPresent/**",
++      "Sources/LuchReport/**",
++      "Sources/LuchWeb/**",
++      "Sources/LuchLocal/**",
++    ],
++    mayImport: ["Proto", "Net", "Devices"]
+   ),
+   Layer(
+     "Apps",
+-    files: [
+-      "Sources/luch/**",
+-      "Sources/LuchApp/**",
+-      "Sources/luchctl/**",
+-      "Sources/LuchViewer/**",
+-    ],
+-    mayImport: ["Proto", "Transport", "Media", "Engine", "Audio", "Web"]
++    files: ["Sources/luch/**", "Sources/LuchApp/**", "Sources/luchctl/**"],
++    mayImport: ["Proto", "Net", "Media", "Engine", "Devices", "Products"]
+   )
+ )
+ 
+@@ -62,17 +58,3 @@ let packageSources = Codebase(
+ Rule("package-dependencies", "Package.swift matches source imports") {
+   try await packageSources.checkPackageDependencies()
+ }
+-
+-// The engine and the media layer are meant to be platform-neutral: the AppKit
+-// windows and screens belong to the executables. Advisory for now, because
+-// Engine.swift and CodecPlanner.swift still reach for NSApplication/NSScreen.
+-let engine = Codebase(including: ["Sources/LuchEngine/**", "Sources/LuchMedia/**"])
+-
+-Rule(
+-  "no-ui-in-engine",
+-  "The engine does not touch AppKit windows or screens",
+-  enforcement: .advisory,
+-  hint: "move the screen/window lookup into the executable target"
+-) {
+-  engine.calls.violations(matching: .references("NSScreen", "NSApplication"))
+-}
+diff --git a/Sources/LuchProto/Proto.swift b/Sources/LuchProto/Proto.swift
+index 7cacb92..ea41889 100644
+--- a/Sources/LuchProto/Proto.swift
++++ b/Sources/LuchProto/Proto.swift
+@@ -20,6 +20,10 @@ public enum Proto {
+     public static let receiverType = "_luch._tcp"
+     public static let senderType = "_luchsrc._tcp"
+     public static let controlPort: UInt16 = 47800
++    /// The browser receiver: page and websocket on one HTTPS port.
++    public static let webPort: UInt16 = 47801
++    /// Plain HTTP, only to hand out the local CA certificate and its instructions.
++    public static let caPort: UInt16 = 47802
+     public static let maxLine = 64 * 1024
+     public static let headerSize = 24
+     public static let shardSize = 1376
+diff --git a/Tests/LuchTests/WebPortsTests.swift b/Tests/LuchTests/WebPortsTests.swift
+new file mode 100644
+index 0000000..08a4bf0
+--- /dev/null
++++ b/Tests/LuchTests/WebPortsTests.swift
+@@ -0,0 +1,15 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++import XCTest
++import LuchProto
++
++final class WebPortsTests: XCTestCase {
++    func testWebReceiverPortsSitNextToControl() {
++        XCTAssertEqual(Proto.controlPort, 47800)
++        XCTAssertEqual(Proto.webPort, 47801)
++        XCTAssertEqual(Proto.caPort, 47802)
++    }
++
++    func testPortsAreDistinct() {
++        XCTAssertEqual(Set([Proto.controlPort, Proto.webPort, Proto.caPort]).count, 3)
++    }
++}
+diff --git a/docs/PROTOCOL.md b/docs/PROTOCOL.md
+new file mode 100644
+index 0000000..b5fe2d7
+--- /dev/null
++++ b/docs/PROTOCOL.md
+@@ -0,0 +1,932 @@
++# Luch protocol
++
++Luch pushes a screen, a window, a video or photos from a computer (the *sender*) to a TV or projector (the
++*receiver*), the way AirPlay and Cast do: the receiver is always on and announces itself, the sender lists what it
++finds and starts a session. v0 is discovery and the control channel in plain TCP; v1 is the same channel over TLS,
++with pairing (section 3a) and sealed media (section 4). How it is kept safe, and why so, is in section 8.
++
++## 1. Discovery
++
++A sender finds receivers by itself, whatever the network: a ladder it climbs while nothing is found, each rung
++saying what it tries. Everything found any way is checked with the real `hello` (section 3) before it is listed,
++and joins the same list. A sender never sends anything through a VPN interface to find a receiver (section 2).
++
++| Rung | Starts | Needs | Typical time to a receiver |
++|---|---|---|---|
++| 1a mDNS | at once | multicast on the LAN | < 1 s |
++| 1b sweep of the subnet | at once, with 1a | unicast between devices | 0.1–2 s on a /24 |
++| 1c Bluetooth LE | after 4 s with nothing (or when 1a and 1b both ended) | both in Bluetooth range, then unicast | 1–3 s |
++| 1d sound | only when the person asks, after 1c | the TV's speaker and the sender's microphone in one room | 2 s per frame |
++| 1e QR code | only when the person asks, with 1d | the sender's camera facing the TV | < 1 s once in view |
++
++Sound and the camera need the person (the TV speaks when asked, the code is held up), and open the microphone and
++the camera: a sender climbs to them only when its person asked it to look harder. luchd: `Find("all")`,
++`luchctl find`, "Search harder" in GNOME; `Refresh` climbs 1a–1c by itself (docs/dbus.md).
++
++### 1a. mDNS / DNS-SD
++
++| Who | Service type | Port | TXT |
++|---|---|---|---|
++| Receiver | `_luch._tcp` | its plain control port (default 47800) | `v=0`, `id=<uuid>`, `name=<display name>`, `model=<model>`, `dec=avc,hevc`, `tls=<TLS port>` (default 47802) |
++| Sender | `_luchsrc._tcp` | its control port (0 = not listening; still announced so receivers can list it) | `v=0`, `id=<uuid>`, `name=<host name>` |
++
++- `id` is a random UUID made once and kept; names may change, `id` doesn't.
++- Both sides browse the other's type, so each can show who is around.
++- `v` stays `0`: it is the plain port's version, which every sender speaks (older senders skip any other `v`). `tls`
++  says that the receiver also speaks v1 there. Nothing in a TXT record is trusted: a sender that paired with a
++  receiver id trusts only that receiver's certificate under it (section 3a), whatever mDNS says.
++
++### 1b. Sweep of the subnet
++
++For networks that drop multicast (hotel and guest Wi-Fi, some mesh systems), a receiver is still a TCP port. The
++sender connects to port 47800 of every address of each LAN interface's subnet and says a probe hello where a
++connection is accepted:
++
++```
++sender   → {"t":"hello","v":0,"id":"<uuid>","name":"<host>","app":"luchd/0.4","want":[],"probe":true}
++receiver → {"t":"welcome",...,"probe":true}     the usual welcome
++sender   → {"t":"bye"}
++```
++
++- A receiver answers a probe like any hello but keeps no session, shows nothing and runs no bench.
++- Interfaces: up, running, not loopback and not point-to-point (tun, wg, ppp), nor by name a tunnel or a local
++  bridge (`tap`, `tailscale`, `zt`, `docker`, `veth`, `virbr`...). Sockets are bound to the interface (section 2).
++- Addresses: the whole subnet, but at most a /22 (1024 addresses) around the sender's own (a hotel's /16 is cut to
++  where a DHCP server handing out addresses in order most likely put the TV too); neighbours the kernel already
++  knows (its ARP table) first, then nearest to the sender's own address first.
++- Bounds: 128 connections in flight, 400 ms to connect, 2 s for the welcome, 20 s in all. A /24 with no host on most
++  addresses takes about 1 s.
++- A receiver found this way (or by 1c–1e) leaves the list when it stops answering at a later climb; mDNS has its
++  own removal.
++
++### 1c. Bluetooth LE
++
++The receiver advertises its **card** (below) as manufacturer data, company id `0xFFFF` (the id the Bluetooth SIG
++keeps for tests and for projects without one; the card's `Lu` magic tells it apart). No name, no pairing token:
++flags (3 bytes) + manufacturer data (4 + 13) = 20 of the 31 bytes of a legacy advertisement, so it works on every
++controller from Bluetooth 4.0. Non-connectable, unless the card carries the PSM of the "direct" channel (4m): then
++4 + 15 = 22 bytes, and connectable. Once a second normally, ten times a second for 2 minutes after it heard a sender
++looking.
++
++The sender scans (BlueZ: `SetDiscoveryFilter` with `Transport=le`, `DuplicateData=true`; `StartDiscovery` for
++12 s) and connects to each card's address and port as in 1b. Receivers heard are listed nearest first (strongest
++RSSI). While it scans it advertises a "looking" card (kind 2: magic, kind, its id), non-connectable; a receiver
++that hears one may tell its person ("A computer nearby is looking for a TV").
++
++Android: advertising needs `BLUETOOTH_ADVERTISE` (a runtime permission, "Nearby devices", Android 12+) or
++`BLUETOOTH`/`BLUETOOTH_ADMIN` (install time, before 12), Bluetooth on, and a controller with LE advertising
++(`getBluetoothLeAdvertiser() != null`; many TVs before Android 8 have none). Listening for senders needs
++`BLUETOOTH_SCAN` with `neverForLocation`, so only on Android 12+: before it, a scan needs the location permission,
++which a TV app should not ask for. Without any of these the receiver goes on without Bluetooth.
++
++### 1d. Sound
++
++On its person's request ("Say the address by sound" on the TV) the receiver plays its card with the pairing token,
++three times, 0.4 s apart. A sender listens on its microphone.
++
++- 16-tone FSK, like ggwave: one tone of 16 per 40 ms symbol (4 bits), tone k at `base + 100·k` Hz, `base` = 17000 Hz
++  (near-ultrasonic: 17.0–18.5 kHz, hardly heard by adults, carried by TV speakers and laptop microphones) or
++  1800 Hz (an audible fallback for speakers that cut the top; senders listen for both). Every tone fades in and out
++  over 2 ms, so symbol changes do not click. Peak at half full scale, at the TV's volume.
++- A frame: the preamble (tones `0 15 3 12 6 9 1 14`, all different so that a window a symbol off matches nothing),
++  then a Reed-Solomon codeword of `[len, payload...]` over GF(256) (polynomial 0x11d, first root α⁰, 8 parity bytes:
++  4 wrong bytes are mended), each byte as two symbols, high nibble first. Payload at most 32 bytes.
++- Receiving: Goertzel energies of the 16 tones over the middle three quarters of each symbol (Hann window); the
++  preamble is searched on an eighth of a symbol and refined to 16 samples; each symbol's timing may move by 1/64 of a
++  symbol to follow a sample clock that runs fast or slow; the length is the one whose codeword corrects and agrees.
++- Proven in memory only (both sides' tests): 40 dB down with noise as loud as the signal, sample clocks 500 ppm apart
++  (a cheap crystal is within 100), a 120 ms clap over three symbols, a steady whistle on a tone, 44.1 kHz output
++  resampled to 48 kHz. Test vector: the card `4c75013f0c2a8ec0a80114bab80badf00d` is the tones
++  `0f3c691e114c75013f0c2a8ec0a80114bab80badf00d1f8320c0e4ed937c`; `rs("Luch")` = `4c7563681c7c9b839d89732d`.
++
++### 1e. QR code and the pairing token
++
++The receiver's screen shows a QR code (byte mode, error correction H):
++`luch://connect?host=<IPv4>&port=<port>&t=<token>`. A phone with Luch opens it; a computer reads it through its
++camera, or a person passes it as text (luchd `AddReceiver`). Unknown parameters are ignored; `id=<8 hex>` may be
++given and is then checked against the welcome.
++
++The **token** is 8 hex digits, random, kept in the receiver's memory only, shown in the QR code and said by sound,
++never put on the air or the network by the receiver. A sender that has it puts it in its hello:
++
++```
++sender   → {"t":"hello",...,"token":"0badf00d"}
++receiver → {"t":"welcome",...,"token":"ok"|"bad"}          no "token" when the hello had none
++```
++
++`ok` proves the sender saw this TV's screen or heard it: it is the right TV, not one at the same address. A probe
++does not use the token up; a real hello does, and the receiver shows a new one. On the plain port a valid token
++lets the sender in without the Allow on the TV (section 3a): it was in the room. Pairing over TLS still asks for its
++code, whose rounds keep a man in the middle out; the token, said aloud and shown to everyone, does not.
++
++### 1f. The card
++
++What a receiver says about itself where there is no room for JSON (1c, 1d), big-endian:
++
++| Bytes | Field |
++|---|---|
++| 0..2 | `Lu` (0x4c 0x75) |
++| 2 | `v << 4 \| kind`: protocol version (0); kind 1 = a receiver, 2 = a sender looking |
++| 3..7 | the first 4 bytes of the id (its first 8 hex digits, dashes left out) |
++| 7..11 | IPv4 (receiver only) |
++| 11..13 | control port (receiver only) |
++| 13..15 | L2CAP PSM of the "direct" channel (Bluetooth only, 4m; 0 = none) |
++| 13..17 | pairing token (sound only) |
++
++The length tells the last two apart: 15 bytes carry a PSM, 17 a token; a sender that reads only the first 13 bytes
++works as before. A card of another version, kind or magic is ignored; a receiver's card without an address too,
++unless it has a PSM: a receiver with no usable LAN address sends `0.0.0.0` and port 0 with its PSM. Test vector:
++id `0b6f1c2a-…`, IPv4 `0.0.0.0`, port 0, PSM `0x0080` → `4c 75 01 0b 6f 1c 2a 00 00 00 00 00 00 00 80`.
++
++## 2. Networks with a VPN (must work without any setting)
++
++A full-tunnel VPN puts the default route, and often multicast, into the tunnel. Luch never relies on the default
++route:
++
++- **mDNS**: browse and publish on physical LAN interfaces only (Avahi does this by itself; tun/wg interfaces are
++  not multicast). If you send multicast yourself, set `IP_MULTICAST_IF` per interface.
++- **Connections**: every service found comes with the interface it was found on. All sockets to that peer, TCP and
++  UDP, are bound to that interface (`SO_BINDTODEVICE`, or bind to that interface's IPv4 address before
++  `connect`). Never let the kernel pick the source address by the default route.
++- Prefer the peer's IPv4 address on that interface; use IPv6 link-local only with the scope id of that interface.
++
++## 3. Control channel
++
++TCP from sender to the receiver's port: TLS 1.2 or 1.3 to the `tls` port (v1), or plain TCP to the announced port
++(v0, older senders). UTF-8, one JSON object per line (`\n`), at most 64 KiB per line.
++Every message has `t` (type). Unknown fields are ignored; an unknown `t` is answered with `{"t":"error","code":"unknown","for":"<t>"}`.
++
++```
++sender   → {"t":"hello","v":0,"id":"<uuid>","name":"<host>","app":"luchd/0.1","want":["mirror","media","photo"]}
++receiver → {"t":"welcome","v":0,"id":"<uuid>","name":"<display>","model":"<model>",
++            "decoders":["video/avc","video/hevc"],"max":"3840x2160","modes":[]}
++either   → {"t":"ping","n":<int>}          answer {"t":"pong","n":<same>}
++either   → {"t":"bye"}                     then close
++```
++
++- The receiver answers `hello` within 2 s or closes. `modes` lists what it can do now; v0 sends `[]`.
++- Either side pings every 10 s while idle; 30 s without any line = dead, close.
++- One sender at a time may hold a *session* later; v0 allows any number of connected senders.
++- On the TLS port the receiver answers `hello` with `welcome` (`"v":1`) when the sender is paired, else with the
++  pairing of section 3a, and the `welcome` after it. On the plain port the `welcome` (`"v":0`, with `"tls_port"`)
++  comes at once, but until the person allows that connection on the TV everything but `hello`, `ping`, `pong`,
++  `bye` and `error` is answered `{"t":"error","code":"not_allowed","for":"<t>","detail":"..."}` (section 3a).
++- `"probe":true` in a hello: discovery asking who is there (section 1b); the receiver answers and keeps nothing.
++
++## 3a. Pairing (v1)
++
++Both sides have a self-signed certificate, made once and kept: the receiver's key stays in the Android keystore, the
++sender's in its own config directory, readable only by its user. There is no CA. Each side trusts the other for
++being the certificate it *paired* with: it keeps the other's SHA-256 fingerprint (of the certificate's DER), and
++that is all it checks. The receiver asks every TLS client for its certificate; the sender checks the receiver's
++against its pin, and with no pin yet takes it only to pair.
++
++```
++sender   → {"t":"hello","v":1,...,"pair":true}         "pair": the sender has no pin for this receiver: pair even if known
++receiver → {"t":"welcome","v":1,...}                    a paired sender: in, nothing on screen
++         or {"t":"pair","step":"allow"}                 asking "allow?" on the TV first (something is playing)
++         or {"t":"pair","step":"code","digits":6}       the code is on the TV (at once when idle, or after "allow")
++         or {"t":"pair_refused","reason":R,"retry_s":N} then the connection is closed
++sender   → {"t":"pair_commit","round":i,"c":"<hex>"}    one round per digit, i = 0..5
++receiver → {"t":"pair_commit","round":i,"c":"<hex>"}
++sender   → {"t":"pair_open","round":i,"n":"<hex nonce>"}
++receiver → {"t":"pair_open","round":i,"n":"<hex nonce>"}   or pair_refused "wrong_code"
++receiver → {"t":"paired"}, then {"t":"welcome",...}
++```
++
++`R` is `denied` (Deny on the TV), `dismissed` (Back), `timeout` (nobody answered in 60 s, or no code typed in
++2 min), `wrong_code`, `banned` (`retry_s` until it is asked about again) or `busy` (another prompt is up or too many
++came lately; `retry_s`).
++
++**The code check.** The TV shows six digits; the person types them on the sender. A commitment is
++`SHA-256("luch-pair-1" | role | round | digit | nonce | sender fp | receiver fp)`: `role` is the byte `S` or `R`,
++`round` one byte, `digit` its ASCII byte, `nonce` 16 random bytes, the fingerprints 32 bytes each, as this side saw
++them in the handshake. In every round both commit before either opens, and the sender opens first; a side that finds
++the other's opening wrong stops (the receiver answers `wrong_code`). Both sides then pin. Someone in the middle shows
++each side a certificate of its own, so the fingerprints differ on its two sides: it must commit to each digit before
++it is opened to it, and gets past the six rounds once in 10^5 tries even if it learns one digit; it never gets a
++whole-code hash to try all million codes on offline (section 8).
++
++**On the TV.** A small card in the corner, over whatever plays, which nothing pauses: "Linux Laptop wants to
++connect" with the code and Deny, or Allow and Deny while a picture, a video, photos or a document is shown (a
++stranger cannot flash a code over a film; Allow then shows the code in the same card). Back closes it, which is not
++a refusal. Without the "display over other apps" permission it is a notification with the same buttons.
++
++**Limits.** A sender chooses its own `id` and key, so the receiver trusts neither alone. Refusals (Deny, a wrong
++code) count against the key and against the address: after 3 within an hour, both are not asked about for an hour
++(`banned`). One prompt at a time, and at most 5 in 10 minutes from all senders together (`busy`). At most 20
++senders are paired; the least recently used one goes. A sender pairing again under its `id` with a new key replaces
++its old key.
++
++**Home and guest.** At home (the default) pairings stay. In guest mode they last one TV session: they are
++forgotten when the TV goes to standby, and 24 hours after pairing in any case, so the next visit asks for the code
++again. The status screen switches the mode and forgets all pairings.
++
++**Older senders** (the plain port) cannot pair. Each of their connections is asked about with Allow and Deny (the
++card says the sender has no encryption); Allow lets that connection in, nothing is remembered; refusals count
++against the address as above. They get no crash reports and their media is not sealed. A sender that has paired
++with a receiver never falls back to the plain port for it: no TLS where there was TLS is refused as another device
++under that receiver's name.
++
++## 4. Mirroring (v1)
++
++Modelled on Sunshine and Moonlight: UDP, no jitter buffer, loss answered with a fresh IDR.
++
++```
++sender   → {"t":"start","mode":"mirror","video":{"codec":"video/hevc","width":1920,"height":1080,"fps":60},
++            "audio":{"codec":"audio/opus","rate":48000,"channels":2,"frame_ms":5,"sync":false}}
++receiver → {"t":"ready","video_port":P,"audio_port":Q,       or {"t":"error","code":"start_failed","detail":"..."}
++            "crypt":"aes-128-gcm","key":"<base64, 16 bytes>"}  over TLS only: the media key of this session
++receiver → {"t":"keyframe"}                                 an IDR is needed (start, or after a loss)
++either   → {"t":"stop"} / receiver → {"t":"stop","by":"receiver","reason":"back"|"screen_closed"|"screen_not_shown"}
++receiver → {"t":"stats","decode_ms":..,"host_ms":..,"fps":..,"lost":..,"dropped":..,"shown_seq":N,"decoder":"..",
++            "audio_latency_ms":N,"video_hold_ms":N}
++           may also carry "battery" (percent), "charging", "thermal"
++           ("none|light|moderate|severe|critical|emergency|shutdown"), "power_save", "interactive"
++sender   → {"t":"sender_stats","rtt_ms":..,"host_ms":..,"fps":..,"mbps":..,"encoder":"..","res":"WxH"}
++```
++
++The receiver ends a session itself with `reason` `back` (Back on the remote) or `screen_closed` (Home, another app
++on top, or the screen staying off; on Android 8+ the session first goes on without the screen, muted, and ends with
++`away_timeout` after 15 minutes if the screen does not come back). A TV whose screen is asleep is woken by `start`; the picture may be stopped for a
++moment while the TV wakes up, so a stopped screen gets a second to come back before the session counts as closed,
++and the receiver asks for a `keyframe` for the new surface. If the system will not open the screen at all (for 5 s
++after Home on older Android, or without the "display over other apps" permission), the receiver asks again each
++second and after 8 s ends the session with `screen_not_shown`.
++
++**Audio modes.** No `audio`: picture only, the lowest latency. `audio` without `sync`: the sound plays as soon as
++it is decoded, `audio_latency_ms` (stats) after the picture. `"sync":true`: the receiver holds each picture back by
++that much (`video_hold_ms` in stats), so both come out together, at the cost of that much picture latency. On
++Android 7+ the receiver cuts the audio buffer to about 20 ms and `sync` is not worth it; on Android 5 and 6 it
++cannot (`limits` in the welcome, section 5), and the sender should let its user choose between the three.
++
++The sender sends from a socket bound to the LAN interface (section 2); the receiver takes media only from the
++address of the control connection (the same address family: IPv4 control, IPv4 media). `codec` should be
++`bench.prefer` (section 5) when the sender can encode it.
++
++**Sealed media (v1).** With a `key` in `ready`, every frame is sealed with AES-128-GCM as a whole before it is cut
++into shards: the shards carry ciphertext, the last one ends with the 16-byte tag, and `frame length` counts the tag.
++The nonce is `kind | 0 0 0 | frame sequence (u32) | 0 0 0 0`; the associated data is the 24-byte header with the
++shard index zeroed and the parity bit cleared (the same for every shard of a frame). Audio is sealed the same way,
++one packet a frame. The receiver opens a frame when its last shard is in, before anything in it counts: one that does
++not open is a lost frame (an IDR is asked for), so a forged packet costs a glitch at most. A new key every session;
++the sequence never repeats under one key.
++
++**Packet**: a 24-byte big-endian header, then a data shard of up to 1376 bytes.
++
++| Offset | Size | Field |
++|---|---|---|
++| 0 | u8 | kind: 1 video, 2 audio, 3 clock (section 4k) |
++| 1 | u8 | flags: bit0 IDR, bit1 codec config, bit2 parity shard, bit3 new timeline, bit4 clock reply (4k) |
++| 2 | u16 | shard index |
++| 4 | u16 | data shards in the frame |
++| 6 | u16 | parity shards (0 for now; Reed-Solomon FEC later) |
++| 8 | u32 | frame sequence, per kind, +1 per frame |
++| 12 | u32 | pts in µs (capture time, low 32 bits; one clock for video and audio) |
++| 16 | u32 | frame length; the frame is the data shards joined and cut to this |
++| 20 | u16 | host latency, capture to send, in 0.1 ms |
++| 22 | u16 | playout delay D in 0.1 ms (section 4k); 0 = as soon as possible, what older senders send |
++
++**Video**: one access unit per frame, Annex-B (H.264/HEVC), no B-frames, one reference frame, an IDR only when asked
++for, parameter sets inside every IDR access unit.
++**Audio**: Opus, one packet per datagram. A codec-config packet (flags bit1) carries the 19-byte OpusHead; it comes
++first and again with every video IDR.
++
++**Receiver rules**: a frame goes to the decoder the moment its last shard arrives. A frame is lost when a packet of a
++later frame arrives; after a loss everything is dropped until an IDR, which is asked for once a frame completes
++again, and again after about RTT + 100 ms if none comes. Of the frames decoded at once only the newest is drawn.
++
++**Who may take the screen.** A `start`, `photo`, `media` or `doc` while something is shown goes on at once when it
++comes from the computer whose show it is: the same `id` in its hello, on any of its connections (a Mac casts on
++one and mirrors on another). That computer wants something else shown, so the old show ends: a session or show on
++another of its connections gets `{"t":"stop","by":"receiver","reason":"replaced"}`. The same connection's same kind
++(another quality of a video, the screen switched within a session) replaces itself as before. From another computer
++the TV asks its person (the card of section 3a, with its own question); Allow ends what is shown, with that stop to
++its sender, and lets the new one in; Deny, Back or no answer is `{"t":"error","code":"busy","for":"<t>"}`.
++
++## 4a. Photos
++
++A sender shows pictures full screen, one at a time, in a list the person can go through on the remote. The receiver lists
++`"photo"` in `modes` (welcome) when it can; the sender says `"photo"` in `want`.
++
++```
++sender   → {"t":"photo","index":0,"items":[{"url":"http://<sender>:<port>/<token>/0","mime":"image/jpeg","name":"IMG_1.jpg"}, ...]}
++receiver → {"t":"photo_ready"}            or {"t":"error","code":"photo_failed"|"busy","detail":"..."}
++either   → {"t":"photo_index","index":n}  the receiver after every turn, the sender to turn to another photo
++either   → {"t":"stop"}                   receiver adds "by":"receiver","reason":"back" when the person leaves
++```
++
++- The files do not go over the control channel (a line is at most 64 KiB). Each `url` is a plain HTTP GET the sender serves
++  for the time of the session, with a random token in the path and only to the receiver's address. At most 200 items.
++- The receiver must refuse a list whose links point anywhere but the address the control connection came from, and fetch
++  with a plain `HTTP/1.0 GET` (Android refuses cleartext through its own HTTP stack; the link is on the local network).
++- `photo_index` is like a document's `doc_page` (4g): a phone's notification goes to the next photo with it, and
++  shows which one is up from the receiver's. An older receiver answers it `unknown`; a sender then sends the whole
++  `photo` again with the new `index` (and takes the `stop` with `reason` `replaced` that the receiver sends to the
++  same connection for the old list as part of it).
++- A new `photo` replaces the list. The receiver shows each picture fitted on black, rotated by its EXIF orientation,
++  down-scaled to what the screen can use; left and right on the remote (or a swipe) go to the neighbour, Back leaves.
++- Something already on the screen (a mirroring session, photos, a video, a document): see "Who may take the screen"
++  in section 4.
++
++## 4b. Media
++
++A sender hands the receiver a video (or a sound) to play itself, in the file's own quality, the way Cast and AirPlay
++do: the picture does not depend on the sender's screen. The receiver lists `"media"` in `modes` when it can.
++
++```
++sender   → {"t":"media","via":"direct"|"sender",
++            "src":[{"url":"...","mime":"video/mp4"|"application/vnd.apple.mpegurl"|...,"w":3840,"h":2160,"codec":"hevc"}],
++            "headers":{"Referer":"...","User-Agent":"...","Cookie":"..."},
++            "title":"...","poster":"<url>","start":12.5,"rate":1.0,"paused":false,
++            "subs":[{"id":"s1","url":"...","mime":"text/vtt"|"application/x-subrip","lang":"en","label":"English"}]}
++receiver → {"t":"media_ready"}            or {"t":"error","code":"media_failed"|"busy"|"bad_link","for":"media","detail":"..."}
++receiver → {"t":"media_state","state":"loading"|"playing"|"paused"|"ended"|"error","pos":12.5,"dur":3600.0,
++            "rate":1.0,"live":false,"w":3840,"h":2160,"by":"receiver"|"sender",
++            "tracks":{"audio":[{"id":"a0","lang":"en","label":"..."}],"sub":[{"id":"s1","lang":"en","label":"English"}]},
++            "sel":{"audio":"a0","sub":null},"detail":"<on error>"}
++sender   → {"t":"media_cmd","do":"play"|"pause"|"toggle"|"seek"|"skip"|"rate"|"audio"|"sub"|"state",
++            "pos":<s, seek>,"by":<s, skip, may be negative>,"rate":<rate>,"id":<track id, audio/sub; null = subtitles off>}
++either   → {"t":"stop"}                   receiver adds "by":"receiver","reason":"back"|"ended" when it ends by itself
++```
++
++- **What is played.** `src` lists the same content in one or more forms (the `<source>`s of a page, or the variants a
++  site offers); the receiver plays the best one it can: a MIME type it can play, a codec it can decode (`decoders`),
++  no bigger than its `max`, then the biggest. An HLS or DASH playlist is one `src`: the receiver picks its variant
++  itself, up to its own screen, which is what makes a 4K video play in 4K from a sender with a 1080p screen.
++- **Who fetches.** `via:"direct"`: the receiver fetches from the internet itself (the sender may be switched off
++  meanwhile). It must refuse links to loopback, link-local and private addresses other than the sender's own (a
++  sender must not make the TV reach into its network), with `bad_link`. `headers` (only `Referer`, `User-Agent`,
++  `Origin`, `Cookie`, `Authorization`; others are ignored) go with every request. `via:"sender"`: every link points at
++  the sender's address, as for photos (section 4a): local files, or a stream the sender relays (a page behind a VPN, a
++  site that needs the browser's cookies, Wi-Fi Direct). The sender serves HTTP/1.1 with `Range`, so the receiver can seek.
++- **State.** The receiver owns the playback; a sender (and the page, the remote, a phone) only asks. `media_state`
++  goes to the sender that started it on every change of `state`, `rate`, tracks or a seek, and every 5 s while
++  playing; between them the sender moves `pos` on by `rate` × elapsed time. `"do":"state"` asks for one now. `by` says who caused the change (the
++  remote or a `media_cmd`), so a sender can show "paused on the TV". `dur` is `null` for a live stream (`live:true`).
++  While it waits for data in the middle of playing, the state is `loading` again, so a sender's clock stops too. A
++  live stream ignores `start` and `seek` (the position a page's player had in its own window of it).
++- **On the TV.** OK or Play/Pause toggles, left/right skip 10 s (held: the target moves on, 30 s steps after a while,
++  and the seek happens when the key is let go), up shows the controls, down opens the list of speeds, the menu key or a
++  long OK opens speed, sound track and subtitles, Back stops. The controls hide after 3 s.
++- A new `media` replaces the one playing; with anything else on the screen, see "Who may take the screen" in
++  section 4. Subtitles from
++  `subs` are fetched under the same rules as the media; WebVTT, SubRip and ASS/SSA (text only) are understood.
++
++## 4c. Sleep
++
++```
++sender   → {"t":"sleep"}
++receiver → {"t":"sleeping"}               then the TV goes to standby, as with the remote's power key
++           or {"t":"error","code":"sleep_unavailable","for":"sleep","sleep":"off"|"no"}
++```
++
++`welcome` carries `"sleep"`: `"on"` (works), `"off"` (the person has not turned it on: Android lets an app put the
++screen to sleep only through an accessibility service, which the receiver asks for once) or `"no"` (before Android 9).
++Waking a TV that is off, through a receiver that is on: section 4l.
++
++## 4d. Sound only, now playing and media keys
++
++A sender plays its sound on the receiver like a speaker: `start` with `"mode":"audio"` and an `audio` block, no
++`video` (section 4). The receiver lists `"audio"` in `modes` when it can, answers `ready` as usual (`video_port` may
++be ignored) and shows what plays instead of a picture, or nothing at all on a device without a screen.
++
++```
++sender   → {"t":"now_playing","title":"...","artist":"...","album":"...","app":"Spotify","art":"<sender link>",
++            "state":"playing"|"paused"|"stopped","pos":12.5,"dur":215.0,"can":["play_pause","next","previous","seek"]}
++receiver → {"t":"media_key","key":"play_pause"|"play"|"pause"|"next"|"previous"|"seek_forward"|"seek_back"|"stop"}
++```
++
++- `now_playing` may come at any time while a session runs (sound only or mirroring), whenever the sender's player
++  changes; every field may be left out. `art` follows the photo rules (section 4a: a link on the sender).
++- `media_key`: what the remote asks for when the sender's player is the one to obey: the media keys during any
++  session, and in sound only also OK (play_pause) and left/right (previous/next). A sender passes it to its own
++  player (MPRIS on Linux) and sends a fresh `now_playing`. The receiver never sends it while it plays `media` itself:
++  then its own player obeys.
++
++## 4e. Volume
++
++```
++sender   → {"t":"volume","level":0..100}  or {"t":"volume","step":1|-1}  or {"t":"volume","muted":true|false}
++receiver → {"t":"volume","level":N,"muted":B}         its music volume now: after a change from either side
++```
++
++`welcome` carries the same `"volume":{"level":N,"muted":B}` when the receiver lets apps set its volume, and leaves it
++out when it does not (some TVs keep the volume in the amplifier, out of Android's reach).
++
++## 4f. The TV's own apps
++
++Some links play better in the TV's own app than as a stream: the app has the person's account, and the site hides
++its stream from a browser. The receiver lists the apps it knows and has in `welcome` as `"apps":["youtube"]`.
++
++```
++sender   → {"t":"open_app","app":"youtube","id":"<video id>","start":<s>}
++receiver → {"t":"app_opened","app":"youtube"}   or {"t":"error","code":"no_app","for":"open_app"}
++```
++
++`youtube`: `id` is the video id (`v=` of a watch link, the path of a youtu.be link). The app then plays on its own,
++outside Luch: there is no `media_state` for it.
++
++## 4g. Documents
++
++```
++sender   → {"t":"doc","url":"<sender link>","mime":"application/pdf","name":"...","page":0}
++receiver → {"t":"doc_ready","pages":N}    or {"t":"error","code":"doc_failed"|"busy","for":"doc","detail":"..."}
++either   → {"t":"doc_page","page":n}      the receiver after every turn of a page, the sender to turn one
++either   → {"t":"stop"}
++```
++
++PDF only: a sender turns other documents (text, office files, code) into PDF first. The link follows the photo
++rules (section 4a). The receiver draws each page sharp at its own resolution. On the TV, left/right turn the page,
++OK switches between the whole page and the page's width (then up/down scroll), Back stops. A presentation clicker
++plugged into the TV works too: Page Up/Down turn the page, B or `.` blank the screen (below), F5 and Escape (its
++start button) bring the picture back and never close the document.
++
++## 4h. Pointer, ink and a blank screen
++
++A presenter points at and draws on what is shown: a document page, a photo, a video, a mirrored screen. The
++receiver draws the pointer and the ink itself, over the picture, at its own resolution: they stay sharp on a 4K TV,
++add no encoding delay and never end up in the video. The receiver lists `"ink"` in `modes` when it can.
++
++```
++sender   → {"t":"pointer","x":0.42,"y":0.31}           the laser pointer at that point; shown if it was hidden
++sender   → {"t":"pointer","show":false}                hides it
++sender   → {"t":"ink","do":"stroke","id":7,"color":"#e53935","width":0.004,"points":[x0,y0,x1,y1,...]}
++sender   → {"t":"ink","do":"stroke","id":7,"points":[...]}   more points of stroke 7, while it is being drawn
++sender   → {"t":"ink","do":"undo"}                     takes the newest stroke away
++sender   → {"t":"ink","do":"clear"}                    takes all strokes of what is shown away
++either   → {"t":"blank","on":true|false}               the screen black (or back), as the B key of a clicker
++```
++
++- **Where.** `x` and `y` are fractions of the picture shown, from its top left corner: the PDF page, the photo, the
++  video frame, the mirrored screen; not of the TV's screen. The receiver maps them to wherever the picture is drawn
++  now (bars, a zoomed or scrolled page, a cropped mirror), so a sender never needs to know the TV's layout. Values
++  outside 0..1 are clamped. `width` is a fraction of the picture's width (0.004 is about 8 px on a 1080p screen).
++- **Ink.** `color` is `#rrggbb` or `#rrggbbaa` (a highlighter is translucent). A stroke whose `id` the receiver has
++  already got gets the new points appended; `color` and `width` are only read the first time. A stroke is drawn as it
++  arrives, so a sender sends the points of a stroke being drawn every 30 ms or so, not at its end. At most 2000
++  points per message and 20000 per stroke, 500 strokes per page; the oldest stroke goes first.
++- **Per page.** Strokes belong to the page or photo they were drawn on: turning away and back shows them again.
++  They are kept until the document, photos or session end. A video or a mirrored screen has one layer.
++- **Pointer moves** are coalesced by the sender: at most one every 16 ms (the TV's frame), always the newest
++  position and always the last one. The receiver only keeps the newest position and draws it at the next frame;
++  nothing is queued, so a slow network never makes the pointer trail behind.
++- **Blank.** The receiver covers the screen with black; the pointer and the ink are hidden too. It sends `blank`
++  back after every change, whoever made it (a clicker on the TV, or the sender). Turning the page ends it.
++- Only the sender of what is shown may point and draw; messages from others, or while nothing is shown, are ignored.
++  None of these messages is answered (they are frequent), except by an older receiver with `unknown`: a sender
++  checks `modes` for `"ink"` first.
++
++## 4i. Input: the receiver drives the sender
++
++During a mirroring session the receiver's touch screen, stylus, keyboard, mouse and gamepads can control the
++sender: a tablet showing a laptop's desktop, a TV with a keyboard or a gamepad plugged in. The sender's person
++decides first.
++
++```
++receiver → welcome … "input":["touch","stylus","keyboard","mouse","gamepad"],"touch_points":10
++sender   → hello  … "want":[…,"input"]
++receiver → {"t":"input_request","devices":["touch"]}
++sender   → {"t":"input","grant":"once"|"always","token":"<16 hex digits>","accept":["touch","pointer","keyboard","gamepad","pen"],
++            "area":[2560,1440]}
++           or {"t":"input","grant":"no"}
++sender   → {"t":"input","grant":"off"}            control taken back during the session
++```
++
++- **Capabilities.** `input` in the welcome lists what the receiver can capture at all (`touch` for a touch screen,
++  `stylus` when a stylus has been seen or the screen takes one, `keyboard`, `mouse`, `gamepad` for what is plugged in
++  now or can be). A sender that can inject input says `"input"` in its hello's `want`; without it the receiver never
++  asks and keeps its touch screen for its own controls.
++- **Asking.** The receiver sends `input_request` the first time the person uses a device of a kind in a session
++  (the first touch on the picture, the first key of a keyboard), and again for a kind not asked for before. Input is
++  not sent before a grant; what is done meanwhile is dropped. The sender asks its person ("May Living room TV
++  control this computer?": allow once / always / no). `always` is remembered per receiver `id`: the next session's
++  grant comes right after `ready`, without a request. `no` holds for the session: the receiver asks no more.
++- **The grant.** `token` goes into every input datagram; `accept` is what the sender can inject now (a sender
++  that has no touch screen device turns touches into the pointer itself; `pen` with pressure needs uinput on Linux,
++  see luch-linux `docs/input.md`). `area` is the size of the shown area in the sender's logical pixels, for relative
++  motion. A grant ends with the session.
++- **The remote stays the receiver's.** Keys of the TV remote (D-pad, OK, Back, Home, media keys) keep their meaning
++  on the receiver; only full keyboards, mice, gamepads, the touch screen and the stylus go to the sender. Back from
++  the system (a phone's gesture or button) still ends the session.
++
++**Datagrams.** Input goes as UDP from the receiver's video socket to the address and port the video comes from: the
++sender's firewall lets it in as the answer of a flow it opened, no port is added to `ready`, and the VPN rules of
++section 2 hold by themselves. The receiver marks it DSCP EF (the Wi-Fi voice queue). The first byte is the kind,
++as in section 4, but the header is the input one:
++
++| Offset | Size | Field |
++|---|---|---|
++| 0 | u8 | kind: 3 input |
++| 1 | u8 | version: 0 |
++| 2 | u16 | reserved, 0 |
++| 4 | u32 | packet sequence, +1 per packet; older or repeated ones are dropped (compared with wrap-around) |
++| 8 | u32 | time of the newest change in it, µs on the receiver's clock (low 32 bits) |
++| 12 | u64 | token from the grant (16 hex digits = 8 bytes, big-endian) |
++| 20 | … | records: u8 type, u8 length of what follows, then that many bytes; unknown types are skipped |
++
++All numbers are big-endian. Positions are normalized to the picture: `x`, `y` are 0…65535 from the left/top edge
++to the right/bottom edge of the video frame as sent (the receiver's own bars and crop are taken out). The records
++carry **state, not events**, so a lost datagram loses nothing but one in-between position:
++
++| Type | Record | Payload |
++|---|---|---|
++| 1 | touch | u8 n, then n × {u8 id, u8 tool, u16 x, u16 y, u16 pressure}: every contact that is down now. `id` stays the same while a contact is down (0…15). `tool`: 1 finger, 2 stylus, 3 eraser; +0x40 the stylus's button is held, +0x80 hovering (near the screen, not touching). `pressure` 0…65535, 0 when unknown. n = 0: everything is up. |
++| 2 | pointer | u8 buttons (bit 0 left, 1 right, 2 middle, 3 back, 4 forward), u8 flags (bit 0 `x`/`y` valid, bit 1 the wheel is smooth: a touchpad), u16 x, u16 y, i32 rel x, i32 rel y (running totals of relative motion since the session began, 1/16 of a logical pixel of `area`), i32 wheel y, i32 wheel x (running totals, 120 per wheel notch, positive = down / right) |
++| 3 | keys | u16 number of the first event, u8 n, n × {u16 code, u8 1 down / 0 up}, then u8 h, h × u16 code held now. Codes are Linux evdev `KEY_*`/`BTN_*` numbers. |
++| 4 | gamepad | u8 index (0…3), u8 flags (bit 0 connected; 0 = unplugged), u32 buttons, i16 left x, left y, right x, right y (−32768…32767, y positive down), u16 left trigger, right trigger (0…65535) |
++
++- **Running totals and event numbers** make loss harmless: the sender moves the pointer by the difference to the
++  last totals it saw, and applies key events whose number is newer than the last it applied (u16, wrap-around).
++  The receiver repeats each key event in every datagram for 300 ms (at most 32 events); `held` heals the rest: the
++  sender releases a key it holds that is not listed, but presses none from it. Key repeat is the sender's own.
++- **Gamepad buttons**: bit 0 A (south), 1 B (east), 2 X (west), 3 Y (north), 4 back/select, 5 guide, 6 start,
++  7 left stick, 8 right stick, 9 left shoulder, 10 right shoulder, 11 D-pad up, 12 down, 13 left, 14 right (the SDL
++  order).
++- **When.** A datagram goes out on every change, at once (the newest state replaces one not yet sent: no queue).
++  While anything is held or moving (a contact, a button, a key, a gamepad off centre) the state is sent again every
++  50 ms, and three more times after everything is let go. Each datagram carries every record of a device used in
++  the session (several gamepad records when several are plugged in).
++- **The sender's watchdog.** No datagram for 500 ms while something is held: everything is let go (the Wi-Fi went,
++  the receiver crashed). A datagram from another address or port, with a wrong token or before the grant, is dropped.
++- The token keeps out a blind injection on the LAN; it travels in the clear like the rest of the control channel.
++
++**On the receiver** (Android): *direct* mode puts a touch where it is seen (real multitouch, the stylus with its
++pressure); *touchpad* mode moves the pointer by finger motion (`rel`), a tap clicks, a two-finger tap right-clicks, two
++fingers scroll (`wheel`, smooth), a tap and then a drag holds the left button. A mouse is captured (Android 8+) and
++sends relative motion, so only the sender's cursor (in the picture) is seen; before Android 8 its position goes as
++`x`/`y`. A three-finger tap opens the receiver's own panel, where the mode is chosen.
++
++Not covered (yet): a phone as the controller of a TV session (the reverse direction), input from the web receiver,
++and an Android sender obeying input (it would need an accessibility service).
++
++## 4j. Latency lab
++
++To measure photon-to-photon latency a person films the computer's screen and the TV in one shot with a phone at
++240 fps (luch-linux, `docs/latency-lab.md`). The computer shows a pattern that counts its refreshes; the TV shows it
++mirrored and draws a pattern of its own over the picture, so the camera also sees the TV's own refresh.
++
++```
++sender   → {"t":"latency","on":true}           the receiver draws its pattern over the mirror screen
++sender   → {"t":"latency","on":false}          and takes it away
++```
++
++- The receiver lists `"latency"` in `modes` (welcome). The flag holds for the sender that sent it, also when it comes
++  before `start` or between sessions, until `"on":false` or that sender's control connection closes. No answer.
++- While it is on, the receiver hides anything it draws in the top left corner (the statistics): the computer's
++  pattern comes out there.
++
++**Pattern.** In units of the QR code's side `S`, the QR code's top-left corner at (0,0), y down; the reference is
++`luch-latency/src/pattern.rs` in luch-linux.
++
++| Part | Where |
++|---|---|
++| White box | x −0.15 … 1.55, y −0.15 … 2.2 |
++| QR code (without its quiet zone; the box gives it one) | 0 … 1 both ways |
++| Cells 0–6 | row y 1.15 … 1.55, cell `i` at x 0.2·i … 0.2·(i+1) |
++| Cells 7–13 | row y 1.65 … 2.05, cell `i` at x 0.2·(i−7) … 0.2·(i−6) |
++
++Cell 0 is always white, cell 1 always black; cells 2–13 are the bits of the Gray code `g = c ^ (c >> 1)` of the
++12-bit counter `c`, highest first, black for 1. The counter goes up by one per refresh of that screen, and by more
++when a refresh was missed (it is a clock: `round(Δt / period)`), modulo 4096. A big decimal counter for people may be
++drawn outside the box.
++
++The QR code is byte mode, error correction L, the smallest version that holds the text, mask 0; its text is
++`LUCH1;R;key=value;...` (values without `;`, empty ones left out):
++
++| Key | Receiver |
++|---|---|
++| `v` | app version |
++| `mo` | manufacturer and model |
++| `a` | Android version |
++| `d` | video decoder in use |
++| `dm` | display mode, `WxH@Hz` |
++| `hz` | refresh as measured by the receiver's frame callbacks |
++| `s` | the picture surface, `WxH@HzHz` |
++| `g` | `1` when the low-latency display mode was asked for |
++
++The receiver draws its pattern with `S` = 0.3 of the screen height, the box 0.03 of the height from the right and
++bottom edges. The sender's page (`LUCH1;S;...`) puts its own at the left with `S` = 0.38, so on a 16:9 TV the two
++never overlap, whatever the computer's screen shape.
++
++## 4k. Sync: several devices, one time
++
++A sender can play to a group: a TV for the picture and another receiver as its speaker, or several TVs and speakers
++at once. Every device presents each frame at `pts + D` on the sender's clock; D is the same for all and comes in every
++packet, so a change of D hits the same frame everywhere. The design and its numbers: luch-linux
++`docs/research/sync-multiroom.md`.
++
++```
++receiver → welcome adds "sync":{"v":1,"clock":true,"probe":true,"mic":false}
++sender   → start adds  "group":{"id":"<uuid>","timeline":<u32>,"role":"video"|"audio"|"both",
++                                "mode":"interactive"|"watch","tolerance_ms":20,"offset_ms":<signed>}
++receiver → stats adds  "clock":{"err_us":N,"skew_ppm":F,"rtt_us":N},"need_ms":F,"sync_err_ms":F,
++                       "out":{"audio_ms":F,"audio_src":"timestamp"|"head","video_ms":F,"route":"builtin"|"hdmi"|
++                              "hdmi_arc"|"bluetooth"|"usb"|"line"|"other"|"unknown","video_pts_ms":F,
++                              "video_err_ms":F,"audio_resyncs":N,"audio_concealed":N}
++sender   → {"t":"offset","ms":<signed>}       this receiver's own correction, at once (a slider, a calibration)
++```
++
++- **Only with a group.** A receiver asks for the clock only when `start` has a `group`; a sender without one never
++  sees a kind 3 packet. A sender writes D > 0 only to receivers whose welcome has `sync`; older receivers read the
++  header as before and play at once. Packets with D = 0 are presented as soon as possible, as before, also in a group.
++- `role`: what this receiver presents; the sender sends only those streams. `offset_ms` (positive = later) is this
++  receiver's own correction, kept by the sender per receiver and output route. `timeline` is a random number per sender
++  pipeline; flags bit3 marks the first packets after its pts base restarted.
++- **Clock (kind 3).** The receiver sends requests to the address and port the media comes from, on the audio socket
++  when it has one, else on the video one: 16 requests 30 ms apart at the start, then 4 a second, a burst again after
++  3 s without a reply. The 24-byte header has kind 3, `seq` = the request's number, `pts` = the low 32 bits of t1,
++  `length` = the payload's bytes; the payload is big-endian:
++
++  ```
++  request (receiver → sender)          u64 t1                 receiver µs, its monotonic clock
++  reply   (sender → receiver, bit4)    u64 t1, u64 t2, u64 t3  t2 received, t3 sent: the pts clock, µs, 64-bit
++  ```
++
++  The sender answers every request it can parse at once, on the same socket, and keeps no state. Its pts clock is the
++  one the media's pts are on (pipeline running time), in full 64 bits; a receiver unwraps the header's 32-bit pts to
++  the value nearest its estimate of the sender's clock now.
++- **Stats.** `clock.err_us`: half the best round trip plus the fit's residual. `need_ms`: what D must at least be for
++  this receiver: p99 of its packets' lag behind their pts over the last seconds, plus its own output path, plus 3 ms.
++  `sync_err_ms`: the median of presented − due over the last second (the sound's when it plays sound, else the
++  picture's; `out.video_err_ms` is the picture's). `out.audio_ms`: arrival (scheduled: decode plus the track) to the
++  ear, from `AudioTrack.getTimestamp` (`audio_src` `timestamp`) or the playback head and a 20 ms guess (`head`);
++  `out.video_ms`: decoder input to the display, from the render callbacks; `out.video_pts_ms`: pts to the display,
++  what an interactive sender waits the sound for.
++- **D.** Watching: one D for all, the largest `need_ms` plus 2 ms, at least 150 ms; it rises at once and falls by 1 ms
++  a second after 30 s well below. Interactive: the picture at once (D = 0 on video packets) and the sound at the later
++  of its own need and the TVs' `video_pts_ms`; only a speaker slower than the picture plus `tolerance_ms` holds the
++  picture, by the excess.
++- **Calibration.** What the platform cannot see (an ARC soundbar's DSP, a projector's processing) is measured by
++  sound: during a group session each member plays 2–6 kHz log sweeps, one at a time, the sender's microphone
++  records, and the sender sets `offset` so that all arrive together.
++
++  ```
++  sender   → {"t":"probe","id":"..","at":<pts µs>,"signal":"sweep","f0":2000,"f1":6000,"ms":200,"n":4,
++              "gap_ms":500,"gain":0.3}
++  receiver → {"t":"probe_done","id":"..","played":[<sender µs> ×n],"src":"timestamp"|"head"}
++             or {"t":"error","for":"probe","id":"..","code":"not_playing"|"probe_off"|"not_synced"|"late"|
++                 "bad_request","detail":".."}
++  ```
++
++  - `at` is a pts of the audio stream: sweep i is put into the scheduled sound at pts `at + i·(ms + gap_ms)·1000`,
++    replacing the program sound (crossfaded over the sweep's own 5 ms raised-cosine fades), at `gain` of full scale
++    (at most 0.5). So it is heard like the program sound of that pts: at `local(pts + D) + offset`, D the audio
++    packets' own. Leave room: `at` must still be ahead of what the receiver has written (D plus a little), else
++    `late`; more than 30 s ahead is `bad_request`.
++  - `played[i]`: the sender's µs at which sweep i's first sample reaches the DAC by the receiver's own reckoning when
++    it was written (the track's timestamps, `src` `timestamp`; or the playback head and a 20 ms guess, `head`: trust
++    it less), offset included: about `pts + D + offset`. `probe_done` comes once the last sweep has been heard.
++  - The sender takes `c = median(heard − played)` per receiver (all `n` sweeps trusted, within 0.5 ms): what lies
++    after the DAC, plus the air and the microphone's own latency, which is the same for all. The offset already in
++    use is inside `played`, so the result is absolute: the new `offset_ms = max(c) − c` for each receiver (luch-linux
++    `offsets_from_heard`), sent with `offset`, not added to the old one.
++  - Played only for the sender whose group session is playing here (else `not_playing`), when this receiver plays
++    its sound (role `audio` or `both`, else `probe_off`), with the clock synced (else `not_synced`) and the sound
++    running and not muted (else `not_playing`). A new probe replaces one still running; an ended session or sound
++    that stops gives `not_playing`. `sync.probe` in the welcome: the receiver plays probes.
++- **Receiver rules.** The sound plays at `pts + D + offset`: silence or a skip with 3 ms fades beyond 20 ms of error,
++  below it single frames dropped or repeated at most 0.1 %; a chunk not there in time is silence of its length. A
++  picture is released at `pts + D + offset − P/2` (P the display period), so the VSYNC at or after lands on it.
++
++## 4l. Waking another TV by Bluetooth
++
++A TV in standby may have no network (XGIMI projectors turn Wi-Fi off): only its remote's power-key advertisement
++wakes it, Bluetooth LE manufacturer data under MediaTek's company id `0x0046` (luch-linux `luchd/src/wake.rs`, learned
++from the remote). A sender that cannot put that on the air itself (macOS lets an app advertise only a name and service
++UUIDs) asks a receiver that is on and in Bluetooth range of the sleeping TV to send it:
++
++```
++sender   → {"t":"ble_wake","company":70,"data":"<hex>","ms":2000}
++receiver → {"t":"ble_wake","ok":true}     once it has been on the air for ms
++           or {"t":"error","code":"no_ble"|"not_allowed"|"busy"|"bad_request","for":"ble_wake","detail":"..."}
++```
++
++- The receiver lists `"ble_wake"` in `modes` only when it can send it: an LE advertiser, Bluetooth on and, on Android
++  12+, "Nearby devices" (`BLUETOOTH_ADVERTISE`) granted. Like everything after `hello`, it is obeyed only from a
++  sender let in (paired, or allowed on the TV).
++- `company` must be 70 (`0x0046`): nothing else is relayed. `data`: the bytes after the company id, 2 to 20 in hex
++  (with the flags and the service they must fit one legacy advertisement). `ms` is cut to 100–5000; left out, 2000
++  (about one press of the remote).
++- What goes on the air is luchd's advertisement: connectable, discoverable, service UUID `0x1812` (HID) and the
++  data, ten times a second at high power. luchd also sets the keyboard appearance `0x03c1`; Android has no public call
++  for an advertisement's appearance, so the receiver's goes without. Its own card (1c) is off the air meanwhile.
++- One at a time: another request while one is on the air is `busy`. `not_allowed`: the sender is not let in, or this
++  device lacks the Bluetooth permission (never asked for because of a network message: the status screen asks once).
++  `no_ble`: no adapter, Bluetooth off, or the advertising failed. An older receiver answers `unknown` (section 3).
++
++## 4m. Direct: Bluetooth LE, then a Wi-Fi Direct group
++
++The last rung, for a sender and a TV with no network between them (a guest Wi-Fi that keeps clients apart, no common
++LAN): the request goes over Bluetooth LE, the receiver makes a Wi-Fi Direct group (a soft access point,
++`DIRECT-xy-…` with a WPA2 passphrase), and the sender joins it as an ordinary Wi-Fi network (macOS has no Wi-Fi
++Direct; Linux could, but a plain client is the same on both). Then everything is plain Luch over that network.
++
++1. **The card.** A receiver that can do it puts its L2CAP PSM in the card (1f) and advertises it connectable.
++2. **The channel.** The sender connects over LE to the advertiser and opens an L2CAP connection-oriented channel on
++   that PSM (Android `listenUsingInsecureL2capChannel`, API 29+; macOS `CBPeripheral.openL2CAPChannel`; BlueZ an
++   L2CAP LE socket). No Bluetooth pairing: the link is not trusted.
++3. **On it: the TLS control channel, byte for byte** (sections 3, 3a): TLS with both certificates, the pins, the
++   6-round code check, hello and welcome, JSON lines. The hello carries `"via":"ble"` and `"want":["direct"]`. An
++   unpaired sender pairs with the code on the TV, and that is the person's yes for its first request on that
++   connection; a paired one is asked on the TV every time: "Linux Laptop wants to connect directly (Wi-Fi Direct).
++   The TV keeps its own Wi-Fi if it can." Allow / Deny. Over this channel only `hello`, `ping`, `pong`, `bye`,
++   `error` and `direct` are taken; anything else is `not_allowed` (nothing is shown over Bluetooth). The receiver
++   knows the channel by itself (`via` is for logs): refusal limits count against the Bluetooth device, and a
++   receiver that bridges the channel to its own TLS port on loopback gives it no trust of loopback.
++4. **The request**, after the welcome:
++
++```
++sender   → {"t":"direct"}
++receiver → {"t":"direct","ssid":"DIRECT-xy-Luch-abcd","pass":"<8..63 chars>","freq":<MHz or 0>,
++            "addr":"192.168.49.1","port":<plain control port>,"tls_port":<TLS port>}     once the group is up
++           or {"t":"error","for":"direct","code":"denied"|"no_p2p"|"not_allowed"|"busy"|"timeout","detail":"..."}
++```
++
++   `denied`: Deny or Back on the TV, or the same sender (key or Bluetooth device) was denied in the last 10 minutes.
++   `no_p2p`: no Wi-Fi Direct, Android before 10, Wi-Fi off, the group could not be made, or the permission is missing
++   (the detail says which). `not_allowed`: not over TLS. `busy`: the TV is asking about another sender's request, or
++   Wi-Fi Direct is busy with something else. `timeout`: nobody answered in 60 s, or the group did not come up in 20 s.
++   The welcome lists `"direct"` in `modes` only when the receiver can make a group; a request also works over TLS on
++   the LAN. An older receiver answers `unknown` (section 3).
++5. **The group.** Made on demand with a fresh random name (`DIRECT-xy-Luch-abcd`) and passphrase (16 letters and
++   digits) on 5 GHz when the chip can, else on any band; if the system takes no name of ours it makes its own and
++   that is handed out as it is. One at a time: a request while one is up gets the same group, after its own Allow. It
++   stays while any connection to the receiver over it is open, and 2 minutes after the last one ends (or after it was
++   handed out, if nobody came); then it is removed. The TV keeps its own Wi-Fi where the chip can do both.
++6. **Then.** The sender keeps the Bluetooth channel only until it has joined; it connects to `addr:tls_port` with
++   the same pin, as to any receiver, and everything (mirror, cast, groups, input) is as usual. Afterwards the sender
++   goes back to the Wi-Fi it was on. Senders offer it as the last rung of the find ladder, and only after asking:
++   it takes the computer off its Wi-Fi.
++
++Android: the L2CAP server needs Android 10 and, on 12+, "Nearby devices" (`BLUETOOTH_CONNECT`); the group needs
++"Nearby Wi-Fi devices" (`NEARBY_WIFI_DEVICES`, `neverForLocation`) on 13+, and the location permission on 10–12.
++They are asked for once on the status screen, never because of a request. The group's own address is never put in
++the card or used for discovery.
++
++## 5. What the receiver can do (`hw`, `bench` in welcome)
++
++`welcome` also carries:
++
++- `hw`: read from the hardware, instant. `video`: per MIME type with a hardware decoder, `decoder`, `max` (WxH),
++  `1080p60`, `1080p120`, `2160p30`, `2160p60`, `10bit`, `low_latency` (booleans). `audio`: MIME types with any
++  decoder. `display`: `modes` ("WxH@Hz"), `hdr`, `game_mode` (minimal post-processing / ALLM). `device`: a snapshot
++  of `battery`, `charge_mah`, `charging`, `thermal`, `power_save`, `interactive` when available.
++  `display` also carries `current` (rotated WxH@Hz), `rotation` (degrees), `refresh` (Hz), and `type` (tv/tablet/phone).
++
++- `bench`: measured, or `null` until done. Per video MIME type `{ms, p95, frames, decoder}` (or `{error}`): decode
++  latency at 1920x1080, 60 fps, low-latency configuration, queueInputBuffer → output. `prefer`: the MIME type to
++  encode for: the fastest measured decoder, with codecs within 0.5 ms of the fastest treated as tied.
++  Ties favour compression efficiency: AV1, HEVC, VP9, then H.264. This is decode latency only; the sender
++  must account for its own encode latency and available encoders before choosing the stream codec.
++
++The device fields are event-driven: the receiver caches them from system callbacks (a sticky battery
++broadcast, screen on/off, power-save and thermal listeners) and repeats them in `stats` **only when they
++change**. A sender must keep the last value it saw and must not assume the fields are present.
++
++`battery` (percent) and `charge_mah` (milliamp-hours, when the device exposes a charge counter) are sent
++with a hysteresis: only when the counter moved by 100 mAh (or 3 percentage points if there is no counter).
++`charging` is sent immediately when the cable goes in or out, and `thermal`, `power_save` and `interactive`
++on every change, all in the same `stats` line that already flows once a second.
++`thermal_headroom` in `stats` (and `headroom` in `hw.device`) is optional and cached for ten seconds:
++0 means low thermal load, 1 means the severe throttling threshold, and values can exceed 1.
++The heat badge appears at 0.7 or higher, or at a thermal status of moderate or worse.
++
++The receiver measures by itself after install, an app update or a firmware update, and at a sender's first hello
++when there is no result yet, but only while nothing plays (a video would lose its decoder); then it sends
++`{"t":"bench_result", ...same fields...}` to every connected sender. `{"t":"bench"}` measures now (answered with
++`bench_result`, or `{"t":"error","code":"busy","for":"bench"}` during a session).
++
++- `sdk`: the Android API level (21 = Android 5.0 ... 34 = Android 14).
++- `limits`: `{"audio_latency_ms":N, "limits":[...]}`, what works worse here than on Android 8.0+, for the sender to
++  show and to pick modes by. `audio_latency_ms` is how long the sound will trail the picture (about 20 on Android 7+).
++  Limits: `audio_lag` (Android 5 and 6: the audio buffer cannot be cut; offer no sound, lagging sound or `sync`),
++  `decoder_low_latency` and `game_mode` (before Android 11: no low-latency decoder flag, no minimal post-processing
++  request to the display), `wifi_low_latency` (before Android 10), `hdr_info` (before 7: HDR support unknown),
++  `display_modes` (Android 5: only the current display mode is listed). Unknown limits are to be shown as is.
++
++Senders: encode `bench.prefer` when they can, else `video/avc`. On Android 5 the AVC decoder may only take the
++Baseline profile (emulators do; real TVs usually decode High in hardware): the bench then reports an
++error for `video/avc` and prefers another codec.
++
++## 6. Crash and error reports
++
++The receiver keeps reports of its crashes and of failures the person will have noticed (no decoder, a decoder that
++keeps failing, the picture or the sound stopping on an error): at most 10, a repeat of the same failure only counting
++up. It hands them only to a sender that asks with `"reports"` in the `want` of its hello, right after the welcome; an
++older sender never sees them. The receiver forgets a report once the sender says it has it.
++
++```
++receiver → {"t":"reports","items":[{
++              "id":"<uuid>", "kind":"crash"|"error", "time":<ms since 1970>, "last_time":<ms, on repeats>, "count":N,
++              "what":"<exception or failure>", "thread":"luch-video", "stack":"<Java stack trace, at most 8 KB>",
++              "details":{"codec":"video/hevc","width":1920,"height":1080,"fps":60,"decoder":"..","audio":true,
++                         "frames_in":N,"rendered":N,"lost":N},
++              "app":"0.2", "android":"14", "sdk":34, "device":"<manufacturer> <model>", "hardware":"<board>",
++              "signature":"<what tells two failures apart>"}]}
++sender   → {"t":"reports_taken","ids":["<uuid>",...]}
++```
++
++A report holds no logs, no addresses (IPv4 and IPv6 in messages and stack traces become `<ip>`), no device name
++given by the person and no sender names. The sender decides what to do with it: luchd shows it to its user and offers
++to file it as an issue. Sending reports to a server must stay opt-in on the sender's side. The log is not part of a
++report: it comes only when a person asks for it on the sender (6a).
++
++## 6a. Logs
++
++Each device keeps a log of its own: Luch's lines only, never the system's, in at most 2 × 1 MB (Android:
++`luch.log` and `luch.log.1` in the app's files; a line is `2026-01-31 20:15:02.123+0100 I <thread>: <text>`). It
++holds what explains a problem: each session's start (the sender's `app`, codec, size, fps, then the decoder and the
++low-latency keys it took), the stats every 5 s, decoder resets and errors, audio resyncs and underruns, pairing
++outcomes. The receiver lists `"logs"` in `modes` (welcome) and hands its log to a sender that asks:
++
++```
++sender   → {"t":"logs","max_kb":1024}                  the last max_kb of the log (default 1024, at most 2048)
++receiver → {"t":"logs","part":i,"parts":n,"gz":"<base64>"}     part counts from 0: i = 0..n-1, n ≥ 1, in order
++        or {"t":"error","code":"not_allowed","for":"logs"}
++```
++
++The gzip of the log's text (whole lines, oldest first) is cut into slices of 36 KiB, so each `gz` is at most 48 KiB of
++base64 and every line fits the 64 KiB limit; the sender decodes each `gz`, joins the bytes in `part` order and gunzips.
++An empty log is one part. Only a sender that is let in gets it, the same rule as for a session: paired over TLS, or
++allowed on the TV for this connection (section 3a); not over Bluetooth. Nothing shows on the TV: a sender making a
++report says `"want":["logs","reports"]` in its hello, and a connection that wants nothing else gets no "connected"
++toast and is not listed as connected (only an unpaired sender still goes through the pairing, so a report asks only
++receivers it has paired with).
++
++Unlike a crash report (6) the log has addresses and names in it, and is not scrubbed: the sender must see which
++address and which name a line is about to make one report out of several devices, and it hides them all in one
++pass, stable across the files, when the person ticks "Hide addresses and names" (on by default). That is safe
++because nothing asks for a log by itself: a sender asks only when a person makes a report on it ("Report a
++Problem…", `luchctl report`), and the file it writes goes nowhere until that person sends it. The receiver gives the
++log only to a sender it already lets show its screen, which can see far more than the log says. A phone or a TV can
++make the same file itself: its status screen's "Report a problem" shares its own log, `about.txt` and kept crash
++reports through the share sheet (or saves it in Download/). A phone showing its screen on a receiver asks that one for
++its log with `{"t":"logs"}` over the same session's connection, already let in; it opens no new connection for a
++report, as that would be asked about on the TV.
++
++## 7. Later versions (reserved)
++
++Reed-Solomon FEC shards (the header already has room; parity shards are made over the sealed frame); pairing with a
++code shown on the TV (done, section 3a); `media` (done, section 4b); `{"t":"photo",...}` (done, section 4a: a
++sender-served link, no inline data); `{"t":"key","code":...}` from the TV remote back to the sender (next slide,
++pause); sender-served links over HTTPS with the paired certificates; the mirrored screen's cursor drawn by the
++receiver from capture metadata (`pointer` with `"style":"cursor"` and the cursor's image, luch-linux
++`docs/presenting.md`); input from the receiver's keyboards, mice, gamepads and touch screen is section 4i.
++
++## 8. Design: who may use a receiver, and why so
++
++**Threats.** A LAN is not a trusted place: a café or hotel Wi-Fi, a flat with guests, a neighbour's laptop on a
++shared mesh. Before v1, anyone there could connect to a receiver and show anything, set the volume, open apps and
++put it to sleep; anyone who opened luchd's web receiver saw the laptop's screen after one press. Wanted: nothing
++reaches the screen without its person saying yes once; afterwards nothing to do; no prompt spam; no extra latency.
++
++**How others do it.**
++
++- *Moonlight / Sunshine (GameStream).* Moonlight shows a 4-digit PIN; the person types it into the host (Sunshine's
++  web page). The client sends a salt and its certificate; both derive an AES key from `SHA-256(salt | PIN)` and trade
++  encrypted challenges signed with their certificates; then each pins the other's certificate and later sessions
++  use HTTPS with client certificates and no PIN. The control stream (ENet) is AES-GCM with a per-session key given
++  over HTTPS at launch, audio AES-CBC; video encryption is optional (Sunshine: off on the LAN by default, on for
++  WAN), as encrypting it per packet costs weak clients. Weak point: someone in the middle who sees the exchange can
++  try all 10^4 PINs offline against it.
++- *Android TV Remote v2 (Polo).* TLS with a self-signed certificate on each side; the TV shows a 6-hex-digit code;
++  the client proves it by a hash over both certificates' keys and the code (the first byte doubles as a check). Both
++  then pin. The same offline weakness: one hash, 16 secret bits.
++- *AirPlay.* "Allow access: everyone / same network / home members / password", plus a 4-digit code on the screen
++  for a new device. Pairing is SRP-6a (a PAKE, as in HomeKit): a man in the middle gets one online guess, nothing to
++  try offline; then Ed25519 long-term keys, verified on every connection (pair-verify).
++- *Chromecast.* No pairing on a network: anyone on the LAN can cast; only the receiver is authenticated (a device
++  certificate from Google). Abuse is known (casting to TVs on campus and hotel networks); guest mode with a PIN was
++  removed. *Miracast.* Wi-Fi Direct with WPS push-button or PIN; TVs show "Allow / Deny / Always", keep allowed and
++  blocked lists, and some just accept anyone (the neighbour-casts-to-your-TV complaints).
++
++**What Luch takes.** TLS with self-signed certificates pinned on both sides (Moonlight, Polo, AirPlay's long-term
++keys); a code shown on the TV and typed on the sender (all of them); a prompt that does not interrupt what plays and
++a code only after Allow when something does (Miracast's question, without its full-screen dialog); refusal limits
++and a global pace of prompts (what Chromecast lacks). The code check avoids the offline weakness of Moonlight and
++Polo without a PAKE, which would need elliptic-curve arithmetic by hand in a receiver without libraries: the digits
++are committed to and opened one at a time, the sender first, as Bluetooth's passkey entry does with bits, so a man
++in the middle must guess digits online, once per code shown, under the refusal limits.
++
++**Media.** The UDP stream keeps its latency: no per-packet crypto and no jitter buffer added. A frame is sealed as a
++whole (one AES-GCM call over ~30 KB for 1080p, up to ~200 KB for an IDR) and opened when its last shard is in, which
++is when it would be decoded anyway. Measured on emulators of an ARM Mac: Android 14, 82 µs to open a 30 KB frame
++and 132 µs for 200 KB; Android 6.0, 12 µs and 65 µs; Android 5.0 (an older, slower Conscrypt), 0.46 ms and 3.0 ms. A frame is ~16 ms at 60 fps, and
++an IDR comes only at the start and after a loss; a real TV's numbers are the ones that count (the on-device test
++`openingAFrameIsCheap` logs them). ring on the sender seals faster still. Unlike Sunshine's default this also covers the LAN:
++here the LAN is the place the stream must be safe in, and per-frame sealing makes it cheap. Media is taken only
++from the control connection's address (a stranger's packets are dropped before any work), and a forged frame
++costs one lost frame at most.
++
++**Direct (4m).** Bluetooth only carries the same TLS channel, so pairing, pins and the code check are what keep a
++stranger out, not the radio: the L2CAP link is unpaired and trusted for nothing, and the receiver counts refusals
++against the Bluetooth device as it does against an address. The group's passphrase is fresh for each group and
++goes only over that TLS channel to a sender let in; even a paired sender's request is allowed on the TV each time,
++as it changes the TV's radio; the group goes 2 minutes after its last connection. Whoever joins the group still
++meets the TLS port, so the passphrase alone gets nobody onto the screen.
++
++**What is not covered yet.** Files, covers and relayed media that a receiver fetches from a sender (sections 4a,
++4b, 4d, 4g) are plain HTTP on the LAN, protected by a random token in the path and by being served only to the
++receiver's address. The receiver's own announcement is not authenticated (mDNS), so a first pairing trusts the
++person to pair with the TV whose code they see.
+diff --git a/docs/upstream.md b/docs/upstream.md
+new file mode 100644
+index 0000000..bdecdbf
+--- /dev/null
++++ b/docs/upstream.md
+@@ -0,0 +1,46 @@
++# Откуда это дерево
++
++База: `luch-linux` @ `c3fbc4d`, каталог `macos/`, импортировано 2026-11-28.
++
++- upstream: `ssh://forgejo@altlinux.space/Luch/luch-linux.git` (и GitHub `Luch-stream/luch-linux`)
++- протокол: `luch-android/PROTOCOL.md` @ `org/main`, копия в `docs/PROTOCOL.md` (932 строки)
++
++## Как обновлять
++
++1. `git -C ../luch-linux pull` (или fetch нужной ветки).
++2. Повторить импорт по шагам плана фазы 0 (`rsync` по `Sources/Tests/Tools` + `Package.swift` + `README.md`).
++3. Прогнать `swift build --disable-sandbox` и `swift test --disable-sandbox`.
++
++## Что здесь наше, а не upstream
++
++- `docs/superpowers/specs/`, `docs/superpowers/plans/` — спека и планы интеграции.
++- `Bylaws.swift` — правила архитектурного линтера.
++- `docs/PROTOCOL.md` — копия эталонного протокола.
++- `Sources/LuchProto/Proto.swift` — добавлены наши `webPort` (47801) и `caPort` (47802).
++- (фаза 3) `Sources/LuchReceive`, `Sources/LuchAudio`, `Sources/LuchViewer` — возвращаются из тега `pre-integration-2026-11-28`.
++
++## Где наш прежний код
++
++- тег `pre-integration-2026-11-28` и ветка `ios` — полное дерево до импорта;
++- архив рабочего дерева: `.tmp/standalone-sources-pre-integration.tar.gz` (в рабочем каталоге сессии).
++
++## Baseline (2026-11-28)
++
++- Окружение: Xcode 27.2, Swift 6.4.2, opus 1.6.1 (brew), macOS 27.2.1 arm64.
++- `swift build --disable-sandbox`: `Build complete! (8,95 с)`.
++- `swift build --build-tests --disable-sandbox`: `Build complete! (10,10 с)`.
++- `swift test --disable-sandbox`: **305 тестов, 2 пропущено, 1 падение** (0 unexpected), ~730 с.
++  - Падение: `PairingFlowTests.testReportsAreKeptAndTaken` — таймаут ожидания 5 с под нагрузкой полного прогона; изолированно весь `PairingFlowTests` даёт 9/9 зелёных. Известный флейк, не блокирует интеграцию.
++- Тестам нужны соседние каталоги: `luchd/` и `gnome-extension/` рядом с пакетом (симлинки на `luch-linux/luchd` и `luch-linux/gnome-extension`). Без них дополнительно падают 5 тестов, которые сверяют наши страницы с файлами `luchd`/`gnome-extension`.
++
++Логи прогонов: `.superpowers/sdd/2026-11-28-integration-phase-0-1/test-baseline*.log` (git-ignored).
++
++## Дымовая сборка `.app` (2026-11-28)
++
++- `./Tools/make-app.sh` → `.build/Luch.app`, подпись ad-hoc, `Identifier=dev.luch.mac`.
++- Внутри бандла: `LuchApp`, `luchctl`, `Frameworks/libLuchNowPlaying.dylib`, `Frameworks/libopus.0.dylib`.
++- Для сборки бандла нужен `assets/AppIcon.icns` рядом с пакетом (симлинк на `luch-linux/assets`). Воспроизводимость без соседних репозиториев — задача фазы 5 (вендоринг ассетов или путь в `Tools/`).
++
++## Известные пробелы (на 2026-11-28)
++
++- Тесты и сборка бандла рассчитывают на соседние каталоги: `luchd/`, `gnome-extension/`, `assets/` (симлинки на `luch-linux`). Отдельный клон `standalone` без `luch-linux` рядом соберётся, но 5 тестов и `make-app.sh` упадут.
