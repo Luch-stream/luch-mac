@@ -19,6 +19,8 @@ let package = Package(
         .library(name: "LuchProto", targets: ["LuchProto"]),
         .library(name: "LuchReceive", targets: ["LuchReceive"]),
         .library(name: "LuchAudio", targets: ["LuchAudio"]),
+        // Automatic crash and error reports (AutoReports.swift); it builds for iOS too.
+        .library(name: "LuchCrash", targets: ["LuchCrash"]),
         // Loaded into the system perl, not linked into anything (NowPlaying.swift says why).
         .library(name: "LuchNowPlaying", type: .dynamic, targets: ["LuchNowPlaying"]),
     ],
@@ -43,8 +45,15 @@ let package = Package(
                 swiftSettings: sender),
         .target(name: "LuchWeb", dependencies: ["LuchProto", "LuchNet", "LuchTV"], path: "Sources/LuchWeb",
                 swiftSettings: sender),
+        // Crashes and failures to the developers' GlitchTip on their own: the signal handler is C (luch_crash.c).
+        .target(name: "CLuchCrash", path: "Sources/CLuchCrash"),
+        .target(name: "LuchCrash", dependencies: ["LuchProto", "CLuchCrash"], path: "Sources/LuchCrash",
+                swiftSettings: sender),
+        // Crashes on purpose for CrashCatcherTests, which run it and read what it left.
+        .executableTarget(name: "LuchCrashProbe", dependencies: ["LuchCrash"], path: "Tests/LuchCrashProbe",
+                          swiftSettings: sender),
         // "Report a Problem…": logs of this Mac and its receivers in one zip (ProblemReport.swift).
-        .target(name: "LuchReport", dependencies: ["LuchProto", "LuchNet"], path: "Sources/LuchReport",
+        .target(name: "LuchReport", dependencies: ["LuchProto", "LuchNet", "LuchCrash"], path: "Sources/LuchReport",
                 swiftSettings: sender),
         .target(name: "LuchPresent", dependencies: ["LuchProto"], path: "Sources/LuchPresent",
                 swiftSettings: sender, linkerSettings: [.linkedFramework("PDFKit"), .linkedFramework("AppKit")]),
@@ -60,7 +69,8 @@ let package = Package(
                           path: "Sources/luch", swiftSettings: sender),
         .executableTarget(name: "LuchApp",
                           dependencies: ["LuchProto", "LuchNet", "LuchMedia", "LuchEngine", "LuchLocal", "LuchCast",
-                                         "LuchPresent", "LuchFind", "LuchTV", "LuchWeb", "LuchReport", "LuchReceiveUI"],
+                                         "LuchPresent", "LuchFind", "LuchTV", "LuchWeb", "LuchReport", "LuchReceiveUI",
+                                         "LuchCrash"],
                           path: "Sources/LuchApp", swiftSettings: sender),
         .executableTarget(name: "luchctl", dependencies: ["LuchLocal"], path: "Sources/luchctl", swiftSettings: sender),
         // The receiver alone, as its own app (Tools/make-viewer.sh).
@@ -68,7 +78,8 @@ let package = Package(
                           path: "Sources/LuchViewer", swiftSettings: receiver),
         .testTarget(name: "LuchTests",
                     dependencies: ["LuchProto", "LuchNet", "LuchMedia", "LuchEngine", "LuchCast", "LuchLocal",
-                                   "LuchPresent", "LuchFind", "LuchTV", "LuchWeb", "LuchReport", "LuchReceive"],
+                                   "LuchPresent", "LuchFind", "LuchTV", "LuchWeb", "LuchReport", "LuchReceive",
+                                   "LuchCrash", "LuchCrashProbe"],
                     path: "Tests/LuchTests", swiftSettings: sender),
     ]
 )

@@ -4,6 +4,7 @@
 // baked into the build (Info.plist LuchReportDSN) and only says "this is Luch". As luchd's report_send.rs.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
+import LuchCrash
 import LuchProto
 
 public enum ReportSender {
@@ -13,37 +14,14 @@ public enum ReportSender {
     static let each = 64 * 1024
     static let total = 700 * 1024
 
-    /// Where a DSN says events go.
-    public struct DSN: Equatable {
-        public let key: String
-        /// `<scheme>://<host>/<path>/api/<project>/envelope/`.
-        public let url: URL
-
-        /// `https://<public_key>@<host>[:port][/path]/<project_id>`.
-        public init?(_ dsn: String) {
-            guard let c = URLComponents(string: dsn.trimmingCharacters(in: .whitespaces)),
-                  c.scheme == "https" || c.scheme == "http", let key = c.user, !key.isEmpty,
-                  let host = c.host, !host.isEmpty else { return nil }
-            var path = c.path.split(separator: "/").map(String.init)
-            guard let project = path.popLast(), !project.isEmpty, project.allSatisfy(\.isASCII),
-                  project.allSatisfy(\.isNumber) else { return nil }
-            var out = URLComponents()
-            out.scheme = c.scheme
-            out.host = host
-            out.port = c.port
-            out.path = "/" + (path + ["api", project, "envelope", ""]).joined(separator: "/")
-            guard let url = out.url else { return nil }
-            self.key = key
-            self.url = url
-        }
-    }
+    /// Where a DSN says events go (LuchCrash's Sentry.DSN).
+    public typealias DSN = Sentry.DSN
 
     /// The DSN to send to: `LUCH_REPORT_DSN` in the environment when set, else the app's Info.plist `LuchReportDSN`;
     /// nil hides the button.
     public static func configured(info: [String: Any]? = Bundle.main.infoDictionary,
                                   env: [String: String] = ProcessInfo.processInfo.environment) -> DSN? {
-        let d = env["LUCH_REPORT_DSN"] ?? info?["LuchReportDSN"] as? String ?? ""
-        return d.trimmingCharacters(in: .whitespaces).isEmpty ? nil : DSN(d)
+        Sentry.configured(info: info, env: env)
     }
 
     /// "LUCH-" and the event id's first 8 hex digits: what the person tells in a chat, and finds the event by.
@@ -53,26 +31,11 @@ public enum ReportSender {
 
     /// A Sentry envelope: the header line, then each item's header (with its payload's `length`) and payload.
     public static func envelope(header: [String: Any], items: [([String: Any], Data)]) -> Data {
-        var out = line(header)
-        for (h, payload) in items {
-            var h = h
-            h["length"] = payload.count
-            out += line(h) + payload + Data("\n".utf8)
-        }
-        return out
-    }
-
-    private static func line(_ v: [String: Any]) -> Data {
-        ((try? JSONSerialization.data(withJSONObject: v, options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data())
-            + Data("\n".utf8)
+        Sentry.envelope(header: header, items: items)
     }
 
     /// `2026-01-02T03:04:05Z`.
-    public static func utc(_ d: Date) -> String {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime]
-        return f.string(from: d)
-    }
+    public static func utc(_ d: Date) -> String { Sentry.utc(d) }
 
     /// At most `max` bytes of `s`'s end, from a character's start.
     static func tail(_ s: String, _ max: Int) -> String {
@@ -223,8 +186,7 @@ public enum ReportSender {
         private func post(_ body: Data, then: @escaping (String?) -> Void) {
             var r = URLRequest(url: dsn.url)
             r.httpMethod = "POST"
-            r.setValue("Sentry sentry_version=7, sentry_key=\(dsn.key), sentry_client=\(client)",
-                       forHTTPHeaderField: "X-Sentry-Auth")
+            r.setValue(Sentry.auth(dsn, client: client), forHTTPHeaderField: "X-Sentry-Auth")
             r.setValue("application/x-sentry-envelope", forHTTPHeaderField: "Content-Type")
             let t = session.uploadTask(with: r, from: body) { data, response, error in
                 if let error {

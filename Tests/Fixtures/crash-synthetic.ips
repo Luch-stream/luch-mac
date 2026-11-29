@@ -1,0 +1,162 @@
+{"app_name":"LuchApp","timestamp":"2026-01-02 03:04:05.00 +0000","app_version":"0.9","slice_uuid":"11111111-2222-3333-4444-555555555555","build_version":"42","platform":1,"bundleID":"dev.luch.mac","share_with_app_devs":0,"is_first_party":0,"bug_type":"309","os_version":"macOS 99.1 (99A123)","roots_installed":0,"name":"LuchApp","incident_id":"00000000-0000-0000-0000-000000000001"}
+{
+  "uptime": 1000,
+  "procRole": "Default",
+  "version": 2,
+  "userID": 501,
+  "deployVersion": 210,
+  "modelCode": "Mac99,1",
+  "osVersion": {
+    "train": "macOS 99.1",
+    "build": "99A123",
+    "releaseType": "User"
+  },
+  "captureTime": "2026-01-02 03:04:05.1234 +0000",
+  "incident": "00000000-0000-0000-0000-000000000001",
+  "pid": 4242,
+  "translated": false,
+  "cpuType": "ARM-64",
+  "procLaunch": "2026-01-02 02:00:00.0000 +0000",
+  "procName": "LuchApp",
+  "procPath": "/Applications/Luch.app/Contents/MacOS/LuchApp",
+  "bundleInfo": {
+    "CFBundleShortVersionString": "0.9",
+    "CFBundleVersion": "42",
+    "CFBundleIdentifier": "dev.luch.mac"
+  },
+  "storeInfo": {
+    "deviceIdentifierForVendor": "00000000-0000-0000-0000-0000000000AA",
+    "thirdParty": true
+  },
+  "parentProc": "launchd",
+  "parentPid": 1,
+  "crashReporterKey": "00000000-0000-0000-0000-0000000000BB",
+  "sleepWakeUUID": "00000000-0000-0000-0000-0000000000CC",
+  "exception": {
+    "codes": "0x0000000000000001, 0x0000000100044b70",
+    "rawCodes": [
+      1,
+      4295248752
+    ],
+    "type": "EXC_BREAKPOINT",
+    "signal": "SIGTRAP"
+  },
+  "termination": {
+    "flags": 0,
+    "code": 5,
+    "namespace": "SIGNAL",
+    "indicator": "Trace/BPT trap: 5",
+    "byProc": "exc handler",
+    "byPid": 4242
+  },
+  "faultingThread": 1,
+  "threads": [
+    {
+      "id": 100,
+      "queue": "com.apple.main-thread",
+      "frames": [
+        {
+          "imageOffset": 1000,
+          "symbol": "mach_msg2_trap",
+          "symbolLocation": 8,
+          "imageIndex": 2
+        }
+      ]
+    },
+    {
+      "triggered": true,
+      "id": 101,
+      "queue": "luch.stats",
+      "threadState": {
+        "x": [
+          {
+            "value": 1
+          }
+        ]
+      },
+      "frames": [
+        {
+          "imageOffset": 281456,
+          "sourceFile": "/<compiler-generated>",
+          "symbol": "Swift runtime failure: arithmetic overflow",
+          "imageIndex": 0,
+          "symbolLocation": 0,
+          "inline": true
+        },
+        {
+          "imageOffset": 281456,
+          "sourceLine": 695,
+          "sourceFile": "/Users/someone/src/luch/Sources/LuchEngine/Engine.swift",
+          "symbol": "Engine.reportStats()",
+          "imageIndex": 0,
+          "symbolLocation": 3484
+        },
+        {
+          "imageOffset": 281556,
+          "symbol": "closure #1 in Engine.startTimers()",
+          "symbolLocation": 64,
+          "imageIndex": 0
+        },
+        {
+          "imageOffset": 112032,
+          "symbol": "_dispatch_client_callout",
+          "symbolLocation": 16,
+          "imageIndex": 1
+        },
+        {
+          "imageOffset": 25012,
+          "symbol": "_dispatch_continuation_pop",
+          "symbolLocation": 596,
+          "imageIndex": 1
+        }
+      ]
+    }
+  ],
+  "usedImages": [
+    {
+      "source": "P",
+      "arch": "arm64",
+      "base": 4294967296,
+      "CFBundleShortVersionString": "0.9",
+      "CFBundleIdentifier": "dev.luch.mac",
+      "size": 1048576,
+      "uuid": "11111111-2222-3333-4444-555555555555",
+      "path": "/Applications/Luch.app/Contents/MacOS/LuchApp",
+      "name": "LuchApp",
+      "CFBundleVersion": "42"
+    },
+    {
+      "source": "P",
+      "arch": "arm64e",
+      "base": 6442450944,
+      "size": 294912,
+      "uuid": "22222222-3333-4444-5555-666666666666",
+      "path": "/usr/lib/system/libdispatch.dylib",
+      "name": "libdispatch.dylib"
+    },
+    {
+      "source": "P",
+      "arch": "arm64e",
+      "base": 6450839552,
+      "size": 245760,
+      "uuid": "33333333-4444-5555-6666-777777777777",
+      "path": "/usr/lib/system/libsystem_kernel.dylib",
+      "name": "libsystem_kernel.dylib"
+    }
+  ],
+  "sharedCache": {
+    "base": 6442450944,
+    "size": 4294967296,
+    "uuid": "44444444-5555-6666-7777-888888888888"
+  },
+  "vmSummary": "synthetic",
+  "legacyInfo": {
+    "threadTriggered": {
+      "queue": "luch.stats"
+    }
+  },
+  "trialInfo": {
+    "rollouts": [],
+    "experiments": []
+  }
+}
