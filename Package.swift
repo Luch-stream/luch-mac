@@ -55,6 +55,8 @@ let package = Package(
         // "Report a Problem…": logs of this Mac and its receivers in one zip (ProblemReport.swift).
         .target(name: "LuchReport", dependencies: ["LuchProto", "LuchNet", "LuchCrash"], path: "Sources/LuchReport",
                 swiftSettings: sender),
+        // Updating the app by itself from the GitHub release: check, download, SHA-256 and signature, swap (Updater.swift).
+        .target(name: "LuchUpdate", path: "Sources/LuchUpdate", swiftSettings: sender),
         .target(name: "LuchPresent", dependencies: ["LuchProto"], path: "Sources/LuchPresent",
                 swiftSettings: sender, linkerSettings: [.linkedFramework("PDFKit"), .linkedFramework("AppKit")]),
         // The Mac (and the iOS app) as a receiver: announce, control channel, VideoToolbox decode.
@@ -70,7 +72,7 @@ let package = Package(
         .executableTarget(name: "LuchApp",
                           dependencies: ["LuchProto", "LuchNet", "LuchMedia", "LuchEngine", "LuchLocal", "LuchCast",
                                          "LuchPresent", "LuchFind", "LuchTV", "LuchWeb", "LuchReport", "LuchReceiveUI",
-                                         "LuchCrash"],
+                                         "LuchCrash", "LuchUpdate"],
                           path: "Sources/LuchApp", swiftSettings: sender),
         .executableTarget(name: "luchctl", dependencies: ["LuchLocal"], path: "Sources/luchctl", swiftSettings: sender),
         // The receiver alone, as its own app (Tools/make-viewer.sh).
@@ -79,7 +81,7 @@ let package = Package(
         .testTarget(name: "LuchTests",
                     dependencies: ["LuchProto", "LuchNet", "LuchMedia", "LuchEngine", "LuchCast", "LuchLocal",
                                    "LuchPresent", "LuchFind", "LuchTV", "LuchWeb", "LuchReport", "LuchReceive",
-                                   "LuchCrash", "LuchCrashProbe"],
+                                   "LuchCrash", "LuchCrashProbe", "LuchUpdate"],
                     path: "Tests/LuchTests", swiftSettings: sender),
     ]
 )
