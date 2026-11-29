@@ -19,8 +19,11 @@ targets:
     type: application
     platform: iOS
     sources:
+      # SendCore is listed on its own, as the extension lists it: one group for both targets (Xcode refuses a
+      # folder that is a member of two groups).
       - path: Sources
-        excludes: [Broadcast]
+        excludes: [Broadcast, SendCore]
+      - path: Sources/SendCore
       - Assets.xcassets
     dependencies:
       - framework: Frameworks/opus.xcframework
