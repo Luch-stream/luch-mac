@@ -6,9 +6,7 @@ import XCTest
 /// why a session ended, and the line about a running session.
 final class PlainTests: XCTestCase {
     func testEachRefusalIsToldAsTheKindItIsAsOnGNOME() throws {
-        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-        let data = try Data(contentsOf: repo.appendingPathComponent("gnome-extension/tests/problems.json"))
+        let data = try Data(contentsOf: LuchLinux.file("gnome-extension/tests/problems.json"))
         let vectors = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[String]])
         XCTAssertGreaterThan(vectors.count, 20)
         for v in vectors { XCTAssertEqual(Plain.kind(v[0]), v[1], v[0]) }

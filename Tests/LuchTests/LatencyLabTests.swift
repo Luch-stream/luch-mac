@@ -75,9 +75,7 @@ final class LatencyLabTests: XCTestCase {
     }
 
     func testThePageIsLuchdsOwn() throws {
-        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-        let linux = try String(contentsOf: repo.appendingPathComponent("luchd/src/latency.html"), encoding: .utf8)
+        let linux = try String(contentsOf: LuchLinux.file("luchd/src/latency.html"), encoding: .utf8)
         XCTAssertEqual(LatencyPage.html, linux, "copy luchd/src/latency.html into LatencyPage.swift")
     }
 

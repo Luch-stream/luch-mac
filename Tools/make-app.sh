@@ -26,7 +26,7 @@ cp "$BIN" "$APP/Contents/MacOS/LuchApp"
 cp ".build/release/luchctl" "$APP/Contents/MacOS/luchctl"
 # Loaded by the system perl to read what plays (Sources/LuchEngine/NowPlaying.swift).
 cp ".build/release/libLuchNowPlaying.dylib" "$APP/Contents/Frameworks/"
-cp ../assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+cp assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 # libopus goes inside the app: linked from Homebrew, the app would not start on a Mac without `brew install opus`.
 OPUS=$(otool -L "$APP/Contents/MacOS/LuchApp" | awk '/libopus/ {print $1}')
 if [ -n "$OPUS" ]; then

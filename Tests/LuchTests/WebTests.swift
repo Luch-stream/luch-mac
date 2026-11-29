@@ -127,7 +127,7 @@ final class WebTests: XCTestCase {
 
     /// Both senders serve the one page.
     func testThePageIsLuchdsPage() throws {
-        let luchd = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../luchd/src/web.html")
+        let luchd = try LuchLinux.file("luchd/src/web.html")
         XCTAssertEqual(WebPage.html, try String(contentsOf: luchd, encoding: .utf8))
     }
 

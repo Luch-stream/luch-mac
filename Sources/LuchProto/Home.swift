@@ -14,11 +14,20 @@ public enum Home {
     /// True in a test instance started with LUCH_HOME.
     public static var isolated: Bool { override != nil }
 
+    /// The user's home on the Mac; the app's own container on iOS, which has no home to share (the iOS app links
+    /// this module too).
+    static var userHome: URL {
+        #if os(macOS)
+        return FileManager.default.homeDirectoryForCurrentUser
+        #else
+        return URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+        #endif
+    }
+
     /// `~/Library/Application Support/Luch`, or LUCH_HOME; made when missing.
     public static var support: URL {
         let dir = override.map { URL(fileURLWithPath: $0, isDirectory: true) }
-            ?? FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent("Library/Application Support/Luch", isDirectory: true)
+            ?? userHome.appendingPathComponent("Library/Application Support/Luch", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }
@@ -26,6 +35,6 @@ public enum Home {
     /// `~/Library/Logs/Luch`, or `logs` under LUCH_HOME.
     public static var logs: URL {
         override.map { URL(fileURLWithPath: $0, isDirectory: true).appendingPathComponent("logs", isDirectory: true) }
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Luch", isDirectory: true)
+            ?? userHome.appendingPathComponent("Library/Logs/Luch", isDirectory: true)
     }
 }

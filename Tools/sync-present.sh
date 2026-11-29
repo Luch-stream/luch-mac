@@ -1,10 +1,11 @@
 #!/bin/bash
-# Copies luchd's presenter page (luchd/src/present.html, present.js) into the Mac app as Swift strings, so both
-# senders serve the very same page. PresentPageTests fails when the copy is behind; run this, then build.
+# Copies luchd's presenter page (luch-linux's luchd/src/present.html, present.js) into the Mac app as Swift strings,
+# so both senders serve the very same page. PresentPageTests fails when the copy is behind; run this, then build.
+# The luch-linux checkout is LUCH_LINUX, or ../luch-linux next to this repository.
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -euo pipefail
 cd "$(dirname "$0")/.."
-SRC=../luchd/src
+SRC="${LUCH_LINUX:-../luch-linux}/luchd/src"
 OUT=Sources/LuchPresent/PresentPage.swift
 for f in present.html present.js; do
     if grep -q '"""#' "$SRC/$f"; then echo "$f holds \"\"\"#: pick another delimiter" >&2; exit 1; fi

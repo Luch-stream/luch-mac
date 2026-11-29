@@ -198,7 +198,8 @@ final class QRTests: XCTestCase {
     /// A code made by the receiver's own encoder (QrCode.java, drawn by its QrCodeTest into luchd's fixture) and
     /// read here: both ends of the QR path, written apart.
     func testTheReceiversOwnCodeIsRead() throws {
-        let pgm = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../luchd/tests/receiver-qr.pgm")
+        // A copy of luch-linux's luchd/tests/receiver-qr.pgm.
+        let pgm = fixture("receiver-qr.pgm")
         let (w, h, luma) = try readPGM(Data(contentsOf: pgm))
         let image = CIImage(bitmapData: luma, bytesPerRow: w, size: CGSize(width: w, height: h), format: .L8,
                             colorSpace: CGColorSpaceCreateDeviceGray())

@@ -87,11 +87,10 @@ final class PresentTests: XCTestCase {
     }
 
     func testThePageIsLuchdsOwn() throws {
-        let src = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .appendingPathComponent("../../../luchd/src").standardizedFileURL
+        let src = try LuchLinux.file("luchd/src")
         for (file, copy) in [("present.html", PresentPage.html), ("present.js", PresentPage.script)] {
             let original = try String(contentsOf: src.appendingPathComponent(file), encoding: .utf8)
-            XCTAssertEqual(copy + "\n", original, "\(file) changed in luchd: run macos/Tools/sync-present.sh")
+            XCTAssertEqual(copy + "\n", original, "\(file) changed in luchd: run Tools/sync-present.sh")
         }
     }
 
