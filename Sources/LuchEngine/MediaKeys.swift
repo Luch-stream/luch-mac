@@ -6,6 +6,9 @@ import AppKit
 
 public enum MediaKeys {
     private static var asked = false
+    /// Says what the access is for before macOS asks, and calls its argument to ask (the app's sentence); without it
+    /// macOS asks at once.
+    public static var explain: ((_ ask: @escaping () -> Void) -> Void)?
     /// NX_KEYTYPE_* of IOKit's ev_keymap.h.
     public static func code(_ key: String) -> Int32? {
         switch key {
@@ -24,7 +27,7 @@ public enum MediaKeys {
         guard let code = code(key) else { return false }
         if !asked, !InputPoster.allowed {
             asked = true
-            InputPoster.requestAccess()
+            if let explain { explain { InputPoster.requestAccess() } } else { InputPoster.requestAccess() }
         }
         return postSystem(code, down: true) && postSystem(code, down: false)
     }

@@ -128,6 +128,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         try? FileManager.default.removeItem(at: Bundle.main.bundleURL.deletingLastPathComponent()
             .appendingPathComponent("luch-app.log"))
         log("app: launched, bundle \(Bundle.main.bundleURL.lastPathComponent)")
+        // From Downloads: to Applications first (the copy there starts instead).
+        if FirstLaunch.offerToMove() { return }
         startAutoReports()
         // A write to a socket the other side has closed (a receiver restarted mid-session, luchctl gone before its
         // answer) must be an error, not SIGPIPE: that ends the whole app silently, with no crash report.
@@ -142,6 +144,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.menu = menu
         menu.delegate = self
         setUpShowFiles(statusItem.button)
+        // Where Luch is, with the ray in the menu bar already, and before macOS asks for the local network.
+        if FirstLaunch.first { FirstLaunch.welcome() }
 
         discovery.onUpdate = { [weak self] in
             DispatchQueue.main.async { self?.refreshReceivers() }
@@ -171,6 +175,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         updates.onChange = { [weak self] in self?.rebuildMenu() }
         ReportNotices.shared.onUpdate = { [weak self] in self?.updates.offer() }
         updates.start()
+        MediaKeys.explain = FirstLaunch.explainMediaKeys
 
         rebuildMenu()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
@@ -613,6 +618,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func beginMirror(_ receiver: Receiver, soundOnly: Bool, extend: Bool, ultra: UltraPriority?,
                              window: CGWindowID?, displayID: CGDirectDisplayID?) {
         if !CGPreflightScreenCaptureAccess() {
+            // What it is for and what to click, before macOS's own words.
+            guard FirstLaunch.explainScreenRecording(for: receiver.name) else {
+                state = "Idle"
+                rebuildMenu()
+                return
+            }
             // The system dialog only comes forward for a regular, active app; a background
             // accessory app gets an immediate "declined" with no window at all.
             NSApp.setActivationPolicy(.regular)
