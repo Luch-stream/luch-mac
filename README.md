@@ -28,7 +28,7 @@ sender, how it was checked and the receiver patch.
 | Video | VideoToolbox H.264 or HEVC, real time, no B-frames, IDR on request, Annex-B with SPS/PPS before every IDR |
 | Discovery | DNS-SD (Bonjour), a sweep of the LAN, Bluetooth LE, the TV's sound and its QR code; every socket is pinned to a LAN interface, never a VPN's |
 | Control | Unix socket + JSON, the stand-in for the Linux sender's D-Bus API |
-| Receiving | DNS-SD announcement as `_luch._tcp`, VideoToolbox decode with honest timing, Opus playback with packet-loss concealment |
+| Receiving | DNS-SD announcement as `_luch._tcp`, VideoToolbox decode (H.264, HEVC, AV1 where the chip has it) with honest timing, Opus playback with packet-loss concealment |
 
 ## Requirements
 
@@ -78,6 +78,12 @@ and how its screen is shaped. The sender grades the codecs both can do and picks
   into an `ImageReader` and reports the decoder core, not the path to the screen), and it is remembered
   per receiver and per codec;
 - the decoder's own maximum size is the last word.
+
+**AV1.** VideoToolbox decodes AV1 in hardware on Apple silicon from M3 and A17 Pro on, but has no AV1 encoder at
+all, not even on an M5 Pro (`VTCompressionSessionCreate` answers `kVTCouldNotFindVideoEncoderErr`). So this Mac
+receives AV1 but cannot send it. A receiver that prefers AV1 (`video/av01`) gets HEVC, the next best, and the plan
+says why: `(receiver preferred AV1; VideoToolbox has no AV1 encoder on this Mac)`. `luch hw` lists the AV1 decoder
+and the missing encoder; `luch caps` lists the receiver's AV1 decoder as not sent.
 
 `luch caps "<receiver>"` prints the grading and the plan:
 
@@ -172,11 +178,24 @@ Showing**; **Receiver Window** has Show Window, Full Screen, Always on Top, Show
 time, lost and dropped frames) and Take New Senders. The choice is kept across launches. This Mac's own receiver is
 left out of its list of receivers.
 
-Video is decoded by `VTDecompressionSession` (H.264 or HEVC) and handed to the display layer already decoded, so
+Video is decoded by `VTDecompressionSession` (H.264, HEVC, and AV1 on M3 and later) and handed to the display layer
+already decoded, so
 the receiver reports an honest `decode_ms`; those measurements are remembered and offered back to senders as
 `bench`, so their codec choice starts from real numbers. Audio is Opus, played through `AVAudioEngine`, with the
 decoder's packet-loss concealment. A sender that goes quiet is asked for a keyframe after 5 s and let go after 10 s;
 one that sends nothing at all for 4 s is gone. The window keeps its place between launches.
+
+The welcome lists the hardware decoders as `video/avc`, `video/hevc` and `video/av01` (Android's names; `dec=` in the
+TXT record says `avc,hevc,av1`). Its `prefer` follows Android's bench rule: the fastest measured codec, with codecs
+within 0.5 ms of it counted as tied and the tie going to the better compression (AV1, HEVC, VP9, H.264). A codec that
+decodes here but has not been measured yet counts as tied: nothing on Apple hardware encodes AV1, so the first AV1
+session times it, and if AV1 turns out slower the next welcome prefers the faster codec. On an M5 Pro the hardware
+decodes a 1080p frame in about 1.4 ms in AV1, 1.3–1.5 ms in HEVC and 1.5–1.8 ms in H.264.
+
+An AV1 frame comes as one temporal unit in the low-overhead OBU format, the way MediaCodec, VA-API and NVENC write
+it and an IVF file holds it, with the sequence header in every key frame. The receiver builds the `av1C` record
+from the sequence header for the format description, and gives VideoToolbox the OBUs without temporal delimiters
+or padding, each with its size field.
 
 `LuchViewer.app` is the same receiver on its own, with its own menu bar item:
 
@@ -197,7 +216,9 @@ Receiving needs Local Network access (Bonjour and the control channel), not Scre
   for wide screens and foldables (a split view on iPad, the two halves on either side of a fold);
 - **sender**: a broadcast extension (ReplayKit) sends the screen to a Luch receiver; the codec is chosen by
   scoring both sides, as the Mac does, and the extension stays inside its memory cap (1280 wide, 30 fps);
-- a decoder bench of its own, so its welcome prefers the codec it really decodes fastest.
+- a decoder bench of its own, so its welcome prefers the codec it really decodes fastest. The bench encodes its own
+  frames, so it times H.264 and HEVC; AV1 (decoded in hardware on A17 Pro, M3 and later) is timed by its first
+  session, as on the Mac. Settings can choose AV1 as the codec to ask for.
 
 ```sh
 cd ios
@@ -228,6 +249,7 @@ python3 Tools/fakerecv.py --seconds 20 --out .tmp/capture.h264 &
 ## What works
 
 - display mirroring with the cursor, H.264 and HEVC, a size that follows the client;
+- receiving AV1 in hardware (M3 and later), H.264 and HEVC everywhere;
 - codec choice by weighted grading, remembering what a real session measured;
 - system audio (Opus, 20 ms frames), `OpusHead` before every IDR; raw 16-bit PCM in 5 ms frames for a receiver that
   lists `audio/pcm` before Opus or has no Opus decoder (the iOS app);
