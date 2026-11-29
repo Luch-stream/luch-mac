@@ -134,8 +134,8 @@ the NV12 plane before the encoder, weighted by luma so dark UI stays neutral —
 **Quality** (`auto/720p/1080p/2K/4K`), **Picture Fit** (`fit/source/client/average`), **Display**, do not disturb,
 **Mirror When Luch Starts**, **Start at Login**, and under Advanced **Codec** (`auto/H.264/HEVC`), **Bitrate**
 (Auto: from the size, frame rate and codec, 20 Mbit/s at 1080p60 HEVC; or 10, 20, 30 Mbit/s), **Sound Bitrate**
-(Auto, 64 to 192 kbit/s) and, while mirroring, **Play a Test Tone** (a short beep through the TV, to hear how late
-the sound is).
+(Auto, 64 to 192 kbit/s), **Sound Frame Size** (5, 10 or 20 ms; 20 is steadiest on Android) and, while mirroring,
+**Play a Test Tone** (a short beep through the TV, to hear how late the sound is).
 
 Without the app:
 
@@ -342,7 +342,7 @@ average.
 
 - 5 ms Opus frames crackle on Android: the receiver's `AudioTrack` buffer is about four frames (20 ms),
   so Wi-Fi jitter cuts them up. 20 ms frames (50 packets per second) measured best; `--frame-ms` switches
-  it at runtime.
+  it at runtime, and the menu's **Sound Frame Size** keeps the choice between launches.
 - VideoToolbox does not always attach `kCMSampleAttachmentKey_NotSync`, so the IDR flag is taken from
   the bitstream (NAL type 5), and the parameter sets it puts in the format description are stamped in
   front of every IDR — the receiver configures its decoder without `csd-0`.

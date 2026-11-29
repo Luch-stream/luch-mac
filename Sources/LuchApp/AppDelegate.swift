@@ -17,7 +17,15 @@ import ServiceManagement
 /// `@unchecked Sendable`: the only stored property is `UserDefaults`, documented thread-safe.
 final class Preferences: @unchecked Sendable {
     static let shared = Preferences()
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
+    /// The sound frame sizes the menu offers, ms, and the one used until another is chosen.
+    static let audioFrameMsChoices = [5, 10, 20]
+    static let defaultAudioFrameMs = 20
+
+    /// `defaults` is a parameter for tests, which keep to a suite of their own; the app uses `.standard`.
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
 
     /// How a receiver gets this Mac's screen; as it is until chosen.
     func screenMode(for id: String) -> ScreenMode {
@@ -37,6 +45,16 @@ final class Preferences: @unchecked Sendable {
     var audioBitrate: Int {
         get { (defaults.object(forKey: "audioBitrate") as? NSNumber)?.intValue ?? Proto.audioBps }
         set { defaults.set(newValue, forKey: "audioBitrate") }
+    }
+
+    /// The Opus frame the sender asks for, ms. 20 measured best on a real Android receiver: 5 and 10 ms
+    /// crackled because its AudioTrack buffer (~4 frames) underruns on Wi-Fi jitter. Anything else stored is 20.
+    var audioFrameMs: Int {
+        get {
+            let stored = defaults.integer(forKey: "audioFrameMs")
+            return Self.audioFrameMsChoices.contains(stored) ? stored : Self.defaultAudioFrameMs
+        }
+        set { defaults.set(newValue, forKey: "audioFrameMs") }
     }
 
     var audio: Bool {
@@ -520,6 +538,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         }
         settings.addItem(choices("Sound Bitrate", sound, chosen: String(Preferences.shared.audioBitrate),
                                  #selector(setAudioBitrate(_:))))
+        let frames = [
+            ("5", "5 ms · least delay"),
+            ("10", "10 ms"),
+            ("20", "20 ms · steadiest"),
+        ]
+        settings.addItem(choices("Sound Frame Size", frames, chosen: String(Preferences.shared.audioFrameMs),
+                                 #selector(setAudioFrameMs(_:))))
         if let engine, engine.options.audio || engine.options.soundOnly {
             let tone = NSMenuItem.run("Play a Test Tone", symbol: "speaker.wave.2") { engine.soundTest() }
             tone.toolTip = "A short beep through the TV, to hear how late the sound is"
@@ -650,7 +675,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         options.preset = presetOverride ?? (QualityPreset.parse(Preferences.shared.preset) ?? .balanced)
         options.warmth = Preferences.shared.warmth
         options.watchDevice = Preferences.shared.watchDevice
-        if let frameMs = frameMsOverride { options.audioFrameMs = frameMs }
+        options.audioFrameMs = frameMsOverride ?? Preferences.shared.audioFrameMs
         options.profile = profileOverride
         options.soundOnly = soundOnly
         options.extend = extend
@@ -791,6 +816,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         guard let bps = (sender.representedObject as? String).flatMap(Int.init) else { return }
         log("app: menu sound bitrate -> \(bps)")
         Preferences.shared.audioBitrate = bps
+        restartIfStreaming()
+    }
+
+    @objc private func setAudioFrameMs(_ sender: NSMenuItem) {
+        guard let ms = (sender.representedObject as? String).flatMap(Int.init) else { return }
+        log("app: menu sound frame -> \(ms) ms")
+        // The menu's choice wins over `luchctl --frame-ms` from here on, as the codec menu does for --codec.
+        frameMsOverride = nil
+        Preferences.shared.audioFrameMs = ms
         restartIfStreaming()
     }
 
