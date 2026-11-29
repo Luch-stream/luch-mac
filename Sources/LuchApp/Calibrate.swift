@@ -41,7 +41,7 @@ extension Together {
     private func askToCalibrate(_ g: GroupSession) {
         let alert = NSAlert()
         alert.messageText = "Calibrate with Microphone"
-        let sounding = g.members.filter(\.role.audio).count
+        let sounding = g.sounding.count
         alert.informativeText = CalibrateText.before(seconds: Calibrator.seconds(members: sounding)) + "\n\n" +
             "Each TV's sound is then set so that all are heard at the same moment where this Mac stands: put it " +
             "where you listen. macOS asks to use the microphone the first time."

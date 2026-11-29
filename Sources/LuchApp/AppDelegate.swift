@@ -1155,6 +1155,9 @@ extension AppDelegate {
             o.preset = QualityPreset.parse(Preferences.shared.preset) ?? .balanced
             o.warmth = Preferences.shared.warmth
             o.watchDevice = Preferences.shared.watchDevice
+            // A test instance (LUCH_HOME) with LUCH_SYNTHETIC=1 plays groups from test frames and silence, without
+            // capture: for a locked screen or a machine with no display.
+            o.synthetic = Home.isolated && ProcessInfo.processInfo.environment["LUCH_SYNTHETIC"] == "1"
             return o
         }
         together.hooks.restart = { [weak self] _ in self?.restartIfStreaming() }

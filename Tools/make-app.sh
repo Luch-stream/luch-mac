@@ -56,6 +56,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <string>Luch finds receivers on the local network with Bonjour and streams the screen to them, and shows other senders' screens when Receive on This Mac is on.</string>
     <key>NSBluetoothAlwaysUsageDescription</key>
     <string>Luch finds receivers nearby over Bluetooth, and learns your TV remote's power key to turn the TV on.</string>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>Luch plays this Mac's own sound as late as the TVs while several play in step, so that all are heard together.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Luch listens for a TV saying its address by sound, or times the TVs' sound to play a group together, only while you ask it to.</string>
     <key>NSCameraUsageDescription</key>

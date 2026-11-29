@@ -1,11 +1,13 @@
 // Playing in step on several receivers (PROTOCOL.md 4k), each receiver's sound mode and correction, and the latency
 // lab (4j): the local API's `group`, `group_add`, `group_remove`, `offset`, `audio` and `latency` commands, and their
 // places in the menu: one "Play on Several TVs…" with three ready choices, and while it plays who is in it with
-// Remove, Add for the others, how far behind the screen it is, and Calibrate with Microphone.
+// Remove, Add for the others, how far behind the screen it is, This Mac Plays in Step (the `mac` command: this Mac's
+// own speakers as late as the TVs, ThisMac.swift) and Calibrate with Microphone.
 // Runs the commands on the local socket's thread (a group waits for every receiver); AppKit only on the main one.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import AppKit
 import LuchEngine
+import LuchMedia
 import LuchLocal
 import LuchNet
 import LuchProto
@@ -13,7 +15,7 @@ import LuchTV
 
 final class Together {
     static let commands: Set<String> = ["group", "group_add", "group_remove", "group_stats", "offset", "audio", "latency",
-                                        "calibrate"]
+                                        "calibrate", "mac"]
 
     /// What the app around it knows and does; set once at launch, called on the main thread.
     struct Hooks {
@@ -40,6 +42,14 @@ final class Together {
     private var lab: LatencyLab?
     /// What the group is doing, for the menu: connecting, playing, or why it ended.
     private var status = ""
+    /// Why this Mac's speakers play at once in the group that plays, when they were meant to play in step.
+    private var macStatus = ""
+
+    /// "This Mac Plays in Step": in a group, this Mac's own speakers play as late as the TVs. On until turned off.
+    var macInStep: Bool {
+        get { (UserDefaults.standard.object(forKey: "macInStep") as? NSNumber)?.boolValue ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "macInStep") }
+    }
     private weak var statusItem: NSMenuItem?
 
     // MARK: - commands
@@ -77,6 +87,7 @@ final class Together {
             case "audio": return try setAudio(request)
             case "latency": return try latency(request)
             case "calibrate": return request["self"] as? Bool == true ? try SelfLoop.run() : try calibrate()
+            case "mac": return macCommand(request)
             default: return ["error": "unknown command"]
             }
         } catch {
@@ -161,9 +172,75 @@ final class Together {
         lock.lock()
         group = s
         let labID = lab?.id
+        macStatus = ""
         lock.unlock()
         if let labID { s.send(["t": "latency", "on": true], to: labID) }
+        s.onSpeakerEnded = { [weak self] why in self?.setMacStatus("This Mac plays at once: \(why)") }
+        if macInStep { playAlong(s) }
         show("Playing")
+    }
+
+    // MARK: - this Mac's own speakers
+
+    /// This Mac's speakers join the group: its sound tapped, muted and played as late as the TVs'. When that cannot
+    /// be (macOS before 14.2, no tap), the sound plays at once as before and the menu says why.
+    private func playAlong(_ g: GroupSession) {
+        guard ThisMac.supported else {
+            setMacStatus("This Mac plays at once: in step needs macOS 14.2 or newer")
+            return
+        }
+        let mac = ThisMac()
+        mac.setDelay(ms: g.delay.audio)
+        mac.onChange = { [weak self, weak g] in
+            g?.speakerRouteChanged()
+            DispatchQueue.main.async { self?.hooks.changed() }
+        }
+        do {
+            try mac.start()
+            g.attach(mac)
+            setMacStatus("")
+        } catch {
+            if case TappedOutput.Failure.unsupported = error {} else {
+                ShownFailure.report("group", "this Mac in step: \(error.localizedDescription)")
+            }
+            setMacStatus("This Mac plays at once: \(error.localizedDescription)")
+        }
+    }
+
+    private func setMacStatus(_ text: String) {
+        lock.lock()
+        macStatus = text
+        lock.unlock()
+        DispatchQueue.main.async { [weak self] in self?.hooks.changed() }
+    }
+
+    /// The menu's toggle and `luchctl group mac on|off`: kept, and applied at once to the group that plays.
+    func setMacInStep(_ on: Bool) {
+        macInStep = on
+        log("app: this Mac in step -> \(on)")
+        guard let g = currentGroup() else { return }
+        if on {
+            if g.attached == nil { playAlong(g) }
+        } else {
+            g.detach()
+            setMacStatus("")
+        }
+    }
+
+    /// The local API's `mac`: turns it on or off when asked, then says how it is.
+    private func macCommand(_ request: [String: Any]) -> [String: Any] {
+        if let on = request["on"] as? Bool { setMacInStep(on) }
+        var state: [String: Any] = ["on": macInStep, "supported": ThisMac.supported,
+                                    "offset_ms": store.currentOffset(ThisMac.macID)]
+        if let g = currentGroup() {
+            state["group"] = true
+            if let mac = g.attached { state.merge(mac.json) { a, _ in a }; state["playing"] = true }
+        }
+        lock.lock()
+        if !macStatus.isEmpty { state["why"] = macStatus }
+        lock.unlock()
+        onMain(hooks.changed)
+        return state
     }
 
     /// `luchctl group add <r>[=role]`: one more receiver into the group that plays; no role is the group's default.
@@ -219,7 +296,13 @@ final class Together {
     private func setOffset(_ request: [String: Any]) throws -> [String: Any] {
         let ms = (request["ms"] as? NSNumber)?.doubleValue ?? .nan
         guard (-1000...1000).contains(ms) else { throw Failure("offset \(request["ms"] ?? "") ms is beyond ±1 s") }
-        let r = try find(request["id"] as? String)
+        let key = request["id"] as? String ?? ""
+        // This Mac's own speakers: their correction for the output they play to now.
+        if ThisMac.names.contains(key.lowercased()) {
+            offset(ms, for: ThisMac.macID)
+            return ["ok": true]
+        }
+        let r = try find(key)
         offset(ms, for: r.id)
         return ["ok": true]
     }
@@ -322,10 +405,10 @@ final class Together {
         DispatchQueue.main.async { [weak self] in self?.statusItem?.title = line }
     }
 
-    /// "On 3 TVs · All in step, 0.24 s behind this screen".
+    /// "On 3 TVs · All in step, 0.24 s behind this screen", "On 2 TVs and This Mac · …".
     static func delayLine(_ g: [String: Any]) -> String {
         let n = (g["members"] as? [[String: Any]] ?? []).count
-        return "On \(n) TVs · " + GroupWords.delay(g)
+        return "On \(n) TVs\(g["this_mac"] != nil ? " and This Mac" : "") · " + GroupWords.delay(g)
     }
 
     /// Luch receivers that can play in a group (not TVs without Luch, not a browser).
@@ -379,10 +462,29 @@ final class Together {
         if !others.isEmpty { sub.addItem(.separator()) }
         for r in others { sub.addItem(addItem(r, to: g)) }
         sub.addItem(.separator())
+        addMacItems(to: sub, g)
+        sub.addItem(.separator())
         sub.addItem(calibrateItem(g))
         parent.submenu = sub
         menu.addItem(parent)
         if !text.isEmpty && text != "Playing" { menu.addItem(.label(text)) }
+    }
+
+    /// This Mac Plays in Step, its Timing while it does, or why it plays at once.
+    private func addMacItems(to sub: NSMenu, _ g: GroupSession) {
+        let on = macInStep
+        let item = NSMenuItem.run("This Mac Plays in Step", symbol: "laptopcomputer") { [weak self] in
+            DispatchQueue.global(qos: .userInitiated).async { self?.setMacInStep(!on) }
+        }
+        item.state = on ? .on : .off
+        item.toolTip = "This Mac's own speakers play the sound as late as the TVs, so that all are heard together. " +
+            "The picture on this screen is the source and cannot wait."
+        sub.addItem(item)
+        if g.attached != nil { sub.addItem(offsetItem(ThisMac.macID)) }
+        lock.lock()
+        let why = macStatus
+        lock.unlock()
+        if on && !why.isEmpty { sub.addItem(.label(why)) }
     }
 
     private func addItem(_ r: Receiver, to g: GroupSession, title: String? = nil) -> NSMenuItem {
@@ -426,7 +528,7 @@ final class Together {
                 m.addItem(.run("Remove from Several TVs", symbol: "minus.circle") { [weak self] in
                     self?.change { _ = g.remove(r.id) }
                 })
-                m.addItem(offsetItem(r))
+                m.addItem(offsetItem(r.id))
             } else if onMain({ hooks.mirroring()?.id != r.id }) {
                 m.addItem(addItem(r, to: g, title: "Add to Several TVs"))
             }
@@ -447,9 +549,10 @@ final class Together {
         m.addItem(sound)
     }
 
-    /// "Timing" and a slider of ±300 ms: this receiver's sound and picture later (right) or sooner, in a group.
-    private func offsetItem(_ r: Receiver) -> NSMenuItem {
-        let ms = store.currentOffset(r.id)
+    /// "Timing" and a slider of ±300 ms: this receiver's sound and picture (this Mac's sound) later (right) or sooner,
+    /// in a group.
+    private func offsetItem(_ id: String) -> NSMenuItem {
+        let ms = store.currentOffset(id)
         let row = NSView(frame: NSRect(x: 0, y: 0, width: 260, height: 26))
         let label = NSTextField(labelWithString: "Timing")
         label.font = .menuFont(ofSize: 13)
@@ -467,7 +570,7 @@ final class Together {
             let ms = s.doubleValue.rounded()
             value?.stringValue = Self.ms(ms)
             // Sent when let go: every change is a resync heard on the receiver.
-            if NSApp.currentEvent?.type == .leftMouseUp { self?.offset(ms, for: r.id) }
+            if NSApp.currentEvent?.type == .leftMouseUp { self?.offset(ms, for: id) }
         }
         slider.target = action
         slider.action = #selector(SliderAction.changed(_:))
@@ -493,7 +596,7 @@ final class Together {
         alert.addButton(withTitle: "Cancel")
         let rowH: CGFloat = 24
         let width: CGFloat = 400
-        let height = CGFloat(GroupPreset.allCases.count) * 40 + 24 + CGFloat(receivers.count) * rowH + 70
+        let height = CGFloat(GroupPreset.allCases.count) * 40 + 24 + CGFloat(receivers.count) * rowH + 96
         let view = NSView(frame: NSRect(x: 0, y: 0, width: width, height: height))
         var y = height
         // Radio buttons of one superview act as one group: the choices apart from the picture's TV.
@@ -560,8 +663,17 @@ final class Together {
         timing.action = #selector(Actions.run(_:))
         actions.add(timing) { [weak timing] in choice.timing = timing?.indexOfSelectedItem == 1 ? .interactive : .watching }
         view.addSubview(timing)
+        // This Mac's own speakers as late as the TVs (macOS 14.2+), else they play at once as before.
+        let mac = NSButton(checkboxWithTitle: "This Mac plays in step too", target: actions, action: #selector(Actions.run(_:)))
+        mac.state = macInStep && ThisMac.supported ? .on : .off
+        mac.isEnabled = ThisMac.supported
+        mac.toolTip = ThisMac.supported ? "Its speakers play the sound as late as the TVs; the picture on this screen cannot wait"
+            : "Needs macOS 14.2 or newer"
+        mac.frame = NSRect(x: 0, y: y - 38, width: width, height: 20)
+        actions.add(mac) { [weak self, weak mac] in self?.macInStep = mac?.state == .on }
+        view.addSubview(mac)
         note.textColor = .systemRed
-        note.frame = NSRect(x: 0, y: y - 34, width: width, height: 18)
+        note.frame = NSRect(x: 0, y: y - 60, width: width, height: 18)
         view.addSubview(note)
         alert.accessoryView = view
         draw()

@@ -14,12 +14,14 @@ latency lab on: the page opens in the browser, the TV draws its own pattern in a
 let togetherUsage = """
        | audio [r] auto|on|off|sync | latency [on|off] [r] | latency analyze <video> [--out prefix] [--fps n]
          [--readout-ms ms] | group interactive|watch <r>[=role] <r>[=role]... [--source fast|monitor|audio]
-         | group add <r>[=role] | group remove <r> | offset <r> <ms>
+         | group add <r>[=role] | group remove <r> | group mac [on|off] | offset <r>|mac <ms>
        group: several receivers in step, the first one shows the picture; role video|audio|both (first: both,
        others: audio, a speaker); interactive keeps the picture as fast as alone, watch delays all alike (rooms,
        TV walls); group add: one more receiver into the group that plays (role: the picture and its sound, or a
        speaker when the group plays sound only); group remove: one out, the others play on, the last one out ends
-       the group; offset: a receiver's own correction in ms (positive = later), for its output route
+       the group; group mac: this Mac's own speakers as late as the TVs (on by default, macOS 14.2+), or at once;
+       offset: a receiver's own correction in ms (positive = later), for its output route; mac: this Mac's own,
+       for the output it plays to
        audio: auto (held to match where the sound lags, Android 5 and 6), on, off (picture only), sync (always held)
        latency: photon-to-photon latency with a phone filming both screens at 240 fps (docs/latency-lab.md)
 """
@@ -45,6 +47,16 @@ func groupCommand(_ args: [String]) {
         return
     case (3, "remove"):
         fail(call(["cmd": "group_remove", "r": args[2]]))
+        return
+    case (2, "mac"), (3, "mac"):
+        var request: [String: Any] = ["cmd": "mac"]
+        if args.count == 3 {
+            guard ["on", "off"].contains(args[2]) else { failWith(togetherUsage, code: 2) }
+            request["on"] = args[2] == "on"
+        }
+        let r = call(request)
+        fail(r)
+        print(macLine(r, inGroup: r["group"] as? Bool == true))
         return
     default:
         break
@@ -131,6 +143,21 @@ private func analyze(_ args: [String]) -> Never {
     }
 }
 
+/// "this Mac: in step on MacBook Pro Speakers, 160.0 ms after capture (need 26.1 ms) · offset 0.0 ms", or why not.
+func macLine(_ m: [String: Any], inGroup: Bool) -> String {
+    let n = { (v: Any?) in (v as? NSNumber).map { String(format: "%.1f", $0.doubleValue) } ?? "–" }
+    let offset = "offset \(n(m["offset_ms"])) ms"
+    if m["playing"] as? Bool == true {
+        let device = m["device"] as? String ?? "its output"
+        return "this Mac: in step on \(device) (\(m["kind"] as? String ?? "other")), \(n(m["delay_ms"])) ms after capture " +
+            "(need \(n(m["need_ms"])) ms) · \(offset)"
+    }
+    if m["supported"] as? Bool == false { return "this Mac: plays at once (in step needs macOS 14.2 or newer)" }
+    if let why = m["why"] as? String { return "this Mac: \(why.prefix(1).lowercased() + why.dropFirst())" }
+    if m["on"] as? Bool == false { return "this Mac: plays at once (turned off: luchctl group mac on) · \(offset)" }
+    return inGroup ? "this Mac: starting…" : "this Mac: plays in step in the next group · \(offset)"
+}
+
 /// The group's lines under `luchctl stats`: D, then each member's need, route and correction.
 func printGroup() {
     // The answer is the first member's stats line, whose "group" holds D and the members.
@@ -144,5 +171,10 @@ func printGroup() {
         let gone = m["present"] as? Bool == false ? " (left)" : ""
         print("  \(m["name"] as? String ?? "?") \(m["role"] as? String ?? "")\(gone): need \(n(m["need_ms"])) ms · " +
               "picture \(n(m["video_pts_ms"])) ms · \(m["route"] as? String ?? "–") · offset \(n(m["offset_ms"])) ms")
+    }
+    if let mac = g["this_mac"] as? [String: Any] {
+        print("  " + macLine(mac, inGroup: true))
+    } else if let mac = try? LocalClient.request(["cmd": "mac"]), mac["error"] == nil {
+        print("  " + macLine(mac, inGroup: true))
     }
 }

@@ -142,10 +142,13 @@ enum Complete {
             if before.isEmpty { out.add([("on", "the lab on a receiver"), ("off", ""), ("analyze", "a slow-motion video")]) }
             else if before.first == "analyze" { out.files = true }
             else if before.count == 1 { out.add(names) }
-        case "offset": if before.isEmpty { out.add(names) }
+        case "offset": if before.isEmpty { out.add([("mac", "this Mac's own speakers")] + names) }
         case "group":
             if before.isEmpty {
-                out.add([("watch", "all at one delay: music, rooms"), ("interactive", "the picture as fast as alone")])
+                out.add([("watch", "all at one delay: music, rooms"), ("interactive", "the picture as fast as alone"),
+                         ("mac", "this Mac's own speakers in step")])
+            } else if before == ["mac"] {
+                out.add([("on", "as late as the TVs"), ("off", "at once")])
             } else if prev == "--source" {
                 out.add([("fast", "the screen"), ("monitor", "a display"), ("audio", "this Mac's sound only")])
             } else if let eq = current.firstIndex(of: "=") {
