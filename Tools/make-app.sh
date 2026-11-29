@@ -5,6 +5,8 @@
 #   ./Tools/make-app.sh                     # ad-hoc
 #   SIGN_ID="<your code-signing identity>" ./Tools/make-app.sh
 #   REPORT_DSN="https://<key>@<host>/<project>" ./Tools/make-app.sh   # "Send to the Developers" and crash reports (GlitchTip)
+#   VERSION=0.5.1 ./Tools/make-app.sh       # the version the app says and compares with the releases (default: the
+#                                           # last v* tag); BUILD the build number (default: the commit count)
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -12,10 +14,16 @@ cd "$(dirname "$0")/.."
 APP=".build/Luch.app"
 BIN=".build/release/LuchApp"
 
-if pgrep -f "Luch.app/Contents/MacOS/LuchApp" >/dev/null 2>&1; then
-    echo "Luch.app is running — quit it from the menu first"
+# The copy being rebuilt must not run; one installed elsewhere may.
+if pgrep -f "^$PWD/$APP/Contents/MacOS/LuchApp" >/dev/null 2>&1; then
+    echo "$APP is running — quit it from the menu first"
     exit 1
 fi
+
+# The updater compares this with the newest release's tag (Sources/LuchApp/Updates.swift).
+VERSION="${VERSION:-$(git describe --tags --match 'v[0-9]*' --abbrev=0 2>/dev/null || echo v0.0.0)}"
+VERSION="${VERSION#v}"
+BUILD="${BUILD:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}"
 
 export CLANG_MODULE_CACHE_PATH="$PWD/.mc" SWIFT_MODULECACHE_PATH="$PWD/.mc"
 swift build --disable-sandbox -c release --cache-path ./.spm-cache --scratch-path ./.build
@@ -47,8 +55,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleName</key><string>Luch</string>
     <key>CFBundleDisplayName</key><string>Luch</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.5</string>
-    <key>CFBundleVersion</key><string>5</string>
+    <key>CFBundleShortVersionString</key><string>VERSION</string>
+    <key>CFBundleVersion</key><string>BUILD</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
@@ -118,6 +126,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" -c "Set :CFBundleVersion $BUILD" "$APP/Contents/Info.plist"
 # The report address (LuchCrash/Sentry.swift): without one the app has no "Send to the Developers" and sends no
 # crash reports.
 if [ -n "${REPORT_DSN:-}" ]; then
@@ -149,5 +158,5 @@ else
     codesign --force --sign - "$APP"
     echo "signed ad-hoc (Screen Recording is asked again after every rebuild; pass SIGN_ID for a stable identity)"
 fi
-echo "built $APP"
+echo "built $APP ($VERSION, build $BUILD)"
 echo "run: open $APP"
