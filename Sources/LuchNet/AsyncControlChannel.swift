@@ -33,6 +33,8 @@ public actor AsyncControlChannel {
     private var nextWaiterID: UInt64 = 0
     private var continuation: AsyncStream<ControlEvent>.Continuation?
     private var reader: Task<Void, Never>?
+    /// The receiver's crash and error reports: taken here, out of the session's stream (set before the hello).
+    private var reportsHandler: (@Sendable (Message) async -> Void)?
 
     private struct Waiter {
         let id: UInt64
@@ -86,8 +88,12 @@ public actor AsyncControlChannel {
         return stream
     }
 
-    private func beginReading() {
-        lastHeard = Date()
+    /// The receiver's reports go here instead of to the stream (PROTOCOL.md 6); set before the hello.
+    public func onReports(_ handler: @escaping @Sendable (Message) async -> Void) {
+        reportsHandler = handler
+    }
+
+    private func beginReading() {        lastHeard = Date()
         reader = Task.detached(priority: .high) { [link] in
             var pending = Data()
             while true {
@@ -165,7 +171,7 @@ public actor AsyncControlChannel {
 
     // MARK: - receiving
 
-    private func receive(_ msg: Message) {
+    private func receive(_ msg: Message) async {
         guard !closed else { return }
         lastHeard = Date()
         switch msg {
@@ -178,7 +184,11 @@ public actor AsyncControlChannel {
             }
             return
         case .reports:
-            continuation?.yield(.reports(msg))
+            if let reportsHandler {
+                await reportsHandler(msg)
+            } else {
+                continuation?.yield(.reports(msg))
+            }
             return
         default:
             break

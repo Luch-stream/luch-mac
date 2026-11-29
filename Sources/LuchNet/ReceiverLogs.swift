@@ -23,7 +23,7 @@ public enum ReceiverLogs {
         init(_ why: String) { errorDescription = why }
     }
 
-    public static func request(maxKB: Int) -> [String: Any] { ["t": mode, "max_kb": maxKB] }
+    public static func request(maxKB: Int) -> Message { .logs(LogsPayload(max_kb: maxKB)) }
 
     /// The slices as they come, keyed by `part`; whole once `parts` distinct ones are in.
     public struct Assembler {
@@ -33,9 +33,9 @@ public enum ReceiverLogs {
         public init() {}
 
         /// Takes one `logs` line; throws on a line that does not fit the others.
-        public mutating func take(_ msg: [String: Any]) throws {
-            guard let part = (msg["part"] as? NSNumber)?.intValue, let n = (msg["parts"] as? NSNumber)?.intValue,
-                  n > 0, n <= 4096, let gz = msg["gz"] as? String, let data = Data(base64Encoded: gz) else {
+        public mutating func take(_ msg: LogsPayload) throws {
+            guard let part = msg.part, let n = msg.parts,
+                  n > 0, n <= 4096, let gz = msg.gz, let data = Data(base64Encoded: gz) else {
                 throw Failure("a log slice that cannot be read")
             }
             if let parts, parts != n { throw Failure("log slices of two different logs") }
@@ -55,22 +55,25 @@ public enum ReceiverLogs {
     }
 
     /// Asks over an open channel and waits for the whole log; throws with the reason in words.
-    public static func fetch(_ ctl: ControlChannel, maxKB: Int = 1024, timeout: TimeInterval = timeout) throws -> String {
-        ctl.send(request(maxKB: maxKB))
+    public static func fetch(_ ctl: AsyncControlChannel, maxKB: Int = 1024,
+                             timeout: TimeInterval = timeout) async throws -> String {
+        await ctl.send(request(maxKB: maxKB))
         var a = Assembler()
         while !a.isComplete {
-            guard let m = ctl.waitForAny([mode, "error"], timeout: timeout) else {
-                throw Failure(ctl.isClosed ? "closed the connection before its log was in" : "did not send its log in time")
+            guard let m = await ctl.waitFor([mode, "error"], timeout: timeout) else {
+                let closed = await ctl.isClosed
+                throw Failure(closed ? "closed the connection before its log was in" : "did not send its log in time")
             }
-            if m["t"] as? String == "error" {
-                guard m["for"] as? String == mode else { continue } // about something else
-                switch m["code"] as? String {
+            if case let .error(e) = m {
+                guard e.for == mode else { continue } // about something else
+                switch e.code {
                 case "not_allowed": throw Failure("would not hand over its log to this Mac (not let in)")
                 case "unknown": throw Failure("cannot hand over its log: update Luch on it")
-                default: throw Failure("refused its log: \(m["detail"] as? String ?? m["code"] as? String ?? "?")")
+                default: throw Failure("refused its log: \(e.detail ?? e.code ?? "?")")
                 }
             }
-            try a.take(m)
+            guard case let .logs(slice) = m else { continue }
+            try a.take(slice)
         }
         guard let text = gunzip(a.joined, limit: maxText) else { throw Failure("sent a log that does not unpack") }
         return String(decoding: text, as: UTF8.self)

@@ -126,14 +126,39 @@ public enum Reports {
     }
 
     /// A control channel's `reports` message: kept, answered, and the newest new one told about.
-    static func take(_ msg: [String: Any], from receiver: Receiver, on ctl: ControlChannel, base: URL) {
-        let items = msg["items"] as? [[String: Any]] ?? []
-        let (ids, new) = store(model: receiver.model, items: items, base: base)
-        if !ids.isEmpty { ctl.send(["t": "reports_taken", "ids": ids]) }
+    static func take(_ msg: Message, from receiver: Receiver, on ctl: AsyncControlChannel, base: URL) async {
+        guard case let .reports(payload) = msg else { return }
+        let (ids, new) = store(model: receiver.model, items: payload.items ?? [], base: base)
+        if !ids.isEmpty { await ctl.send(.reportsTaken(ReportsTakenPayload(ids: ids))) }
         guard new > 0 else { return }
         log("\(receiver.name): \(new) new report(s), see `luchctl reports`")
         if let last = list(base: base).last(where: { ids.contains($0["id"] as? String ?? "") }) {
             onNew?(last, receiver.name)
         }
+    }
+
+    /// Keeps the reports of a typed `reports` message (the model's own fields, and `receiver_model` as the
+    /// receiver's); the same file and the same answer as `store(model:items:)`.
+    public static func store(model: String, items: [ReportItem],
+                             base: URL = supportDirectory()) -> (ids: [String], new: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        let d = directory(base)
+        var ids: [String] = []
+        var new = 0
+        for item in items {
+            guard let id = item.id, validID(id) else { continue }
+            let path = d.appendingPathComponent(id + ".json")
+            if !FileManager.default.fileExists(atPath: path.path) {
+                var kept = item
+                kept.extra["receiver_model"] = .string(model)
+                guard let data = try? JSONEncoder().encode(kept), (try? data.write(to: path)) != nil else {
+                    continue // not kept: let the receiver offer it again
+                }
+                new += 1
+            }
+            ids.append(id)
+        }
+        return (ids, new)
     }
 }
