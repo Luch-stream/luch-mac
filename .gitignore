@@ -4,3 +4,4 @@
 .swiftpm/
 *.log
 .DS_Store
+.superpowers/

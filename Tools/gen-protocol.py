@@ -186,7 +186,7 @@ DECODE_TYPE.update(DEC_REF)
 
 
 def load_types():
-    with open(".superpowers/key-types.json", encoding="utf-8") as f:
+    with open("Tools/key-types.json", encoding="utf-8") as f:
         return json.load(f)
 
 
