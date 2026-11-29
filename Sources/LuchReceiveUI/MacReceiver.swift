@@ -138,8 +138,9 @@ public final class MacReceiver {
         container.addSubview(label)
         statsLabel = label
 
-        let w = NSWindow(contentRect: frame, styleMask: [.titled, .closable, .miniaturizable, .resizable],
-                         backing: .buffered, defer: false)
+        let w = NSWindow(
+            contentRect: frame, styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered, defer: false)
         w.title = title
         w.contentView = container
         w.backgroundColor = .black

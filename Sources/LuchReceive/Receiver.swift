@@ -43,7 +43,8 @@ public final class Receiver: @unchecked Sendable {
     /// Bonjour, for tests that reach it by address.
     public init(
         name: String, sink: VideoSink, audioCodecs: [String] = ["audio/opus"],
-        videoPreference: String? = nil, port: UInt16 = Proto.controlPort, announce: Bool = true, id: String? = nil
+        videoPreference: String? = nil, port: UInt16 = Proto.controlPort, announce: Bool = true,
+        id: String? = nil
     ) {
         self.name = name
         self.id = id ?? ReceiveCaps.identifier()

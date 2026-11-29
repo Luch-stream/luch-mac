@@ -46,8 +46,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(item("Show Stats", #selector(toggleStats), key: "s", on: receiver.showStats))
         menu.addItem(item("Toggle Full Screen", #selector(toggleFullScreen), key: "f"))
         menu.addItem(.separator())
-        menu.addItem(NSMenuItem(title: "Quit Luch Viewer", action: #selector(NSApplication.terminate(_:)),
-                                keyEquivalent: "q"))
+        menu.addItem(
+            NSMenuItem(
+                title: "Quit Luch Viewer", action: #selector(NSApplication.terminate(_:)),
+                keyEquivalent: "q"))
     }
 
     private var statusTitle: String {
