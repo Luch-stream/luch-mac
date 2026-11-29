@@ -76,8 +76,13 @@ OVERRIDES = {
     ("reports", "items"): "ReportItem",
     ("reports", "details"): "ReportDetails",
     ("photo", "items"): "PhotoItem",
-    # Caught by running luch-proto in a dummy: input.accept is a bool, ink.id is a number.
-    ("input", "accept"): "Bool",
+    # `media_cmd.by` is seconds to skip, negative back (PROTOCOL.md 4b), not `stop.by`'s word.
+    ("media_cmd", "by"): "Double",
+    # `volume.step` is 1 or -1 (PROTOCOL.md 4d), not `pair.step`'s word.
+    ("volume", "step"): "Int",
+    # `accept` is what this sender can inject now, a list of kinds (PROTOCOL.md 4i: "accept":["touch","pointer",…]).
+    ("input", "accept"): "[String]",
+    # Caught by running luch-proto in a dummy: ink.id is a number.
     ("ink", "id"): "Int",
     # input.area is a rect of four numbers (live dump: [0,0,1,1]); devices and can are lists of names.
     ("input", "area"): "[Double]",
@@ -96,9 +101,20 @@ REMOVE_FIELDS = {
 }
 
 # Fields luchd and the Android receiver send that PROTOCOL.md's examples do not show.
+# The nested blocks of `stats` (PROTOCOL.md 4k, "Stats") and of `start` (its `group`, 4k) are spelled out in prose
+# rather than in the message examples, so they are named here.
 EXTRA_FIELDS = {
     "ready": {"codec": "String"},
-    "stats": {"thermal_headroom": "Double"},
+    # `stats` carries the device's state too, event-driven (PROTOCOL.md 5).
+    "stats": {"thermal_headroom": "Double", "need_ms": "Double", "sync_err_ms": "Double",
+              "clock": "StatsClock", "out": "StatsOut", "battery": "Int", "charging": "Bool",
+              "thermal": "String", "power_save": "Bool", "interactive": "Bool"},
+    "start": {"group": "StartGroup", "watch_device": "Bool"},
+    # The sender's own "it stopped" state carries why (CastSession, the TVs): receivers send `stop.reason`, not this.
+    "media_state": {"reason": "String"},
+    "welcome": {"hw": "Hardware", "bench": "Bench", "limits": "Limits", "sync": "WelcomeSync",
+                # The receiver's own volume, the same block a `volume` message answers with (PROTOCOL.md 4d).
+                "volume": "VolumePayload", "input": "[String]"},
 }
 
 # Nested structures the protocol spells out. Each becomes a struct with the same dictionary/Codable shape.
@@ -116,6 +132,21 @@ STRUCTS = {
                    ("count", "Int"), ("what", "String"), ("thread", "String"), ("stack", "String"),
                    ("details", "ReportDetails"), ("app", "String"), ("android", "String"),
                    ("sdk", "Int"), ("device", "String"), ("hardware", "String"), ("signature", "String")],
+    # `start.group`, the block a receiver of a group plays by (PROTOCOL.md 4k).
+    "StartGroup": [("id", "String"), ("timeline", "Int"), ("role", "String"), ("mode", "String"),
+                   ("tolerance_ms", "Double"), ("offset_ms", "Double")],
+    # What a receiver of a group reports in its `stats` (PROTOCOL.md 4k, "Stats").
+    "StatsClock": [("err_us", "Double")],
+    "StatsOut": [("audio_ms", "Double"), ("video_ms", "Double"), ("video_pts_ms", "Double"),
+                 ("video_err_ms", "Double"), ("route", "String")],
+    # The `welcome`'s blocks: hardware, the benchmarks behind it, what works worse, group sync, volume.
+    "Hardware": [("audio", "[String]"), ("display", "HardwareDisplay"), ("device", "HardwareDevice")],
+    "HardwareDisplay": [("type", "String"), ("current", "String"), ("refresh", "Int"), ("density", "Double"),
+                        ("modes", "[String]"), ("rotation", "Int"), ("hdr", "Bool"), ("game_mode", "Bool")],
+    "HardwareDevice": [("battery", "Int"), ("charging", "Bool"), ("thermal", "String"), ("power_save", "Bool")],
+    "Bench": [("res", "String"), ("prefer", "String")],
+    "Limits": [("limits", "[String]")],
+    "WelcomeSync": [("v", "Int"), ("clock", "Bool"), ("probe", "Bool")],
 }
 
 TYPE_REF = {
@@ -123,6 +154,9 @@ TYPE_REF = {
     "MediaSel": "MediaSel?", "PhotoItem": "[PhotoItem]?", "ReportDetails": "ReportDetails?",
     "ReportItem": "[ReportItem]?", "[String]": "[String]?", "[Int]": "[Int]?",
     "[Double]": "[Double]?", "[String: String]": "[String: String]?",
+    "StartGroup": "StartGroup?", "StatsClock": "StatsClock?", "StatsOut": "StatsOut?",
+    "Hardware": "Hardware?", "Bench": "Bench?", "Limits": "Limits?", "WelcomeSync": "WelcomeSync?",
+    "VolumePayload": "VolumePayload?",
 }
 
 ENC_REF = {
@@ -137,6 +171,10 @@ ENC_REF = {
     "[Int]": ".array(v.map { .int($0) })",
     "[Double]": ".array(v.map { .double($0) })",
     "[String: String]": ".object(v.mapValues { .string($0) })",
+    "StartGroup": ".object(v.dictionary)", "StatsClock": ".object(v.dictionary)",
+    "StatsOut": ".object(v.dictionary)", "Hardware": ".object(v.dictionary)", "Bench": ".object(v.dictionary)",
+    "Limits": ".object(v.dictionary)", "WelcomeSync": ".object(v.dictionary)",
+    "VolumePayload": ".object(v.dictionary)",
 }
 
 DEC_REF = {
@@ -144,6 +182,9 @@ DEC_REF = {
     "MediaSel": "MediaSel", "PhotoItem": "[PhotoItem]", "ReportDetails": "ReportDetails",
     "ReportItem": "[ReportItem]", "[String]": "[String]", "[Int]": "[Int]",
     "[Double]": "[Double]", "[String: String]": "[String: String]",
+    "StartGroup": "StartGroup", "StatsClock": "StatsClock", "StatsOut": "StatsOut",
+    "Hardware": "Hardware", "Bench": "Bench", "Limits": "Limits", "WelcomeSync": "WelcomeSync",
+    "VolumePayload": "VolumePayload",
 }
 
 
@@ -235,9 +276,15 @@ def emit_structs():
                 out.append(f'        if let v = {f} {{ d["{f}"] = .int(v) }}')
             elif t == "Bool":
                 out.append(f'        if let v = {f} {{ d["{f}"] = .bool(v) }}')
+            elif t == "Double":
+                out.append(f'        if let v = {f} {{ d["{f}"] = .double(v) }}')
             elif t.startswith("[") and t.endswith("]"):
                 inner = t[1:-1]
-                out.append(f'        if let v = {f} {{ d["{f}"] = .array(v.map {{ .object($0.dictionary) }}) }}')
+                scalar = {"String": ".string", "Int": ".int", "Double": ".double"}.get(inner)
+                if scalar:
+                    out.append(f'        if let v = {f} {{ d["{f}"] = .array(v.map {{ {scalar}($0) }}) }}')
+                else:
+                    out.append(f'        if let v = {f} {{ d["{f}"] = .array(v.map {{ .object($0.dictionary) }}) }}')
             else:
                 out.append(f'        if let v = {f} {{ d["{f}"] = .object(v.dictionary) }}')
         out.append("        return d")
@@ -315,16 +362,20 @@ public struct StartVideoPayload: Codable, Sendable, Equatable {
     public var width: Int?
     public var height: Int?
     public var fps: Int?
+    /// The receiver's decoder asked to run flat out (an experiment of the receiver's).
+    public var operating_rate: Bool?
     public var extra: [String: JSONValue] = [:]
 
-    public init(codec: String? = nil, width: Int? = nil, height: Int? = nil, fps: Int? = nil) {
+    public init(codec: String? = nil, width: Int? = nil, height: Int? = nil, fps: Int? = nil,
+                operating_rate: Bool? = nil) {
         self.codec = codec
         self.width = width
         self.height = height
         self.fps = fps
+        self.operating_rate = operating_rate
     }
 
-    private static let known: Set<String> = ["codec", "width", "height", "fps"]
+    private static let known: Set<String> = ["codec", "width", "height", "fps", "operating_rate"]
 
     public var dictionary: [String: JSONValue] {
         var d = extra
@@ -332,6 +383,7 @@ public struct StartVideoPayload: Codable, Sendable, Equatable {
         if let width { d["width"] = .int(width) }
         if let height { d["height"] = .int(height) }
         if let fps { d["fps"] = .int(fps) }
+        if let operating_rate { d["operating_rate"] = .bool(operating_rate) }
         return d
     }
 
@@ -343,6 +395,7 @@ public struct StartVideoPayload: Codable, Sendable, Equatable {
         width = d["width"]?.decode(Int.self)
         height = d["height"]?.decode(Int.self)
         fps = d["fps"]?.decode(Int.self)
+        operating_rate = d["operating_rate"]?.decode(Bool.self)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -357,16 +410,20 @@ public struct StartAudioPayload: Codable, Sendable, Equatable {
     public var rate: Int?
     public var channels: Int?
     public var frame_ms: Int?
+    /// The receiver holds each picture back to match its sound (PROTOCOL.md 4, "Audio modes").
+    public var sync: Bool?
     public var extra: [String: JSONValue] = [:]
 
-    public init(codec: String? = nil, rate: Int? = nil, channels: Int? = nil, frame_ms: Int? = nil) {
+    public init(codec: String? = nil, rate: Int? = nil, channels: Int? = nil, frame_ms: Int? = nil,
+                sync: Bool? = nil) {
         self.codec = codec
         self.rate = rate
         self.channels = channels
         self.frame_ms = frame_ms
+        self.sync = sync
     }
 
-    private static let known: Set<String> = ["codec", "rate", "channels", "frame_ms"]
+    private static let known: Set<String> = ["codec", "rate", "channels", "frame_ms", "sync"]
 
     public var dictionary: [String: JSONValue] {
         var d = extra
@@ -374,6 +431,7 @@ public struct StartAudioPayload: Codable, Sendable, Equatable {
         if let rate { d["rate"] = .int(rate) }
         if let channels { d["channels"] = .int(channels) }
         if let frame_ms { d["frame_ms"] = .int(frame_ms) }
+        if let sync { d["sync"] = .bool(sync) }
         return d
     }
 
@@ -385,6 +443,7 @@ public struct StartAudioPayload: Codable, Sendable, Equatable {
         rate = d["rate"]?.decode(Int.self)
         channels = d["channels"]?.decode(Int.self)
         frame_ms = d["frame_ms"]?.decode(Int.self)
+        sync = d["sync"]?.decode(Bool.self)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -427,9 +486,11 @@ public enum Message: Codable, Sendable, Equatable {''']
 }
 
 ''']
+    payload_fields = 0
     for t in sorted(cat):
         fs = sorted((set(f for f in cat[t] if f != "t") | set(EXTRA_FIELDS.get(t, {})))
                     - REMOVE_FIELDS.get(t, set()))
+        payload_fields += len(fs)
         name = camel(t) + "Payload"
         out.append(f'/// `{t}`.')
         out.append(f'public struct {name}: Codable, Sendable, Equatable {{')
@@ -471,7 +532,9 @@ public enum Message: Codable, Sendable, Equatable {''']
     path = "Sources/LuchProto/ControlProtocol.swift"
     with open(path, "w") as f:
         f.write(text)
-    print(f"wrote {path}: {len(cat)} message types")
+    nested = sum(len(f) for f in STRUCTS.values())
+    print(f"wrote {path}: {len(cat)} message types, {len(cat)} payload field lists, "
+          f"{payload_fields} payload fields, {nested} nested-structure fields, {len(STRUCTS)} nested structures")
 
 
 if __name__ == "__main__":
