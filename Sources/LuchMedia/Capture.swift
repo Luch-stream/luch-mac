@@ -8,6 +8,10 @@ import Foundation
 import LuchProto
 import ScreenCaptureKit
 
+/// ScreenCaptureKit hands these out as one immutable snapshot per call and the session keeps it;
+/// Swift 6 cannot see that for an imported class, so the conformance is unchecked and documented.
+extension SCShareableContent: @retroactive @unchecked Sendable {}
+
 public enum FitMode: String, CaseIterable {
     /// Crop the source to the target aspect: one GPU transform, no black bars, fewer pixels.
     case crop

@@ -49,7 +49,7 @@ public enum VideoProfile: String {
 }
 
 /// Which encoder VideoToolbox is asked for; a session tries its list in order until one opens.
-public enum EncoderMode: String, CaseIterable {
+public enum EncoderMode: String, CaseIterable, Sendable {
     /// The real-time encoder Apple made for video calls: low-latency rate control, hardware only. Measured on an M5
     /// Pro it takes longer per frame than the plain hardware encoder (HEVC 1080p 5.5 ms against 2.9, 4K 15.3 against
     /// 8.6: EncoderLatencyTests), so it is not the default; it may still give steadier frame sizes.
