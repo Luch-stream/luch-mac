@@ -535,6 +535,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             settings.addItem(tone)
         }
         together.addAdvancedItems(to: settings, receivers: receivers)
+        if ShellSetup.needsPassword {
+            let cli = NSMenuItem.run("Install the luchctl Command…", symbol: "terminal") { [weak self] in
+                if let why = ShellSetup.linkWithPassword(), !why.isEmpty {
+                    Finding.alert("luchctl is not installed", why, buttons: ["OK"])
+                }
+                self?.rebuildMenu()
+            }
+            cli.toolTip = "Luch in a terminal: puts luchctl in /usr/local/bin (macOS asks for an administrator's password)"
+            settings.addItem(cli)
+        }
 
         parent.submenu = settings
         return parent

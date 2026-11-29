@@ -352,16 +352,22 @@ case "stop-cast":
     fail(callPicking(withReceiver(["cmd": "stop_cast"], args.count > 1 ? args[1] : nil)))
 
 case "browser":
-    guard args.count > 1, args[1] == "install" else { print("usage: luchctl browser install"); exit(2) }
+    guard args.count > 1, args[1] == "install", args.count == 2 || args[2] == "--quiet" else {
+        print("usage: luchctl browser install")
+        exit(2)
+    }
+    // --quiet: Luch.app's own call at every launch; says only the files it wrote.
+    let quiet = args.count == 3
     // The running binary itself, not argv[0]: run from PATH that is a bare "luchctl", which would be taken as a file
     // in the current directory and give the browser a host that is not there.
     let exe = (Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0]))
         .resolvingSymlinksInPath().standardizedFileURL.path
     let support = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
     do {
-        let done = try NativeHost.install(exe: exe, support: support)
-        if done.isEmpty { print("no Chrome, Chromium, Brave, Edge, Yandex, Arc or Firefox found") }
+        let done = try NativeHost.install(exe: exe, support: support, onlyChanged: quiet)
         done.forEach { print($0) }
+        if quiet { exit(0) }
+        if done.isEmpty { print("no Chrome, Chromium, Brave, Edge, Yandex, Arc or Firefox found") }
         print("now add the Luch extension to the browser (browser-extension/ in luch-linux)")
     } catch {
         print("error: \(error.localizedDescription)")

@@ -15,6 +15,13 @@ enum NativeHost {
     static let chromeID = "enoggfebgncdlpimolmheljkneecempd"
     static let firefoxID = "luch@toxblh.github.io"
 
+    /// The version of the Luch.app this luchctl is in (Contents/MacOS/luchctl next to Contents/Info.plist).
+    static var appVersion: String {
+        let exe = (Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])).resolvingSymlinksInPath()
+        let plist = exe.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Info.plist")
+        return (NSDictionary(contentsOf: plist)?["CFBundleShortVersionString"] as? String) ?? "dev"
+    }
+
     static func startedByBrowser(_ args: [String]) -> Bool {
         (args.first?.hasPrefix("chrome-extension://") ?? false) || (args.count > 1 && args[1] == firefoxID)
     }
@@ -58,7 +65,7 @@ enum NativeHost {
         }
         switch req["op"] as? String ?? "" {
         case "version":
-            return .success("0.5.0 (macos)")
+            return .success("\(appVersion) (macos)")
         case "receivers":
             return pass(local(["cmd": "receivers"])) { r in
                 (r["receivers"] as? [[String: Any]] ?? []).map {
@@ -186,8 +193,9 @@ enum NativeHost {
         ("Mozilla/NativeMessagingHosts", true),
     ]
 
-    /// Writes the manifest for every browser whose data folder exists; returns the files.
-    static func install(exe: String, support: URL) throws -> [String] {
+    /// Writes the manifest for every browser whose data folder exists; returns the files. `onlyChanged`: a file
+    /// already as it would be is left alone and not returned.
+    static func install(exe: String, support: URL, onlyChanged: Bool = false) throws -> [String] {
         var done: [String] = []
         for (dir, firefox) in dirs {
             let target = support.appendingPathComponent(dir, isDirectory: true)
@@ -196,6 +204,7 @@ enum NativeHost {
             let file = target.appendingPathComponent("dev.luch.host.json")
             let data = try JSONSerialization.data(withJSONObject: manifest(path: exe, firefox: firefox),
                                                   options: [.prettyPrinted, .sortedKeys])
+            if onlyChanged, (try? Data(contentsOf: file)) == data { continue }
             try data.write(to: file)
             done.append(file.path)
         }
