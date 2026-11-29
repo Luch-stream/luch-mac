@@ -5,6 +5,7 @@ import AppKit
 import LuchEngine
 import LuchNet
 import LuchPresent
+import LuchProto
 import UniformTypeIdentifiers
 
 extension AppDelegate {
@@ -18,7 +19,7 @@ extension AppDelegate {
         caster.presenter.mirrorSend = { id, m in
             let e = Thread.isMainThread ? engine(id) : DispatchQueue.main.sync { engine(id) }
             guard let e, e.streaming, !e.options.soundOnly else { return false }
-            _ = e.send(m)
+            _ = try? runBlocking { await e.send(m) }
             return true
         }
     }

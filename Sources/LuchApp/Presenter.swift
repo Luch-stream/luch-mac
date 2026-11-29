@@ -17,7 +17,7 @@ final class Presenter {
     private var mirrorHold: AnyObject?
     private var mirrorGeneration = 0
     /// A 4h message over the mirroring session to that receiver; false when this Mac does not mirror to it.
-    var mirrorSend: (@Sendable (_ receiver: String, _ msg: [String: Any]) -> Bool)?
+    var mirrorSend: (@Sendable (_ receiver: String, _ msg: Message) -> Bool)?
     /// The black screen changed (the menu follows it). Called on any thread.
     var onChange: (() -> Void)?
 
@@ -44,12 +44,18 @@ final class Presenter {
         let pdf = try Cast.toPDF(original, outDir: out)
         // The notes come from the original: a PDF made by LibreOffice has none.
         let notes = Notes.speakerNotes(original: original, pdf: pdf)
-        let session = try caster.session(r)
-        _ = try session.cast([pdf.path], options: try CastOptions(json: ["title": name]), server: try caster.files())
+        let session = try runBlocking { try await caster.session(r) }
+        _ = try runBlocking {
+            try await session.cast([pdf.path], options: try CastOptions(json: ["title": name]),
+                                   server: try caster.files())
+        }
         let pages = session.pages.pages > 0 ? session.pages.pages : PDFDocument(url: pdf)?.pageCount ?? 0
         let hold = Quiet.shared.hold(ask: Presenter.askQuiet)
         let show = Show(receiver: r.id, receiverName: r.name, name: name, pdf: pdf, notes: notes, ink: session.can("ink"),
-                        page: session.pages.page, pages: pages, hold: hold) { [weak session] m in session?.send(m) }
+                        page: session.pages.page, pages: pages, hold: hold) { [weak session] m in
+            guard let session else { return }
+            try? runBlocking { await session.send(m) }
+        }
         return try views().add(show)
     }
 
@@ -64,15 +70,15 @@ final class Presenter {
     /// A pointer, ink or blank message for what is shown on `r`: on the channel that shows it (a cast, or this Mac's
     /// mirroring), as only that sender may draw on it.
     func annotate(_ msg: [String: Any], on r: Receiver, session: CastSession?) throws {
-        guard let m = Annotate.sanitize(msg), m["t"] as? String != "doc_page" else {
+        guard let m = Annotate.sanitize(msg), m.type != MessageType.docPage.rawValue else {
             throw CastError.bad("not a pointer, ink or blank message")
         }
         if let session, session.showing != nil {
-            session.send(m)
+            try runBlocking { await session.send(m) }
         } else if mirrorSend?(r.id, m) != true {
             throw CastError.bad("nothing is shown on \(r.name)")
         }
-        if m["t"] as? String == "blank", let on = m["on"] as? Bool { setBlank(r.id, on) }
+        if case let .blank(blanked) = m, let on = blanked.on { setBlank(r.id, on) }
     }
 
     func blank(_ receiver: String) -> Bool {
@@ -90,10 +96,10 @@ final class Presenter {
     }
 
     /// What a receiver says on the cast channel: its page turns and black screen, and the end of what it shows.
-    func heard(_ receiver: String, _ m: [String: Any]) {
-        switch m["t"] as? String ?? "" {
-        case "blank": setBlank(receiver, m["on"] as? Bool ?? false)
-        case "doc_page", "stop": setBlank(receiver, false)
+    func heard(_ receiver: String, _ m: Message) {
+        switch m {
+        case let .blank(blanked): setBlank(receiver, blanked.on ?? false)
+        case .docPage, .stop: setBlank(receiver, false)
         default: break
         }
         lock.lock()

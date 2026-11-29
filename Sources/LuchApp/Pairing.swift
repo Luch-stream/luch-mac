@@ -17,7 +17,8 @@ enum PairingCommands {
             return ["ok": true, "state": Connector.shared.pairing(id)]
         case "pair":
             do {
-                return ["ok": true, "name": try Connector.shared.pair(id, code: request["code"] as? String ?? "")]
+                let code = request["code"] as? String ?? ""
+                return ["ok": true, "name": try runBlocking { try await Connector.shared.pair(id, code: code) }]
             } catch {
                 return ["error": error.localizedDescription]
             }
@@ -164,7 +165,7 @@ final class PairPrompt: NSObject, @unchecked Sendable {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let failure: String?
             do {
-                try Connector.shared.pair(id, code: code)
+                try runBlocking { try await Connector.shared.pair(id, code: code) }
                 failure = nil
             } catch {
                 failure = error.localizedDescription

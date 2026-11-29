@@ -179,7 +179,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        engine?.stop(reason: "quit")
+        // Quitting: the stop is waited for, so the receiver learns of it before the process goes.
+        if let engine { try? runBlocking { await engine.stop(reason: "quit") } }
         MainActor.assumeIsolated { receiving.stop() }
         _ = try? finding.direct.direct.off() // back to the Wi-Fi network a direct connection left
     }
@@ -593,7 +594,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
             state = "Switching…"
             rebuildMenu()
             DispatchQueue.global(qos: .userInitiated).async {
-                old.stop(reason: "switch")
+                try? runBlocking { await old.stop(reason: "switch") }
                 Thread.sleep(forTimeInterval: 0.8)
                 DispatchQueue.main.async { [weak self] in
                     self?.beginMirror(receiver, soundOnly: soundOnly, extend: extend, ultra: ultra, window: window,
@@ -688,7 +689,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             do {
-                try engine.start(receiver: receiver)
+                try runBlocking { try await engine.start(receiver: receiver) }
                 self?.together.sessionStarted(receiver.id)
                 self?.finding.finder.remember(receiver)
                 let codec = engine.plan?.codec.label ?? ""
@@ -740,7 +741,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         statsLine = ""
         rebuildMenu()
         DispatchQueue.global(qos: .userInitiated).async {
-            engine.stop(reason: "menu")
+            try? runBlocking { await engine.stop(reason: "menu") }
             DispatchQueue.main.async { [weak self] in
                 self?.state = "Idle"
                 self?.rebuildMenu()
@@ -906,12 +907,12 @@ extension AppDelegate {
         let state = s.state
         switch kind {
         case "media":
-            let title = (state["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Video"
-            let playing = state["state"] as? String == "playing"
+            let title = state?.extra["title"]?.string.flatMap { $0.isEmpty ? nil : $0 } ?? "Video"
+            let playing = state?.state == "playing"
             var line = title
-            if let pos = (state["pos"] as? NSNumber)?.doubleValue {
+            if let pos = state?.pos {
                 line += " · " + Self.clock(pos)
-                if let dur = (state["dur"] as? NSNumber)?.doubleValue { line += " / " + Self.clock(dur) }
+                if let dur = state?.dur { line += " / " + Self.clock(dur) }
             }
             m.addItem(.label(line))
             m.addItem(.run(playing ? "Pause" : "Play", symbol: playing ? "pause.fill" : "play.fill") { [weak self] in
@@ -925,7 +926,7 @@ extension AppDelegate {
             })
             let speed = NSMenuItem(title: "Speed", action: nil, keyEquivalent: "")
             let speeds = NSMenu()
-            let now = (state["rate"] as? NSNumber)?.doubleValue ?? 1
+            let now = state?.rate ?? 1
             for rate in [0.75, 1, 1.25, 1.5, 2] {
                 let item = NSMenuItem.run(rate == 1 ? "Normal" : String(format: "%g×", rate)) { [weak self] in
                     self?.send(["cmd": "media_cmd", "media": ["do": "rate", "rate": rate]], to: r)
@@ -958,8 +959,8 @@ extension AppDelegate {
         parent.image = NSImage(systemSymbolName: "speaker.wave.2", accessibilityDescription: nil)
         let menu = NSMenu()
         let v = caster.existing(r.id)?.currentVolume
-        let level = (v?["level"] as? NSNumber)?.intValue
-        let muted = (v?["muted"] as? NSNumber)?.boolValue ?? false
+        let level = v?.level.map { Int($0.rounded()) }
+        let muted = v?.muted ?? false
         if let level { parent.title = muted ? "Volume · muted" : "Volume · \(level)%" }
 
         let row = NSView(frame: NSRect(x: 0, y: 0, width: 220, height: 26))
@@ -1087,7 +1088,10 @@ extension AppDelegate {
         let display = mode == .asIs && window == nil ? displayID(for: r) : nil
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             do {
-                try engine.switchScreen(extend: mode == .extend, ultra: mode.ultra, window: window, displayID: display)
+                try runBlocking {
+                    try await engine.switchScreen(extend: mode == .extend, ultra: mode.ultra, window: window,
+                                                  displayID: display)
+                }
                 let codec = engine.plan?.codec.label ?? ""
                 let at = engine.ultraMode.map { " at its \($0)" } ?? ""
                 DispatchQueue.main.async {
@@ -1100,7 +1104,7 @@ extension AppDelegate {
                     self?.state = Plain.problem(error.localizedDescription).map { "\(r.name): \($0)" } ?? "Idle"
                     self?.rebuildMenu()
                 }
-                engine.stop(reason: "switch failed")
+                try? runBlocking { await engine.stop(reason: "switch failed") }
             }
         }
     }

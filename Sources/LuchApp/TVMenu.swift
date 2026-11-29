@@ -20,11 +20,11 @@ extension AppDelegate {
 
         m.addItem(.separator())
         let state = s.state
-        let playing = state["state"] as? String == "playing"
-        var line = (state["state"] as? String ?? "loading").capitalized
-        if let pos = state["pos"] as? Double {
+        let playing = state.state == "playing"
+        var line = (state.state ?? "loading").capitalized
+        if let pos = state.pos {
             line += " · " + Self.clock(pos)
-            if let dur = state["dur"] as? Double { line += " / " + Self.clock(dur) }
+            if let dur = state.dur { line += " / " + Self.clock(dur) }
         }
         m.addItem(.label(line))
         m.addItem(.run(playing ? "Pause" : "Play", symbol: playing ? "pause.fill" : "play.fill") { [weak self] in
@@ -39,7 +39,7 @@ extension AppDelegate {
         if s.device.kind.can.contains("rate") {
             let speed = NSMenuItem(title: "Speed", action: nil, keyEquivalent: "")
             let speeds = NSMenu()
-            let now = state["rate"] as? Double ?? 1
+            let now = state.rate ?? 1
             for rate in [0.75, 1, 1.25, 1.5, 2] {
                 let item = NSMenuItem.run(rate == 1 ? "Normal" : String(format: "%g×", rate)) { [weak self] in
                     self?.send(["cmd": "media_cmd", "media": ["do": "rate", "rate": rate]], to: r)
@@ -56,8 +56,8 @@ extension AppDelegate {
         m.addItem(.separator())
         let parent = NSMenuItem(title: "Volume", action: nil, keyEquivalent: "")
         parent.image = NSImage(systemSymbolName: "speaker.wave.2", accessibilityDescription: nil)
-        let level = (s.volume?["level"] as? NSNumber)?.intValue
-        let muted = s.volume?["muted"] as? Bool ?? false
+        let level = s.volume?.level.map { Int($0.rounded()) }
+        let muted = s.volume?.muted ?? false
         if let level { parent.title = muted ? "Volume · muted" : "Volume · \(level)%" }
         let menu = NSMenu()
         let row = NSView(frame: NSRect(x: 0, y: 0, width: 220, height: 26))

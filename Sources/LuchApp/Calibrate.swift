@@ -17,7 +17,7 @@ extension Together {
         show("Calibrating: keep the room quiet…")
         do {
             let calibrator = Calibrator(group: g, mic: Mic(), store: store)
-            let results = try calibrator.run()
+            let results = try runBlocking { try await calibrator.run() }
             // Kept for a look afterwards: the recording, and where each sweep was expected and found.
             let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
             let dir = Home.support.appendingPathComponent("calibration/\(stamp)")

@@ -54,9 +54,9 @@ final class Together: @unchecked Sendable {
         // A group and a single session never play at once: while a group plays, its numbers are the stats.
         if cmd == "stats", let g = currentGroup() {
             let all = g.stats
-            var flat = all["sender"] as? [String: Any] ?? [:]
-            flat["est_ms"] = all["est_ms"]
-            flat["decode_ms"] = (all["receiver"] as? [String: Any])?["decode_ms"]
+            var flat = Message.senderStats(all.sender).dictionary.jsonObject
+            flat["est_ms"] = all.estMs
+            if let decode = all.receiver.decode_ms { flat["decode_ms"] = decode }
             return ["stats": flat]
         }
         guard cmd == "stop", let g = currentGroup() else { return nil }
@@ -74,7 +74,7 @@ final class Together: @unchecked Sendable {
             case "group": return try startGroup(request)
             case "group_add": return try addMember(request)
             case "group_remove": return try removeMember(request)
-            case "group_stats": return ["group": currentGroup()?.stats ?? [:]]
+            case "group_stats": return ["group": currentGroup()?.stats.localJSON ?? [:]]
             case "offset": return try setOffset(request)
             case "audio": return try setAudio(request)
             case "latency": return try latency(request)
@@ -154,7 +154,7 @@ final class Together: @unchecked Sendable {
         }
         show("Connecting to \(members.map(\.receiver.name).joined(separator: ", "))…")
         do {
-            try s.start()
+            try runBlocking { try await s.start() }
         } catch {
             ShownFailure.report("group", "start failed: \(error.localizedDescription)")
             show(Plain.problem(error.localizedDescription) ?? "")
@@ -164,7 +164,7 @@ final class Together: @unchecked Sendable {
         group = s
         let labID = lab?.id
         lock.unlock()
-        if let labID { s.send(["t": "latency", "on": true], to: labID) }
+        if let labID { try? runBlocking { await s.send(.latency(LatencyPayload(on: true)), to: labID) } }
         show("Playing")
     }
 
@@ -179,7 +179,7 @@ final class Together: @unchecked Sendable {
         if onMain({ hooks.mirroring()?.id == r.id }) { throw Failure("\(r.name) is playing already: stop it first") }
         show("Adding \(r.name)…")
         do {
-            try g.add(GroupMember(r, role: role))
+            try runBlocking { try await g.add(GroupMember(r, role: role)) }
         } catch {
             show("")
             throw error
@@ -191,7 +191,9 @@ final class Together: @unchecked Sendable {
     /// `luchctl group remove <r>`: one out, the others play on; the last one out ends the group.
     private func removeMember(_ request: [String: Any]) throws -> [String: Any] {
         let r = try find(request["r"] as? String)
-        guard currentGroup()?.remove(r.id) != nil else { throw Failure("\(r.name) is not playing in a group") }
+        guard let g = currentGroup(), (try runBlocking { await g.remove(r.id) }) != nil else {
+            throw Failure("\(r.name) is not playing in a group")
+        }
         onMain(hooks.changed)
         return ["ok": true]
     }
@@ -215,7 +217,7 @@ final class Together: @unchecked Sendable {
         let g = group
         group = nil
         lock.unlock()
-        g?.stop(reason: "menu")
+        if let g { try? runBlocking { await g.stop(reason: "menu") } }
     }
 
     private func setOffset(_ request: [String: Any]) throws -> [String: Any] {
@@ -230,9 +232,10 @@ final class Together: @unchecked Sendable {
     /// when it plays.
     private func offset(_ ms: Double, for id: String) {
         store.setOffset(ms, key: Sync.offsetKey(id, route: store.route(id)))
-        if currentGroup()?.setOffset(ms, for: id) == true { return }
+        if let g = currentGroup(), (try? runBlocking { await g.setOffset(ms, for: id) }) == true { return }
         onMain {
-            if let m = hooks.mirroring(), m.id == id { m.engine.send(["t": "offset", "ms": ms]) }
+            // The main thread does not wait for the network: the message goes on its own.
+            if let m = hooks.mirroring(), m.id == id { Task { _ = await m.engine.send(.offset(OffsetPayload(ms: ms))) } }
         }
     }
 
@@ -266,23 +269,26 @@ final class Together: @unchecked Sendable {
 
     @discardableResult
     private func setLab(_ on: Bool, for id: String) throws -> String {
-        let next = on ? try LatencyLab(id: id) { [weak self] in self?.labNow(id) ?? ([:], "") } : nil
+        let next = on ? try LatencyLab(id: id) { [weak self] in
+            self?.labNow(id) ?? (SenderStatsPayload(), 0, "")
+        } : nil
         lock.lock()
         let old = lab
         lab = next
         lock.unlock()
         old?.close()
-        if let old, old.id != id { tell(["t": "latency", "on": false], to: old.id) }
-        tell(["t": "latency", "on": on], to: id)
+        if let old, old.id != id { tell(.latency(LatencyPayload(on: false)), to: old.id) }
+        tell(.latency(LatencyPayload(on: on)), to: id)
         onMain(hooks.changed)
         return next?.url ?? ""
     }
 
     /// The flag holds for the connection it came on: the session's, so it is sent again when one starts.
-    private func tell(_ message: [String: Any], to id: String) {
-        if currentGroup()?.send(message, to: id) == true { return }
+    private func tell(_ message: Message, to id: String) {
+        if let g = currentGroup(), (try? runBlocking { await g.send(message, to: id) }) == true { return }
         onMain {
-            if let m = hooks.mirroring(), m.id == id { m.engine.send(message) }
+            // The main thread does not wait for the network: the message goes on its own.
+            if let m = hooks.mirroring(), m.id == id { Task { _ = await m.engine.send(message) } }
         }
     }
 
@@ -291,22 +297,25 @@ final class Together: @unchecked Sendable {
         lock.lock()
         let labID = lab?.id
         lock.unlock()
-        if labID == id { tell(["t": "latency", "on": true], to: id) }
+        if labID == id { tell(.latency(LatencyPayload(on: true)), to: id) }
     }
 
-    /// The numbers the lab's QR code tells, in luchd's shape.
-    private func labNow(_ id: String) -> ([String: Any], String) {
+    /// The numbers the lab's QR code tells; no estimate when nothing plays.
+    private func labNow(_ id: String) -> (sender: SenderStatsPayload, estMs: Double?, mode: String) {
         if let g = currentGroup(), g.receiverIDs.contains(id) {
-            return (g.stats, "group-\(g.mode.wire)")
+            let all = g.stats
+            return (all.sender, all.estMs, "group-\(g.mode.wire)")
         }
         return onMain {
-            guard let m = hooks.mirroring(), m.id == id, let s = m.engine.lastStats else { return ([:], "") }
-            var sender: [String: Any] = ["rtt_ms": s.rttMs, "host_ms": s.hostMs, "mbps": s.mbps]
-            if let plan = m.engine.plan {
-                sender["encoder"] = plan.codec == .hevc ? "hevc_videotoolbox" : "h264_videotoolbox"
-                sender["res"] = "\(plan.width)x\(plan.height)"
+            guard let m = hooks.mirroring(), m.id == id, let s = m.engine.lastStats else {
+                return (SenderStatsPayload(), nil, "")
             }
-            return (["sender": sender, "est_ms": s.estMs], m.mode)
+            var sender = SenderStatsPayload(host_ms: s.hostMs, mbps: s.mbps, rtt_ms: s.rttMs)
+            if let plan = m.engine.plan {
+                sender.encoder = plan.codec == .hevc ? "hevc_videotoolbox" : "h264_videotoolbox"
+                sender.res = "\(plan.width)x\(plan.height)"
+            }
+            return (sender, s.estMs, m.mode)
         }
     }
 
@@ -319,15 +328,14 @@ final class Together: @unchecked Sendable {
         DispatchQueue.main.async { [weak self] in self?.hooks.changed() }
     }
 
-    private func showDelay(_ stats: [String: Any]) {
-        let line = Self.delayLine(stats["group"] as? [String: Any] ?? [:])
+    private func showDelay(_ stats: GroupStats) {
+        let line = Self.delayLine(stats.group)
         DispatchQueue.main.async { [weak self] in self?.statusItem?.title = line }
     }
 
     /// "On 3 TVs · All in step, 0.24 s behind this screen".
-    static func delayLine(_ g: [String: Any]) -> String {
-        let n = (g["members"] as? [[String: Any]] ?? []).count
-        return "On \(n) TVs · " + GroupWords.delay(g)
+    static func delayLine(_ g: GroupBlock) -> String {
+        "On \(g.members.count) TVs · " + GroupWords.delay(mode: g.mode, videoMs: g.videoMs, audioMs: g.audioMs)
     }
 
     /// Luch receivers that can play in a group (not TVs without Luch, not a browser).
@@ -340,7 +348,7 @@ final class Together: @unchecked Sendable {
     @discardableResult
     func addStatusItems(to menu: NSMenu) -> Bool {
         guard let g = currentGroup() else { return false }
-        let item = NSMenuItem.label(Self.delayLine(g.stats["group"] as? [String: Any] ?? [:]))
+        let item = NSMenuItem.label(Self.delayLine(g.stats.group))
         statusItem = item
         menu.addItem(item)
         menu.addItem(.run("Stop on All TVs", symbol: "stop.circle") { [weak self] in
@@ -363,7 +371,7 @@ final class Together: @unchecked Sendable {
             if !text.isEmpty { menu.addItem(.label(text)) }
             return
         }
-        let members = (g.stats["group"] as? [String: Any])?["members"] as? [[String: Any]] ?? []
+        let members = g.stats.group.members
         let names = Dictionary(receivers.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
         let playing = g.members
         let parent = NSMenuItem(title: GroupWords.title(playing.map { names[$0.receiver.id] ?? $0.receiver.name }),
@@ -371,10 +379,10 @@ final class Together: @unchecked Sendable {
         parent.image = NSImage(systemSymbolName: "hifispeaker.2", accessibilityDescription: nil)
         let sub = NSMenu()
         for m in playing {
-            let role = members.first { $0["id"] as? String == m.receiver.id }?["role"] as? String ?? m.role.rawValue
+            let role = members.first { $0.id == m.receiver.id }?.role ?? m.role.rawValue
             let id = m.receiver.id
             sub.addItem(.run("Remove \(m.receiver.name) (\(GroupWords.role(role)))", symbol: "minus.circle") { [weak self] in
-                self?.change { _ = g.remove(id) }
+                self?.change { _ = try runBlocking { await g.remove(id) } }
             })
         }
         let others = candidates(receivers).filter { r in !playing.contains { $0.receiver.id == r.id } }
@@ -391,7 +399,7 @@ final class Together: @unchecked Sendable {
         .run(title ?? "Add \(r.name)", symbol: "plus.circle") { [weak self] in
             self?.change {
                 self?.show("Adding \(r.name)…")
-                try g.add(GroupMember(r, role: g.defaultJoinRole))
+                try runBlocking { try await g.add(GroupMember(r, role: g.defaultJoinRole)) }
                 self?.show("Playing")
             }
         }
@@ -426,7 +434,7 @@ final class Together: @unchecked Sendable {
         if let g = currentGroup() {
             if g.receiverIDs.contains(r.id) {
                 m.addItem(.run("Remove from Several TVs", symbol: "minus.circle") { [weak self] in
-                    self?.change { _ = g.remove(r.id) }
+                    self?.change { _ = try runBlocking { await g.remove(r.id) } }
                 })
                 m.addItem(offsetItem(r))
             } else if onMain({ hooks.mirroring()?.id != r.id }) {
@@ -596,4 +604,23 @@ private final class SliderAction: NSObject {
     private let run: (NSSlider) -> Void
     init(_ run: @escaping (NSSlider) -> Void) { self.run = run }
     @objc func changed(_ sender: NSSlider) { run(sender) }
+}
+
+extension GroupStats {
+    /// luchd's `stats` shape as the local API hands it to luchctl: the local API speaks JSON dictionaries, and this is
+    /// where the typed numbers become one.
+    var localJSON: [String: Any] {
+        let members: [[String: Any]] = group.members.map { m in
+            ["id": m.id, "name": m.name, "role": m.role, "present": m.present,
+             "need_ms": m.needMs.map { $0 as Any } ?? NSNull(),
+             "video_pts_ms": m.videoPtsMs.map { $0 as Any } ?? NSNull(),
+             "route": m.route.map { $0 as Any } ?? NSNull(),
+             "offset_ms": m.offsetMs]
+        }
+        let block: [String: Any] = ["id": group.id, "mode": group.mode, "sound_only": group.soundOnly,
+                                    "d_video_ms": group.videoMs, "d_audio_ms": group.audioMs, "members": members]
+        return ["sender": Message.senderStats(sender).dictionary.jsonObject,
+                "receiver": Message.stats(receiver).dictionary.jsonObject,
+                "est_ms": estMs, "group": block]
+    }
 }

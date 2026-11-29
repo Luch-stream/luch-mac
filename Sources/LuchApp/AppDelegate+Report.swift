@@ -53,7 +53,7 @@ extension AppDelegate {
         DispatchQueue.main.sync { asked.set(reportInput(what: what, hide: hide)) }
         do {
             guard let input = asked.value else { return ["error": "the report's input did not arrive"] }
-            let r = try ProblemReport.make(input)
+            let r = try runBlocking { try await ProblemReport.make(input) }
             log("report: \(r.file.path)")
             let dsn = ReportSender.configured()
             var out: [String: Any] = ["ok": true, "file": r.file.path, "description": r.description, "issue": r.issueURL,
@@ -115,7 +115,11 @@ extension AppDelegate {
         refreshReceivers()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let made = Handoff<Result<ProblemReport.Result, Error>>()
-            made.set(Result { try ProblemReport.make(input) })
+            do {
+                made.set(.success(try runBlocking { try await ProblemReport.make(input) }))
+            } catch {
+                made.set(.failure(error))
+            }
             DispatchQueue.main.async {
                 reporting = false
                 self?.refreshReceivers()
