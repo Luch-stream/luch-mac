@@ -9,13 +9,13 @@ import LuchProto
 /// Runs `body`; when it finds the receiver asking for pairing and there is a terminal, asks for the code here, pairs
 /// and runs it again. Any other failure ends the command.
 @discardableResult
-func pairingIfAsked<T>(_ body: () throws -> T) -> T {
+func pairingIfAsked<T>(_ body: () async throws -> T) async -> T {
     do {
         do {
-            return try body()
+            return try await body()
         } catch let ConnectError.pairingNeeded(id, name, _) where isatty(STDIN_FILENO) != 0 {
-            try pairOnTerminal(id, name: name)
-            return try body()
+            try await pairOnTerminal(id, name: name)
+            return try await body()
         }
     } catch {
         log("start failed: \(error.localizedDescription)")
@@ -24,7 +24,7 @@ func pairingIfAsked<T>(_ body: () throws -> T) -> T {
 }
 
 /// Waits for the TV's allow (when it asks its viewers first), then for the code typed here.
-private func pairOnTerminal(_ id: String, name: String) throws {
+private func pairOnTerminal(_ id: String, name: String) async throws {
     var told = false
     let until = Date().addingTimeInterval(70)
     while true {
@@ -33,7 +33,7 @@ private func pairOnTerminal(_ id: String, name: String) throws {
         case "code":
             print("Code shown on \(name): ", terminator: "")
             fflush(stdout)
-            try Connector.shared.pair(id, code: readLine() ?? "")
+            try await Connector.shared.pair(id, code: readLine() ?? "")
             print("paired with \(name): from now on it lets this computer in")
             return
         case "allow" where !told:
@@ -47,6 +47,6 @@ private func pairOnTerminal(_ id: String, name: String) throws {
             break
         }
         if Date() > until { throw ConnectError.failed("nobody answered on the TV") }
-        usleep(300_000)
+        try await Task.sleep(for: .milliseconds(300))
     }
 }
