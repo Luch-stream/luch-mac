@@ -459,6 +459,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         watch.state = Preferences.shared.watchDevice ? .on : .off
         watch.toolTip = "A 🔥 on the TV when it runs hot, and its battery in this menu. Off: nothing about them is shown"
         settings.addItem(watch)
+        settings.addItem(hotMenuItem())
 
         settings.addItem(.separator())
         settings.addItem(quietItem())
@@ -633,6 +634,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         options.ultra = ultra
         options.window = window
         options.displayID = displayID ?? (extend || ultra != nil || window != nil ? nil : self.displayID(for: receiver))
+        if !soundOnly { applyHeat(&options, for: receiver.id) }
         let engine = Engine(options: options)
         if !soundOnly { engine.input = inputControl(for: receiver) }
         engine.shareArt = { [caster] file, client, me in caster.shareArt(file, client: client, me: me) }
@@ -701,10 +703,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statsItem?.title = line
         statsItem?.toolTip = details
         if first { rebuildMenu() } // the line appears with the first numbers
+        checkHeat(stats, receiver: currentReceiver)
     }
 
     @objc func stopMirror() {
         guard let engine else { return }
+        forgetHeat()
         self.engine = nil
         currentReceiverID = nil
         currentReceiver = nil
