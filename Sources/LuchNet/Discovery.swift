@@ -66,14 +66,19 @@ private func resolveIPv4(_ host: String) -> String? {
     defer { freeaddrinfo(res) }
     var addr = [CChar](repeating: 0, count: Int(NI_MAXHOST))
     var cur: UnsafeMutablePointer<addrinfo>? = first
+    // A device publishes on every interface it has, its link-local one too: a 169.254 address is not reachable from
+    // the LAN, so it is only the last resort.
+    var linkLocal: String?
     while let ai = cur {
         if ai.pointee.ai_family == AF_INET,
            getnameinfo(ai.pointee.ai_addr, ai.pointee.ai_addrlen, &addr, socklen_t(addr.count), nil, 0, NI_NUMERICHOST) == 0 {
-            return String(cString: addr)
+            let candidate = String(cString: addr)
+            if !candidate.hasPrefix("169.254.") { return candidate }
+            linkLocal = linkLocal ?? candidate
         }
         cur = ai.pointee.ai_next
     }
-    return nil
+    return linkLocal
 }
 
 private let browseCallback: DNSServiceBrowseReply = { _, flags, ifIndex, err, name, _, _, ctx in
