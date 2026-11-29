@@ -41,7 +41,9 @@ public struct CertificateError: Error, LocalizedError {
     init(_ why: String) { errorDescription = why }
 }
 
-public final class SenderCertificate {
+/// `@unchecked Sendable`: its certificate, fingerprint and identity are made once by `load` and never change, and the
+/// identity is used from whichever thread opens a connection (as `SecIdentity` allows).
+public final class SenderCertificate: @unchecked Sendable {
     public let der: [UInt8]
     public let fp: Fingerprint
     /// For Network.framework's TLS: the certificate with its key, in this process only.

@@ -51,10 +51,11 @@ public actor AsyncControlChannel {
     // MARK: - opening
 
     /// Connects to the receiver, pinning the socket to the interface it was discovered on.
-    /// Blocking connect: call it from a background task, not from the main actor.
+    /// Blocking connect, on a thread of its own: see `offloaded`.
     public static func open(ip: String, port: UInt16, interfaceIndex: UInt32,
                             timeout: TimeInterval = 5) async -> AsyncControlChannel? {
-        guard let link = connectPlain(ip: ip, port: port, interfaceIndex: interfaceIndex, timeout: timeout) else {
+        guard let link = try? await offloaded({ connectPlain(ip: ip, port: port, interfaceIndex: interfaceIndex,
+                                                             timeout: timeout) }) else {
             return nil
         }
         return await start(link: link, secure: false)
@@ -64,8 +65,10 @@ public actor AsyncControlChannel {
     public static func openTLS(ip: String, port: UInt16, interfaceIndex: UInt32, me: SenderCertificate,
                                pinned: Fingerprint?, timeout: TimeInterval = 5) async throws
         -> (AsyncControlChannel, Fingerprint) {
-        let (link, fp) = try TLSLink.connect(ip: ip, port: port, interfaceIndex: interfaceIndex,
-                                             identity: me.identity, pinned: pinned, timeout: timeout)
+        let (link, fp) = try await offloaded {
+            try TLSLink.connect(ip: ip, port: port, interfaceIndex: interfaceIndex,
+                                identity: me.identity, pinned: pinned, timeout: timeout)
+        }
         log("control: TLS to \(ip):\(port) via ifindex \(interfaceIndex)")
         return (await start(link: link, secure: true), fp)
     }
@@ -93,13 +96,14 @@ public actor AsyncControlChannel {
         reportsHandler = handler
     }
 
-    private func beginReading() {        lastHeard = Date()
+    private func beginReading() {
+        lastHeard = Date()
         reader = Task.detached(priority: .high) { [link] in
             var pending = Data()
             while true {
                 let chunk: Data
                 do {
-                    chunk = try link.read()
+                    chunk = try await Self.offloaded { try link.read() }
                 } catch {
                     await self.closeChannel("read: \(error.localizedDescription)")
                     return
@@ -274,6 +278,25 @@ public actor AsyncControlChannel {
 
     private func finish() {
         closeNow(closeReason ?? "stream ended")
+    }
+
+    // MARK: - blocking work off the concurrency pool
+
+    /// A place for the socket work that blocks: a connect, a TLS handshake, a read that lasts as long as the session.
+    /// A thread of the concurrency pool cannot be spared for those — the pool is what every task of this program waits
+    /// for, and a session's reader holding one would starve them all.
+    private static let socketWork = DispatchQueue(label: "luch.control.socket", attributes: .concurrent)
+
+    private static func offloaded<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            socketWork.async {
+                do {
+                    continuation.resume(returning: try work())
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
     }
 
     // MARK: - plain TCP
