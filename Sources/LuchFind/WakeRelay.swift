@@ -16,46 +16,47 @@ public enum WakeRelay {
     public static let mode = "ble_wake"
 
     /// The request, as the receiver reads it.
-    public static func request(_ data: [UInt8], holdMs: Int) -> [String: Any] {
-        ["t": mode, "company": Int(BLE.mediatek), "data": hexString(data), "ms": holdMs]
+    public static func request(_ data: [UInt8], holdMs: Int) -> Message {
+        .bleWake(BleWakePayload(company: Int(BLE.mediatek), data: hexString(data), ms: Double(holdMs)))
     }
 
     /// What a receiver answered, as a note for the person: nil when it sent the advertisement.
-    public static func refusal(_ answer: [String: Any]?, from name: String) -> String? {
+    public static func refusal(_ answer: Message?, from name: String) -> String? {
         guard let answer else { return "\(name) did not answer" }
-        if answer["t"] as? String == mode, answer["ok"] as? Bool == true { return nil }
-        switch answer["code"] as? String {
+        if case let .bleWake(woke) = answer, woke.ok == true { return nil }
+        guard case let .error(e) = answer else { return "\(name) answered something else" }
+        switch e.code {
         case "no_ble": return "\(name) has no Bluetooth that can advertise"
         // Two causes share the code (this Mac not let in, or no Bluetooth permission there): the detail says which.
-        case "not_allowed": return "\(name): \(answer["detail"] as? String ?? "must allow this Mac first (pair with it)")"
+        case "not_allowed": return "\(name): \(e.detail ?? "must allow this Mac first (pair with it)")"
         case "unknown": return "\(name) cannot send it yet: update Luch on it"
-        default: return "\(name): \(answer["detail"] as? String ?? answer["code"] as? String ?? "refused")"
+        default: return "\(name): \(e.detail ?? e.code ?? "refused")"
         }
     }
 
     /// Asks the first of `relays` that can to put `data` on the air for `holdMs`; returns the one that did.
-    public static func ask(_ relays: [Receiver], data: [UInt8], holdMs: Int, me: ProbeIdentity) throws -> String {
+    public static func ask(_ relays: [Receiver], data: [UInt8], holdMs: Int, me: ProbeIdentity) async throws -> String {
         var notes: [String] = []
         for r in relays {
             // Over TLS to a paired receiver, as every connection (Connector): a plain one is asked about on its TV.
             let c: Connection
             do {
-                c = try Connector.shared.open(r, hello: ["t": "hello", "v": Int(Proto.version), "id": me.id,
-                                                         "name": me.name, "app": Proto.app, "want": [String]()],
-                                              timeout: ProbeTimes.welcome)
+                c = try await Connector.shared.open(r, hello: HelloPayload(app: Proto.app, id: me.id, name: me.name,
+                                                                           v: Int(Proto.version), want: []),
+                                                    timeout: ProbeTimes.welcome)
             } catch {
                 notes.append(error.localizedDescription)
                 continue
             }
             let ctl = c.channel
-            defer { ctl.bye() }
-            let welcome = c.welcome
-            guard (welcome["modes"] as? [String])?.contains(mode) == true else {
+            guard case let .welcome(welcome) = c.welcome, (welcome.modes ?? []).contains(mode) else {
+                await ctl.bye()
                 notes.append("\(r.name) cannot send it (no \"\(mode)\" in its welcome)")
                 continue
             }
-            ctl.send(request(data, holdMs: holdMs))
-            let answer = ctl.waitForAny([mode, "error"], timeout: Double(holdMs) / 1000 + 3)
+            await ctl.send(request(data, holdMs: holdMs))
+            let answer = await ctl.waitFor([mode, MessageType.error.rawValue], timeout: Double(holdMs) / 1000 + 3)
+            await ctl.bye()
             if let why = refusal(answer, from: r.name) {
                 notes.append(why)
                 continue
