@@ -22,7 +22,9 @@ public enum TLSError: Error, LocalizedError {
     }
 }
 
-final class TLSLink: ControlLink {
+/// `@unchecked Sendable`: `ended` is read and written under `lock`; the `NWConnection` is documented
+/// as safe to use from several threads, and this link writes from one and reads from another.
+final class TLSLink: ControlLink, @unchecked Sendable {
     private let conn: NWConnection
     private let lock = NSLock()
     private var ended = false
@@ -150,7 +152,9 @@ func nwInterface(index: UInt32) -> NWInterface? {
 }
 
 /// A value a callback on another queue fills in; read after its semaphore.
-final class Box<T> {
+/// A handoff cell between a Network.framework callback and the thread waiting on it: every read
+/// and write goes through `lock`, so sharing it across threads is safe.
+final class Box<T>: @unchecked Sendable {
     private let lock = NSLock()
     private var v: T
     init(_ v: T) { self.v = v }

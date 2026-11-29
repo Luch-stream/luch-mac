@@ -281,7 +281,9 @@ public final class ControlChannel {
 }
 
 /// The bytes under a control channel: a TCP socket, or TLS over one.
-protocol ControlLink: AnyObject {
+/// `Sendable`: the reader task and the actor share one link; each implementation keeps its own
+/// descriptor/handle and its two directions (`read`, `write`) are used from one side each.
+protocol ControlLink: AnyObject, Sendable {
     /// All of it, or false.
     func write(_ data: Data) -> Bool
     /// The next bytes; empty when the other side closed.
@@ -298,7 +300,7 @@ struct LinkError: Error, LocalizedError {
 }
 
 /// Plain TCP (v0): a connected socket.
-final class SocketLink: ControlLink {
+final class SocketLink: ControlLink, @unchecked Sendable {
     private let fd: Int32
 
     init(fd: Int32) { self.fd = fd }

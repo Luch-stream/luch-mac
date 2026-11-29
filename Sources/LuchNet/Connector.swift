@@ -34,7 +34,9 @@ public struct Connection {
 
 public final class Connector {
     /// The app's and the command line's; tests put in one with a directory of their own.
-    public static var shared = Connector()
+    /// `nonisolated(unsafe)`: set once at launch (or once by a test) before work starts; the
+    /// instance's own state is under `lock`.
+    nonisolated(unsafe) public static var shared = Connector()
 
     /// Where the pins live (tests use their own).
     let dir: URL

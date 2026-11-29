@@ -48,7 +48,8 @@ public final class SenderCertificate {
     public let identity: SecIdentity
 
     private static let lock = NSLock()
-    private static var loaded: SenderCertificate?
+    /// Guarded by `lock` in `shared()`.
+    nonisolated(unsafe) private static var loaded: SenderCertificate?
 
     /// The one in ~/Library/Application Support/Luch, made there the first time.
     public static func shared() throws -> SenderCertificate {

@@ -13,7 +13,21 @@ public enum Reports {
     private static let lock = NSLock()
 
     /// New reports came from the receiver named: the newest of them (the app shows it). Called on any thread.
-    public static var onNew: ((_ report: [String: Any], _ receiver: String) -> Void)?
+    /// Read and written under `lock`; the network thread reads it once per report.
+    public static var onNew: ((_ report: [String: Any], _ receiver: String) -> Void)? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return onNewHandler
+        }
+        set {
+            lock.lock()
+            onNewHandler = newValue
+            lock.unlock()
+        }
+    }
+
+    nonisolated(unsafe) private static var onNewHandler: ((_ report: [String: Any], _ receiver: String) -> Void)?
 
     public static func directory(_ base: URL = supportDirectory()) -> URL {
         let d = base.appendingPathComponent("reports", isDirectory: true)

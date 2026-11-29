@@ -27,7 +27,7 @@ let package = Package(
     targets: [
         .systemLibrary(name: "COpus", path: "Sources/COpus", pkgConfig: "opus", providers: [.brew(["opus"])]),
         .target(name: "LuchProto", path: "Sources/LuchProto"),
-        .target(name: "LuchNet", dependencies: ["LuchProto"], path: "Sources/LuchNet", swiftSettings: sender),
+        .target(name: "LuchNet", dependencies: ["LuchProto"], path: "Sources/LuchNet"),
         .target(name: "CVirtualDisplay", path: "Sources/CVirtualDisplay",
                 linkerSettings: [.linkedFramework("CoreGraphics"), .linkedFramework("Foundation")]),
         .target(name: "LuchMedia", dependencies: ["LuchProto", "COpus", "CVirtualDisplay"], path: "Sources/LuchMedia",
