@@ -1,9 +1,10 @@
 // swift-tools-version:6.0
 import PackageDescription
 
-// Everything is Swift 6 now: the core modules check data crossing threads, and the AppKit layer
-// reaches the main actor explicitly instead of relying on a language mode that does not check it.
-let uiMode: [SwiftSetting] = [.swiftLanguageMode(.v6)]
+// The sender's modules are written in the Swift 5 language mode; the receiver's (LuchReceive, LuchAudio,
+// LuchViewer, also built into the iOS app) were written for Swift 6 and keep its data-race checking.
+let sender: [SwiftSetting] = [.swiftLanguageMode(.v5)]
+let receiver: [SwiftSetting] = [.swiftLanguageMode(.v6)]
 
 let package = Package(
     name: "Luch",
@@ -14,40 +15,57 @@ let package = Package(
         .executable(name: "luchctl", targets: ["luchctl"]),
         .executable(name: "LuchViewer", targets: ["LuchViewer"]),
         .library(name: "LuchEngine", targets: ["LuchEngine"]),
+        // The iOS app (ios/project.yml) links these two.
+        .library(name: "LuchProto", targets: ["LuchProto"]),
         .library(name: "LuchReceive", targets: ["LuchReceive"]),
         .library(name: "LuchAudio", targets: ["LuchAudio"]),
-        .library(name: "LuchWeb", targets: ["LuchWeb"]),
+        // Loaded into the system perl, not linked into anything (NowPlaying.swift says why).
+        .library(name: "LuchNowPlaying", type: .dynamic, targets: ["LuchNowPlaying"]),
     ],
     targets: [
         .systemLibrary(name: "COpus", path: "Sources/COpus", pkgConfig: "opus", providers: [.brew(["opus"])]),
-        .target(name: "LuchProto", path: "Sources/LuchProto"),
-        .target(name: "LuchNet", dependencies: ["LuchProto"], path: "Sources/LuchNet"),
-        .target(name: "LuchMedia", dependencies: ["LuchProto", "COpus"], path: "Sources/LuchMedia"),
-        .target(
-            name: "LuchEngine", dependencies: ["LuchProto", "LuchNet", "LuchMedia"],
-            path: "Sources/LuchEngine"),
-        .target(name: "LuchLocal", dependencies: ["LuchProto"], path: "Sources/LuchLocal"),
-        .target(name: "LuchReceive", dependencies: ["LuchProto"], path: "Sources/LuchReceive"),
-        .target(
-            name: "LuchAudio", dependencies: ["LuchProto", "LuchReceive", "COpus"], path: "Sources/LuchAudio"),
-        .target(name: "LuchWeb", dependencies: ["LuchProto", "LuchNet"], path: "Sources/LuchWeb"),
-        .executableTarget(
-            name: "luch", dependencies: ["LuchProto", "LuchNet", "LuchMedia", "LuchEngine"],
-            path: "Sources/luch",
-            swiftSettings: uiMode),
-        .executableTarget(
-            name: "LuchApp",
-            dependencies: ["LuchProto", "LuchNet", "LuchMedia", "LuchEngine", "LuchLocal", "LuchWeb"],
-            path: "Sources/LuchApp",
-            swiftSettings: uiMode),
-        .executableTarget(
-            name: "luchctl", dependencies: ["LuchLocal"], path: "Sources/luchctl", swiftSettings: uiMode),
-        .executableTarget(
-            name: "LuchViewer", dependencies: ["LuchProto", "LuchReceive", "LuchAudio"],
-            path: "Sources/LuchViewer",
-            swiftSettings: uiMode),
-        .testTarget(
-            name: "LuchTests", dependencies: ["LuchProto", "LuchNet", "LuchMedia", "LuchEngine", "LuchWeb"],
-            path: "Tests/LuchTests"),
+        .target(name: "LuchProto", path: "Sources/LuchProto", swiftSettings: sender),
+        .target(name: "LuchNet", dependencies: ["LuchProto"], path: "Sources/LuchNet", swiftSettings: sender),
+        .target(name: "CVirtualDisplay", path: "Sources/CVirtualDisplay",
+                linkerSettings: [.linkedFramework("CoreGraphics"), .linkedFramework("Foundation")]),
+        .target(name: "LuchMedia", dependencies: ["LuchProto", "COpus", "CVirtualDisplay"], path: "Sources/LuchMedia",
+                swiftSettings: sender),
+        .target(name: "LuchEngine", dependencies: ["LuchProto", "LuchNet", "LuchMedia"], path: "Sources/LuchEngine",
+                swiftSettings: sender),
+        .target(name: "LuchNowPlaying", path: "Sources/LuchNowPlaying", linkerSettings: [.linkedFramework("AppKit")]),
+        .target(name: "LuchLocal", dependencies: ["LuchProto"], path: "Sources/LuchLocal", swiftSettings: sender),
+        // Finding receivers past mDNS and waking them (PROTOCOL.md 1, luchd's find/ and wake.rs).
+        .target(name: "LuchFind", dependencies: ["LuchProto", "LuchNet"], path: "Sources/LuchFind",
+                swiftSettings: sender),
+        .target(name: "LuchCast", dependencies: ["LuchProto", "LuchNet", "LuchEngine"], path: "Sources/LuchCast",
+                swiftSettings: sender),
+        .target(name: "LuchTV", dependencies: ["LuchProto", "LuchNet", "LuchCast"], path: "Sources/LuchTV",
+                swiftSettings: sender),
+        .target(name: "LuchWeb", dependencies: ["LuchProto", "LuchNet", "LuchTV"], path: "Sources/LuchWeb",
+                swiftSettings: sender),
+        // "Report a Problem…": logs of this Mac and its receivers in one zip (ProblemReport.swift).
+        .target(name: "LuchReport", dependencies: ["LuchProto", "LuchNet"], path: "Sources/LuchReport",
+                swiftSettings: sender),
+        .target(name: "LuchPresent", dependencies: ["LuchProto"], path: "Sources/LuchPresent",
+                swiftSettings: sender, linkerSettings: [.linkedFramework("PDFKit"), .linkedFramework("AppKit")]),
+        // The Mac (and the iOS app) as a receiver: announce, control channel, VideoToolbox decode.
+        .target(name: "LuchReceive", dependencies: ["LuchProto"], path: "Sources/LuchReceive", swiftSettings: receiver),
+        // Opus playback for the receiver: in-band FEC, packet-loss concealment, AVAudioEngine.
+        .target(name: "LuchAudio", dependencies: ["LuchProto", "LuchReceive", "COpus"], path: "Sources/LuchAudio",
+                swiftSettings: receiver),
+        .executableTarget(name: "luch", dependencies: ["LuchProto", "LuchNet", "LuchMedia", "LuchEngine"],
+                          path: "Sources/luch", swiftSettings: sender),
+        .executableTarget(name: "LuchApp",
+                          dependencies: ["LuchProto", "LuchNet", "LuchMedia", "LuchEngine", "LuchLocal", "LuchCast",
+                                         "LuchPresent", "LuchFind", "LuchTV", "LuchWeb", "LuchReport"],
+                          path: "Sources/LuchApp", swiftSettings: sender),
+        .executableTarget(name: "luchctl", dependencies: ["LuchLocal"], path: "Sources/luchctl", swiftSettings: sender),
+        // The receiver alone, as its own app (Tools/make-viewer.sh).
+        .executableTarget(name: "LuchViewer", dependencies: ["LuchProto", "LuchReceive", "LuchAudio"],
+                          path: "Sources/LuchViewer", swiftSettings: receiver),
+        .testTarget(name: "LuchTests",
+                    dependencies: ["LuchProto", "LuchNet", "LuchMedia", "LuchEngine", "LuchCast", "LuchLocal",
+                                   "LuchPresent", "LuchFind", "LuchTV", "LuchWeb", "LuchReport"],
+                    path: "Tests/LuchTests", swiftSettings: sender),
     ]
 )

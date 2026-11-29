@@ -7,7 +7,7 @@ public enum MediaKind: UInt8 {
     case audio = 2
 }
 
-public struct PacketFlags: OptionSet, Sendable {
+public struct PacketFlags: OptionSet {
     public let rawValue: UInt8
     public init(rawValue: UInt8) { self.rawValue = rawValue }
     public static let idr = PacketFlags(rawValue: 1 << 0)
@@ -16,10 +16,6 @@ public struct PacketFlags: OptionSet, Sendable {
 }
 
 public enum Proto {
-    /// The browser receiver: page and websocket on one HTTPS port.
-    public static let webPort: UInt16 = 47801
-    /// Plain HTTP, only to hand out the local CA certificate and its instructions.
-    public static let caPort: UInt16 = 47802
     public static let version: UInt32 = 0
     public static let receiverType = "_luch._tcp"
     public static let senderType = "_luchsrc._tcp"
@@ -34,23 +30,31 @@ public enum Proto {
     public static let audioBps = 128_000
     public static let audioFrameMs = 5
     public static let app = "luch/0.1 (macos)"
+    /// The receiver counts as hot at this thermal headroom or more (PROTOCOL.md 5): it rises toward 1, the severe
+    /// throttling threshold, so higher is hotter. The receiver's own badge uses the same number.
+    public static let hotHeadroom = 0.7
 
-    /// 24-byte big-endian datagram header.
-    public static func header(
-        kind: MediaKind, flags: PacketFlags, shard: UInt16, shards: UInt16,
-        seq: UInt32, ptsUS: UInt32, frameLen: UInt32, hostLat: UInt16
-    ) -> [UInt8] {
+    /// Asks the receiver for its heat badge in this session (`"watch_device":true`, PROTOCOL.md 5). Off adds
+    /// nothing: a start without it is what older senders send, and gets no badge.
+    public static func watchDevice(_ start: inout [String: Any], _ on: Bool) {
+        if on { start["watch_device"] = true }
+    }
+
+    /// 24-byte big-endian datagram header. `delay`: the playout delay D in 0.1 ms (PROTOCOL.md 4k), 0 = at once.
+    public static func header(kind: MediaKind, flags: PacketFlags, shard: UInt16, shards: UInt16,
+                              seq: UInt32, ptsUS: UInt32, frameLen: UInt32, hostLat: UInt16,
+                              delay: UInt16 = 0) -> [UInt8] {
         var h = [UInt8](repeating: 0, count: headerSize)
         h[0] = kind.rawValue
         h[1] = flags.rawValue
         h.putBE16(2, shard)
         h.putBE16(4, shards)
-        h.putBE16(6, 0)  // parity shards: no FEC yet
+        h.putBE16(6, 0) // parity shards: no FEC yet
         h.putBE32(8, seq)
         h.putBE32(12, ptsUS)
         h.putBE32(16, frameLen)
         h.putBE16(20, hostLat)
-        h.putBE16(22, 0)
+        h.putBE16(22, delay)
         return h
     }
 
@@ -71,14 +75,14 @@ public enum Proto {
     public static func opusHead(preSkip: UInt16 = 312) -> [UInt8] {
         var h = [UInt8](repeating: 0, count: 19)
         h.replaceSubrange(0..<8, with: Array("OpusHead".utf8))
-        h[8] = 1  // version
-        h[9] = 2  // channels
+        h[8] = 1 // version
+        h[9] = 2 // channels
         let ps = preSkip.littleEndian
         h[10] = UInt8(ps & 0xff)
         h[11] = UInt8(ps >> 8)
         h.putLE32(12, 48_000)
-        h.putLE16(16, 0)  // output gain
-        h[18] = 0  // channel mapping family
+        h.putLE16(16, 0) // output gain
+        h[18] = 0        // channel mapping family
         return h
     }
 }

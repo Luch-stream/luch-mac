@@ -3,3 +3,4 @@
 .mc/
 .swiftpm/
 *.log
+.DS_Store

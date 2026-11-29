@@ -15,28 +15,6 @@ public enum CodecChoice: String, CaseIterable {
 
 /// A quality preset bundles the stream height (and, later, bitrate and fps) under one name.
 /// The size mode picks the aspect ratio; the preset picks how many pixels that aspect gets.
-/// A bitrate computed from the stream itself, for "Auto" in the menu: bits per pixel per second
-/// for video (screen content, not camera) and a per-channel figure for Opus.
-public enum AutoBitrate {
-    public static func videoKbps(width: Int, height: Int, fps: Int, codec: VideoCodec) -> Int {
-        // The same figure the Linux sender uses: 20 Mbit/s at 1080p60, growing with the square root
-        // of the pixel count (4K gets twice the 1080p rate, not four times). H.264 needs about a
-        // quarter more for the same picture; a lower frame rate needs proportionally fewer bits.
-        let base = 20_000.0
-        let pixels = Double(width * height) / (1920.0 * 1080.0)
-        let codecFactor = codec == .hevc ? 1.0 : 1.25
-        let fpsFactor = Double(max(1, fps)) / 60.0
-        let kbps = base * pixels.squareRoot() * codecFactor * fpsFactor
-        return Int((min(60_000.0, max(3_000.0, kbps)) / 1000).rounded() * 1000)
-    }
-
-    public static func audioBps(channels: Int, frameMs: Int) -> Int {
-        // 96 kbit/s for stereo is transparent for desktop audio; shorter frames cost a little more.
-        let base = 48_000.0 * Double(max(1, channels))
-        return Int(base * (frameMs <= 10 ? 1.15 : 1.0))
-    }
-}
-
 public enum QualityPreset: String, CaseIterable {
     /// Whatever the client itself reports as its render size.
     case auto, low, balanced, high, max
@@ -104,11 +82,8 @@ public struct MirrorOptions {
     // 20 ms measured best on a real Android receiver: 5 ms and 10 ms crackled because the
     // receiver's AudioTrack buffer (~4 frames) underruns on Wi-Fi jitter.
     public var audioFrameMs = 20
-    /// Opus payload rate. 128 kbit/s stereo is transparent enough for desktop audio; 64 is fine on TV
-    /// speakers and leaves more room on a busy Wi-Fi link.
-    public var audioBitrate = 128_000
-    /// In-band FEC: a lost packet is rebuilt from the next one instead of concealed.
-    public var audioFEC = true
+    /// How the sound goes with the picture (PROTOCOL.md 4, "Audio modes"); `audio` false still means none at all.
+    public var audioMode = AudioMode.auto
     public var codec: CodecChoice = .auto
     public var fit: FitMode = .crop
     public var profile: VideoProfile?
@@ -121,10 +96,27 @@ public struct MirrorOptions {
     public var warmth: Double = 0
     public var seconds: Double = 0
     public var synthetic = false
+    /// The receiver as a speaker (PROTOCOL.md 4d): the Mac's sound and no picture.
+    public var soundOnly = false
+    /// Ask the receiver's decoder to run flat out (an experiment of the receiver's; off: it made a MediaTek TV slower).
+    public var operatingRate = false
+    /// "Watch the TV's Heat and Battery": the receiver's heat badge, and the TV's battery and heat in the menu and
+    /// the log's hints (PROTOCOL.md 5). Off by default: the numbers still come, nothing is said about them.
+    public var watchDevice = false
+    /// A screen of its own for the TV, beside this Mac's (a virtual display), instead of a copy of this one.
+    public var extend = false
+    /// Ultra-low latency: the desktop drawn at exactly one of the TV's own modes (UltraMode), chosen by this.
+    public var ultra: UltraPriority?
+    /// One window alone (`mirror window`), fitted into the TV's shape.
+    public var window: CGWindowID?
+    /// One of this Mac's displays (`mirror monitor`); nil: the main one, or `display`.
+    public var displayID: CGDirectDisplayID?
+    /// Tell the receiver what this Mac plays (`now_playing`), whatever the session shows.
+    public var nowPlaying = true
     public init() {}
 }
 
-public struct SessionStats: Sendable {
+public struct SessionStats {
     public var fps: Double
     public var mbps: Double
     public var hostMs: Double
@@ -136,24 +128,28 @@ public struct SessionStats: Sendable {
     public var battery: Int?
     public var charging: Bool?
     public var thermal: String?
-    /// 1 = cool, below ~0.3 = throttling soon.
+    /// 0 = cool, 1 = severe throttling; hot from `Proto.hotHeadroom` (PROTOCOL.md 5).
     public var thermalHeadroom: Double?
 }
 
 public enum EngineError: Error, LocalizedError {
-    case cannotConnect(String)
     case noWelcome
     case noReady
     case socket
     case encoder
+    case noSoundOnly
+    case noVirtualScreen
+    case refused(String)
 
     public var errorDescription: String? {
         switch self {
-        case .cannotConnect(let what): return "cannot connect: \(what)"
         case .noWelcome: return "receiver did not answer hello"
         case .noReady: return "receiver did not answer start"
         case .socket: return "cannot open the media socket"
         case .encoder: return "cannot create the video encoder"
+        case .noSoundOnly: return "this receiver cannot play sound only"
+        case .noVirtualScreen: return "macOS made no second screen for the TV"
+        case let .refused(why): return why
         }
     }
 }
@@ -182,13 +178,8 @@ public func ensureScreenRecording(wait: Bool) -> Bool {
 /// Stable sender identity, `~/Library/Application Support/Luch/id`.
 public func senderIdentity() -> (id: String, name: String) {
     let fm = FileManager.default
-    let dir = fm.homeDirectoryForCurrentUser.appendingPathComponent(
-        "Library/Application Support/Luch", isDirectory: true)
-    try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-    let file = dir.appendingPathComponent("id")
-    if let s = try? String(contentsOf: file, encoding: .utf8),
-        !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    {
+    let file = Home.support.appendingPathComponent("id")
+    if let s = try? String(contentsOf: file, encoding: .utf8), !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
         return (s.trimmingCharacters(in: .whitespacesAndNewlines), hostName())
     }
     let id = UUID().uuidString
@@ -204,21 +195,11 @@ public func hostName() -> String {
 final class Flag {
     private var value = false
     private let lock = NSLock()
-    func set() {
-        lock.lock()
-        value = true
-        lock.unlock()
-    }
-    func take() -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        let v = value
-        value = false
-        return v
-    }
+    func set() { lock.lock(); value = true; lock.unlock() }
+    func take() -> Bool { lock.lock(); defer { lock.unlock() }; let v = value; value = false; return v }
 }
 
-public final class Engine: @unchecked Sendable {
+public final class Engine {
     public private(set) var options: MirrorOptions
     /// CLI exits the process on stop; the menu-bar app will keep running instead.
     public var terminateOnStop = false
@@ -227,28 +208,25 @@ public final class Engine: @unchecked Sendable {
     public private(set) var streaming = false
     public private(set) var lastStats: SessionStats?
     public private(set) var plan: CodecPlan?
-    /// True when the client said it runs on its own battery; drives the menu's suggestion.
+    /// True when the client said it runs on its own battery and the person watches it; drives the menu's suggestion.
     public private(set) var deviceOnBattery = false
     /// Colour temperature of the outgoing picture; can be changed while streaming.
     /// 0 = untouched, 1 = strong night mode.
     public var warmth: Double = 0
     public var onStats: ((SessionStats) -> Void)?
-    /// The receiver crossed the "too hot" line (true) or came back (false), with its thermal headroom.
-    public var onHot: ((Bool, Double) -> Void)?
-    /// What the receiver said it is, kept so the app can ask about its sensors.
-    public private(set) var caps: ReceiverCaps?
     /// The session ended on its own (receiver bye, capture error, socket loss).
     public var onStopped: ((String) -> Void)?
     public private(set) var receiver: Receiver?
+    /// A link on this Mac for the cover in `file` that `receiver` may fetch (the app's file server), or nil.
+    public var shareArt: ((_ file: URL, _ receiver: String, _ me: String) -> String?)?
+    /// The receiver's input may drive this Mac once the person allows it (PROTOCOL.md 4i); nil: never asked.
+    public var input: InputControl?
 
-    private var control: ControlLink?
-    private var videoTx: MediaSink?
-    private var audioTx: MediaSink?
+    private var control: ControlChannel?
+    private var videoTx: UdpSender?
+    private var audioTx: UdpSender?
     private var encoder: VideoEncoder?
     private var audio: OpusAudio?
-    private var pcm: PcmAudio?
-    /// Set when the receiver asked for raw PCM: no codec, no OpusHead, the lowest latency there is.
-    private var usingPCM = false
     private var capture: ScreenCapture?
     private var statsTimer: DispatchSourceTimer?
     private var keepaliveTimer: DispatchSourceTimer?
@@ -267,13 +245,25 @@ public final class Engine: @unchecked Sendable {
     private var deviceCharging: Bool?
     private var deviceThermal: String?
     private var deviceHeadroom: Double?
-    private var lastHot = false
     private var lastFrames: UInt64 = 0
     private var lastBytes: UInt64 = 0
     private var lastLatency: UInt64 = 0
     private var audioFrames: UInt64 = 0
-    private var audioDump: FileHandle?
-    private var audioDumpLog: FileHandle?
+    private var watcher: NowPlayingWatcher?
+    private var virtualScreen: VirtualScreen?
+    /// The receiver's welcome, kept for a change of screen within the session.
+    private var caps: ReceiverCaps?
+    private var displayMirror: DisplayMirror?
+    /// The TV's mode the ultra-low latency session draws at.
+    public private(set) var ultraMode: DisplayMode?
+    private var artLink: (path: String, link: String?)?
+    /// How the receiver last said its picture stands (a phone turned upright: true), and how the screen of its own
+    /// (ultra-low latency, extended) was made; under `turnLock`. A TV never says, and stays on its side.
+    private var upright = false
+    private var madeUpright = false
+    private var turnGeneration = 0
+    private let turnLock = NSLock()
+    private let turnQueue = DispatchQueue(label: "luch.turn")
 
     public init(options: MirrorOptions) {
         self.options = options
@@ -287,142 +277,253 @@ public final class Engine: @unchecked Sendable {
         self.receiver = r
         warmth = options.warmth
         let identity = senderIdentity()
-
-        // Discovery may report the interface a device was announced on, which is not always the one
-        // with a route to its address; the default route is a fair second try.
-        guard
-            let ctl =
-                ControlChannel.open(ip: r.address, port: r.port, interfaceIndex: r.interfaceIndex)
-                ?? ControlChannel.open(ip: r.address, port: r.port, interfaceIndex: 0)
-        else {
-            throw EngineError.cannotConnect("\(r.address):\(r.port)")
-        }
+        // TLS and pairing when the receiver offers them (Connector); fails with "asks for pairing" while a code waits.
+        let want = ["mirror", "reports"] + (input == nil ? [] : [InputControl.want])
+        let connection = try Connector.shared.open(r, hello: ["t": "hello", "v": Int(Proto.version), "id": identity.id,
+                                                              "name": identity.name, "app": Proto.app, "want": want])
+        let ctl = connection.channel
         control = ctl
         ctl.onEvent = { [weak self] msg in self?.handle(msg) }
-
-        ctl.send([
-            "t": "hello", "v": Int(Proto.version), "id": identity.id, "name": identity.name,
-            "app": Proto.app, "want": ["mirror"],
-        ])
-        guard let welcome = ctl.waitFor("welcome", timeout: 5) else { throw EngineError.noWelcome }
+        let welcome = connection.welcome
         guard let caps = ReceiverCaps(welcome: welcome) else { throw EngineError.noWelcome }
-        self.caps = caps
         log(caps.describe())
-        usingPCM = caps.audio.contains("audio/pcm")
-        let plan = CodecPlanner.plan(caps: caps, receiverID: r.id, options: options)
-        self.plan = plan
-        deviceOnBattery = caps.onBattery
-        log(
-            "plan: \(plan.codec.label) \(plan.width)x\(plan.height)@\(plan.fps) audio=\(plan.audio) — \(plan.reason)"
-        )
-
-        var start: [String: Any] = [
-            "t": "start", "mode": "mirror",
-            "video": [
-                "codec": plan.codec.rawValue, "width": plan.width,
-                "height": plan.height, "fps": plan.fps,
-                // Ask the receiver to run the decoder at full operating rate:
-                // without it MediaCodec pipelines ~5 frames at 60 fps.
-                "operating_rate": true,
-            ],
-        ]
-        if plan.audio {
-            start["audio"] = [
-                "codec": usingPCM ? "audio/pcm" : "audio/opus", "rate": 48_000, "channels": 2,
-                "frame_ms": options.audioFrameMs,
-            ]
+        input?.welcome(welcome, name: caps.name)
+        self.caps = caps
+        if options.soundOnly {
+            try startSound(ctl, caps: caps, receiver: r)
+            return
         }
-        ctl.send(start)
-        guard let ready = ctl.waitFor("ready", timeout: 5) else { throw EngineError.noReady }
+        try begin(ctl, caps: caps, receiver: r)
+    }
+
+    /// Changes how this Mac's screen is shown (as it is, at the TV's mode, or extended) while the session runs:
+    /// a new start on the same connection, which the receiver takes as the same sender's, so nobody is asked to
+    /// Allow again and the TV keeps its screen up.
+    public func switchScreen(extend: Bool, ultra: UltraPriority?, window: CGWindowID? = nil,
+                             displayID: CGDirectDisplayID? = nil) throws {
+        guard running, !stopping, !options.soundOnly, let ctl = control, let caps, let r = receiver else {
+            throw EngineError.noReady
+        }
+        log("switching the screen: \(ultra.map { "at the TV's mode, " + $0.rawValue } ?? (extend ? "extended" : window != nil ? "one window" : "as it is"))")
+        tearDownMedia()
+        options.extend = extend
+        options.ultra = ultra
+        options.window = window
+        options.displayID = displayID
+        // Stopped meanwhile (the menu, while a turned phone's screen was being made again): nothing more is made,
+        // and what was is taken down, this Mac's screen back to its own.
+        guard !stopping else { return }
+        defer {
+            if stopping { tearDownMedia() }
+        }
+        try begin(ctl, caps: caps, receiver: r)
+    }
+
+    /// Everything of one picture's pipeline, the connection left open.
+    private func tearDownMedia() {
+        input?.ended()
+        stopTimers()
+        watcher?.stop()
+        watcher = nil
+        let done = DispatchSemaphore(value: 0)
+        let capture = self.capture
+        Task {
+            await capture?.stop()
+            done.signal()
+        }
+        _ = done.wait(timeout: .now() + 2)
+        self.capture = nil
+        encoder = nil
+        videoTx = nil
+        audioTx = nil
+        audio = nil
+        lastAU = nil
+        basePTS = nil
+        lastFrames = 0
+        lastBytes = 0
+        lastLatency = 0
+        displayMirror = nil
+        virtualScreen = nil
+        ultraMode = nil
+    }
+
+    /// The picture: the plan, the screen to capture, the start, then capture, encoder and sockets.
+    private func begin(_ ctl: ControlChannel, caps: ReceiverCaps, receiver r: Receiver) throws {
+        var planned = options
+        // A screen of the TV's own takes the TV's shape: nothing to crop or fit. A window is fitted into it.
+        if planned.extend || planned.window != nil { planned.sizeMode = .client }
+        turnLock.lock()
+        let standing = upright
+        madeUpright = standing
+        turnLock.unlock()
+        // A phone's or tablet's screen of its own is made for its density, whatever the priority: the panel's modes
+        // would give a desktop at a third of the size of the phone's own apps.
+        let handheld = options.extend || options.ultra != nil ? UltraMode.handheld(caps: caps, portrait: standing) : nil
+        if let m = handheld {
+            if options.ultra != nil { ultraMode = m }
+            planned.width = m.width
+            planned.height = m.height
+            planned.fps = m.hz
+            planned.explicitSize = true
+            planned.sizeMode = .client
+            log("a screen for \(caps.deviceType) at its density \(caps.density): \(m), \(m.width / 2)x\(m.height / 2) points")
+        } else if let priority = options.ultra {
+            let panel = CGDisplayCopyDisplayMode(CGMainDisplayID())?.pixelWidth ?? 1920
+            guard let m = UltraMode.choose(priority, caps: caps, macPixelWidth: panel, portrait: standing) else {
+                throw EngineError.noVirtualScreen
+            }
+            ultraMode = m
+            planned.width = m.width
+            planned.height = m.height
+            planned.fps = m.hz
+            planned.explicitSize = true
+            planned.sizeMode = .client
+            log("ultra-low latency (\(priority.rawValue)): the desktop at the TV's \(m)")
+        }
+        var plan = CodecPlanner.plan(caps: caps, receiverID: r.id, options: planned)
+        if handheld == nil, options.extend, options.window == nil, standing, plan.width > plan.height {
+            // The planner takes the client's shape on its side; a phone held upright gets its screen upright.
+            (plan.width, plan.height) = (plan.height, plan.width)
+            plan.reason += ", upright"
+        }
+        self.plan = plan
+        deviceOnBattery = options.watchDevice && caps.onBattery
+        log("plan: \(plan.codec.label) \(plan.width)x\(plan.height)@\(plan.fps) audio=\(plan.audio) — \(plan.reason)")
+        if options.extend || options.ultra != nil {
+            // This Mac's own screen, taken before the TV's appears: macOS may make the new one the main display
+            // (it keeps each TV's screen arrangement by its serial), and the main display would then be the TV's.
+            let ownScreen = CGMainDisplayID()
+            guard let v = VirtualScreen(name: caps.name, width: plan.width, height: plan.height, fps: plan.fps,
+                                        serial: VirtualScreen.serial(for: r.id), hiDPI: handheld != nil ? true : nil) else {
+                throw EngineError.noVirtualScreen
+            }
+            virtualScreen = v
+            if options.ultra != nil {
+                // This Mac's screen shows a copy of the TV's: macOS draws the desktop once, at the TV's mode.
+                guard v.waitUntilShown(timeout: 60), ownScreen != v.displayID,
+                      let m = DisplayMirror(ownScreen, of: v.displayID) else {
+                    virtualScreen = nil
+                    throw EngineError.noVirtualScreen
+                }
+                displayMirror = m
+            }
+            if stopping {
+                displayMirror = nil
+                virtualScreen = nil
+                throw EngineError.noReady
+            }
+        }
+
+        var start: [String: Any] = ["t": "start", "mode": "mirror",
+                                    "video": ["codec": plan.codec.rawValue, "width": plan.width,
+                                              "height": plan.height, "fps": plan.fps]]
+        // No "operating_rate": on a Horizon 20 Pro (MediaTek) it made the picture ~100 ms later than luchd's,
+        // which does not send it (measured with the latency lab: 10-11 refreshes against 4).
+        if options.operatingRate, var video = start["video"] as? [String: Any] {
+            video["operating_rate"] = true
+            start["video"] = video
+        }
+        if plan.audio, let audio = options.audioMode.startBlock(limits: caps.limits, frameMs: options.audioFrameMs) {
+            start["audio"] = audio
+        }
+        Proto.watchDevice(&start, options.watchDevice)
+        let ready = try startWhenAllowed(ctl, start)
         guard let videoPort = (ready["video_port"] as? NSNumber)?.uint16Value, videoPort > 0 else {
             throw EngineError.noReady
         }
         log("ready: video port \(videoPort), audio port \(ready["audio_port"] ?? 0)")
 
-        guard
-            let vtx =
-                UdpSender.open(
-                    kind: .video, ip: r.address, port: videoPort,
-                    interfaceIndex: r.interfaceIndex, dscp: 40)
-                ?? UdpSender.open(
-                    kind: .video, ip: r.address, port: videoPort,
-                    interfaceIndex: 0, dscp: 40)
-        else {
+        // Over TLS the receiver gives this session's media key: every frame is sealed with it (PROTOCOL.md 4).
+        let seal = try MediaSeal.key(ready: ready).flatMap { MediaSeal(key: $0) }
+        guard let vtx = UdpSender.open(kind: .video, ip: r.address, port: videoPort,
+                                       interfaceIndex: r.interfaceIndex, dscp: 40, seal: seal) else {
             throw EngineError.socket
         }
         videoTx = vtx
         if plan.audio, let audioPort = (ready["audio_port"] as? NSNumber)?.uint16Value, audioPort > 0 {
-            audioTx =
-                UdpSender.open(
-                    kind: .audio, ip: r.address, port: audioPort,
-                    interfaceIndex: r.interfaceIndex, dscp: 48)
-                ?? UdpSender.open(
-                    kind: .audio, ip: r.address, port: audioPort,
-                    interfaceIndex: 0, dscp: 48)
+            audioTx = UdpSender.open(kind: .audio, ip: r.address, port: audioPort,
+                                     interfaceIndex: r.interfaceIndex, dscp: 48, seal: seal)
         } else if plan.audio {
             log("audio: receiver gave no audio port, continuing without sound")
         }
 
-        let kbps =
-            options.bitrate > 0
-            ? options.bitrate
-            : AutoBitrate.videoKbps(width: plan.width, height: plan.height, fps: plan.fps, codec: plan.codec)
-        if options.bitrate == 0 { log("video: auto bitrate \(kbps) kbit/s") }
-        guard
-            let encoder = VideoEncoder(
-                codec: plan.codec, width: plan.width, height: plan.height,
-                fps: plan.fps, kbps: kbps, profile: options.profile)
-        else {
+        guard let encoder = VideoEncoder(codec: plan.codec, width: plan.width, height: plan.height,
+                                         fps: plan.fps, kbps: options.bitrate, profile: options.profile) else {
             throw EngineError.encoder
         }
         self.encoder = encoder
         wireVideo(encoder)
 
         if audioTx != nil {
-            let audioBps =
-                options.audioBitrate > 0
-                ? options.audioBitrate
-                : AutoBitrate.audioBps(channels: 2, frameMs: options.audioFrameMs)
-            if options.audioBitrate == 0 { log("audio: auto bitrate \(audioBps / 1000) kbit/s") }
-            if usingPCM {
-                let encoder = PcmAudio(frameMs: options.audioFrameMs)
-                let dumpPath = ProcessInfo.processInfo.environment["LUCH_AUDIO_DUMP"] ?? UserDefaults.standard.string(forKey: "audioDump")
-                encoder.onPacket = { [weak self] data, pts in
-                    guard let self, let tx = self.audioTx else { return }
-                    if let dumpPath, let handle = self.audioDump ?? Self.openDump(dumpPath) {
-                        self.audioDump = handle
-                        handle.write(data)
-                        if self.audioDumpLog == nil {
-                            self.audioDumpLog = Self.openDump(dumpPath + ".log")
-                        }
-                        let now = CMClockGetTime(CMClockGetHostTimeClock()).seconds
-                        let line = String(format: "%.6f %.6f\n", pts.seconds, now)
-                        self.audioDumpLog?.write(Data(line.utf8))
-                    }
-                    let latency = self.hostLatency(pts)
-                    tx.send(
-                        frame: [UInt8](data), flags: [], ptsUS: self.relativeUS(pts),
-                        hostLat: latency)
-                    self.audioFrames += 1
-                    if self.audioFrames % 100 == 0 {
-                        log("audio: capture latency \(Int(latency) / 10) ms")
-                    }
-                }
-                pcm = encoder
-                log("audio: pcm \(encoder.sampleRate) Hz x2, \(encoder.frameMs) ms frames")
-            } else {
-                audio = OpusAudio(
-                    bitrate: audioBps, frameMs: options.audioFrameMs,
-                    fec: options.audioFEC)
-                wireAudio()
-            }
+            audio = OpusAudio(frameMs: options.audioFrameMs)
+            wireAudio()
         }
 
         running = true
         streaming = true
         try startMedia()
+        let frame = CGSize(width: plan.width, height: plan.height)
+        input?.started(video: vtx, geometry: { [weak self] in InputGeometry.of(self?.capture?.shown, frame: frame) },
+                       send: { ctl.send($0) })
         startTimers()
+        watchNowPlaying()
         log("streaming; Ctrl-C to stop")
+    }
+
+    /// Sound only: an `audio` block and no `video`; the receiver shows what plays instead of a picture.
+    private func startSound(_ ctl: ControlChannel, caps: ReceiverCaps, receiver r: Receiver) throws {
+        guard caps.modes.contains("audio"), caps.hasOpus else { throw EngineError.noSoundOnly }
+        var start: [String: Any] = ["t": "start", "mode": "audio",
+            "audio": ["codec": "audio/opus", "rate": 48_000, "channels": 2, "frame_ms": options.audioFrameMs]]
+        Proto.watchDevice(&start, options.watchDevice)
+        let ready = try startWhenAllowed(ctl, start)
+        guard let port = (ready["audio_port"] as? NSNumber)?.uint16Value, port > 0 else {
+            throw EngineError.noReady
+        }
+        log("ready: sound only, audio port \(port)")
+        let seal = try MediaSeal.key(ready: ready).flatMap { MediaSeal(key: $0) }
+        guard let tx = UdpSender.open(kind: .audio, ip: r.address, port: port,
+                                      interfaceIndex: r.interfaceIndex, dscp: 48, seal: seal),
+              let audio = OpusAudio(frameMs: options.audioFrameMs) else { throw EngineError.socket }
+        audioTx = tx
+        self.audio = audio
+        // No IDR will ask for it, so the decoder's config goes out before the first packet.
+        needHead.set()
+        wireAudio()
+        running = true
+        streaming = true
+        try startMedia()
+        startTimers()
+        watchNowPlaying()
+        log("playing sound on \(caps.name); Ctrl-C to stop")
+    }
+
+    /// The receiver asks its person first (Allow on the TV, PROTOCOL.md 3a): the app says so.
+    public var onWaitingForAllow: (() -> Void)?
+
+    /// Sends `start` until the receiver takes it. A receiver that asks its person about this sender answers
+    /// not_allowed until they press Allow, and says nothing when they do, so the start is sent again every 1.5 s for
+    /// a minute; Deny closes the connection.
+    private func startWhenAllowed(_ ctl: ControlChannel, _ start: [String: Any]) throws -> [String: Any] {
+        let until = Date().addingTimeInterval(60)
+        var told = false
+        while Date() < until {
+            ctl.send(start)
+            guard let r = ctl.waitForAny(["ready", "error"], timeout: 5) else { throw EngineError.noReady }
+            if r["t"] as? String == "ready" { return r }
+            let detail = r["detail"] as? String ?? r["code"] as? String ?? "refused"
+            guard r["code"] as? String == "not_allowed", !detail.contains("refused") else {
+                throw EngineError.refused(detail)
+            }
+            if !told {
+                told = true
+                log("waiting for Allow on the TV")
+                onWaitingForAllow?()
+            }
+            Thread.sleep(forTimeInterval: 1.5)
+            if ctl.isClosed { throw EngineError.refused("refused on the TV") }
+        }
+        throw EngineError.refused("nobody pressed Allow on the TV")
     }
 
     public func run() {
@@ -449,7 +550,10 @@ public final class Engine: @unchecked Sendable {
         log("finishing: \(reason)")
         control?.send(["t": "stop"])
         control?.bye()
+        input?.ended()
         stopTimers()
+        watcher?.stop()
+        watcher = nil
         let done = DispatchSemaphore(value: 0)
         let capture = self.capture
         Task {
@@ -457,12 +561,23 @@ public final class Engine: @unchecked Sendable {
             done.signal()
         }
         _ = done.wait(timeout: .now() + 2)
+        // Only once nothing captures it: this Mac's screen first, then the windows on the TV's go back to it.
+        displayMirror = nil
+        virtualScreen = nil
         running = false
         streaming = false
         log("done")
         onStopped?(reason)
         if terminateOnStop { exit(0) }
         if ownsRunLoop { CFRunLoopStop(CFRunLoopGetMain()) }
+    }
+
+    /// A control message to the receiver of the running session: the latency lab's flag, an offset, and pointer, ink
+    /// and blank (PROTOCOL.md 4h), which only the sender of what is shown may draw.
+    @discardableResult
+    public func send(_ message: [String: Any]) -> Bool {
+        guard running, !stopping, let control else { return false }
+        return control.send(message)
     }
 
     // MARK: - wiring
@@ -486,13 +601,29 @@ public final class Engine: @unchecked Sendable {
             if self.needHead.take() {
                 tx.send(frame: [UInt8](audio.head), flags: .config, ptsUS: self.relativeUS(pts), hostLat: 0)
             }
-            tx.send(
-                frame: [UInt8](data), flags: [], ptsUS: self.relativeUS(pts), hostLat: self.hostLatency(pts))
+            tx.send(frame: [UInt8](data), flags: [], ptsUS: self.relativeUS(pts), hostLat: self.hostLatency(pts))
             self.audioFrames += 1
         }
     }
 
     private func startMedia() throws {
+        if options.synthetic && options.soundOnly {
+            // Silence at the real pace: the whole path runs and nothing is heard.
+            let ms = options.audioFrameMs
+            let silence = [Float](repeating: 0, count: 48 * ms * 2)
+            let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "luch.synthetic", qos: .userInteractive))
+            timer.schedule(deadline: .now(), repeating: .milliseconds(ms))
+            timer.setEventHandler { [weak self] in
+                guard let self, let audio = self.audio else { return }
+                let pts = CMClockGetTime(CMClockGetHostTimeClock())
+                if self.basePTS == nil { self.basePTS = pts }
+                audio.emit(silence, pts: pts)
+            }
+            timer.resume()
+            syntheticTimer = timer
+            log("source: synthetic silence")
+            return
+        }
         if options.synthetic {
             var index = 0
             let queue = DispatchQueue(label: "luch.synthetic", qos: .userInteractive)
@@ -501,11 +632,8 @@ public final class Engine: @unchecked Sendable {
             timer.setEventHandler { [weak self] in
                 guard let self, let encoder = self.encoder else { return }
                 let p = self.plan
-                guard
-                    let buffer = SyntheticFrame.make(
-                        width: p?.width ?? self.options.width,
-                        height: p?.height ?? self.options.height, index: index)
-                else { return }
+                guard let buffer = SyntheticFrame.make(width: p?.width ?? self.options.width,
+                                                       height: p?.height ?? self.options.height, index: index) else { return }
                 index += 1
                 let pts = CMClockGetTime(CMClockGetHostTimeClock())
                 if self.basePTS == nil { self.basePTS = pts }
@@ -526,36 +654,33 @@ public final class Engine: @unchecked Sendable {
             encoder.encode(buffer, pts: pts, forceIDR: self.wantIDR.take())
         }
         capture.onAudio = { [weak self] sampleBuffer in
-            if let pcm = self?.pcm {
-                pcm.push(sampleBuffer)
-            } else {
-                self?.audio?.push(sampleBuffer)
-            }
+            guard let self else { return }
+            if self.basePTS == nil { self.basePTS = CMSampleBufferGetPresentationTimeStamp(sampleBuffer) }
+            self.audio?.push(sampleBuffer)
         }
         capture.onStop = { [weak self] why in
             self?.stop(reason: "capture: \(why)")
         }
 
         let started = DispatchSemaphore(value: 0)
-        // The task runs on another thread; a box keeps the error without sharing a mutable local.
-        final class FailureBox: @unchecked Sendable { var value: Error? }
-        let failureBox = FailureBox()
-        let audio = (plan?.audio ?? options.audio) && audioTx != nil
+        var failure: Error?
+        let audio = (options.soundOnly || (plan?.audio ?? options.audio)) && audioTx != nil
+        // ScreenCaptureKit hands out sound only from a screen stream; for sound only it is a tiny one, unused.
+        let size = options.soundOnly ? (w: 64, h: 36, fps: 1)
+            : (w: plan?.width ?? options.width, h: plan?.height ?? options.height, fps: plan?.fps ?? options.fps)
         Task {
             do {
-                let p = self.plan
-                try await capture.start(
-                    displayIndex: options.display,
-                    width: p?.width ?? options.width,
-                    height: p?.height ?? options.height,
-                    fps: p?.fps ?? options.fps, audio: audio, fit: options.fit)
+                try await capture.start(displayIndex: options.display,
+                                        displayID: self.virtualScreen?.displayID ?? options.displayID,
+                                        windowID: options.window, width: size.w, height: size.h,
+                                        fps: size.fps, audio: audio, fit: options.fit)
             } catch {
-                failureBox.value = error
+                failure = error
             }
             started.signal()
         }
         started.wait()
-        if let failure = failureBox.value {
+        if let failure {
             log("capture failed: \(failure.localizedDescription)")
             self.capture = nil
             control?.send(["t": "stop"])
@@ -563,131 +688,30 @@ public final class Engine: @unchecked Sendable {
         }
     }
 
-    /// The browser receiver: the page has already said hello and been answered by the app, and the
-    /// media sinks write into the same WebSocket. No UDP sockets, no ports to agree on.
-    public func startWeb(link: ControlLink, welcome: [String: Any], video: MediaSink, audio: MediaSink?)
-        throws
-    {
-        self.receiver = Receiver(
-            id: "web", name: "Web", model: "browser", address: "127.0.0.1", interfaceName: "lo0",
-            interfaceIndex: 0,
-            port: Proto.webPort, service: "web")
-        warmth = options.warmth
-        control = link
-        link.onEvent = { [weak self] msg in self?.handle(msg) }
-        guard let caps = ReceiverCaps(welcome: welcome) else { throw EngineError.noWelcome }
-        self.caps = caps
-        log(caps.describe())
-        usingPCM = caps.audio.contains("audio/pcm")
-        let plan = CodecPlanner.plan(caps: caps, receiverID: "web", options: options)
-        self.plan = plan
-        log(
-            "plan: \(plan.codec.label) \(plan.width)x\(plan.height)@\(plan.fps) audio=\(plan.audio) — \(plan.reason)"
-        )
-
-        var start: [String: Any] = [
-            "t": "start", "mode": "mirror",
-            "video": [
-                "codec": plan.codec.rawValue, "width": plan.width,
-                "height": plan.height, "fps": plan.fps,
-            ],
-        ]
-        if plan.audio {
-            start["audio"] = [
-                "codec": usingPCM ? "audio/pcm" : "audio/opus", "rate": 48_000, "channels": 2,
-                "frame_ms": options.audioFrameMs,
-            ]
-        }
-        link.send(start)
-        guard link.waitFor("ready", timeout: 5) != nil else { throw EngineError.noReady }
-
-        videoTx = video
-        audioTx = plan.audio ? audio : nil
-
-        let kbps =
-            options.bitrate > 0
-            ? options.bitrate
-            : AutoBitrate.videoKbps(width: plan.width, height: plan.height, fps: plan.fps, codec: plan.codec)
-        if options.bitrate == 0 { log("video: auto bitrate \(kbps) kbit/s") }
-        // Baseline has no B-frames, so a plain fragmented MP4 without composition offsets decodes in
-        // every browser; the desktop receivers get whatever profile the user chose.
-        guard
-            let encoder = VideoEncoder(
-                codec: plan.codec, width: plan.width, height: plan.height,
-                fps: plan.fps, kbps: kbps, profile: .baseline)
-        else {
-            throw EngineError.encoder
-        }
-        self.encoder = encoder
-        wireVideo(encoder)
-
-        if audioTx != nil {
-            let audioBps =
-                options.audioBitrate > 0
-                ? options.audioBitrate
-                : AutoBitrate.audioBps(channels: 2, frameMs: options.audioFrameMs)
-            if usingPCM {
-                let encoder = PcmAudio(frameMs: options.audioFrameMs)
-                let dumpPath = ProcessInfo.processInfo.environment["LUCH_AUDIO_DUMP"] ?? UserDefaults.standard.string(forKey: "audioDump")
-                encoder.onPacket = { [weak self] data, pts in
-                    guard let self, let tx = self.audioTx else { return }
-                    if let dumpPath, let handle = self.audioDump ?? Self.openDump(dumpPath) {
-                        self.audioDump = handle
-                        handle.write(data)
-                        if self.audioDumpLog == nil {
-                            self.audioDumpLog = Self.openDump(dumpPath + ".log")
-                        }
-                        let now = CMClockGetTime(CMClockGetHostTimeClock()).seconds
-                        let line = String(format: "%.6f %.6f\n", pts.seconds, now)
-                        self.audioDumpLog?.write(Data(line.utf8))
-                    }
-                    let latency = self.hostLatency(pts)
-                    tx.send(
-                        frame: [UInt8](data), flags: [], ptsUS: self.relativeUS(pts),
-                        hostLat: latency)
-                    self.audioFrames += 1
-                    if self.audioFrames % 100 == 0 {
-                        log("audio: capture latency \(Int(latency) / 10) ms")
-                    }
-                }
-                pcm = encoder
-                log("audio: pcm \(encoder.sampleRate) Hz x2, \(encoder.frameMs) ms frames")
-            } else {
-                self.audio = OpusAudio(
-                    bitrate: audioBps, frameMs: options.audioFrameMs, fec: options.audioFEC)
-                wireAudio()
-            }
-        }
-
-        running = true
-        streaming = true
-        try startMedia()
-        startTimers()
-        log("streaming to the browser; Ctrl-C to stop")
+    private func watchNowPlaying() {
+        guard options.nowPlaying else { return }
+        let w = NowPlayingWatcher()
+        w.onChange = { [weak self] info in self?.tell(info) }
+        if w.start() { watcher = w }
     }
 
-    /// Plays a short tone into the stream so a listener can judge the audio latency by ear.
-    public func soundTest() {
-        if let pcm {
-            log("sound test: pcm tone")
-            pcm.tone()
-        } else if let audio {
-            log("sound test: opus tone")
-            let rate = 48_000.0
-            let total = Int(rate * 0.15)
-            var samples = [Float](repeating: 0, count: total * 2)
-            for index in 0..<total {
-                let value = Float(sin(2 * Double.pi * 1000 * Double(index) / rate)) * 0.4
-                samples[index * 2] = value
-                samples[index * 2 + 1] = value
+    /// Sends what plays; a new cover is shared once and its link reused while it stays.
+    private func tell(_ info: NowPlayingInfo) {
+        guard running, let control, let receiver else { return }
+        var link: String?
+        if let art = info.art {
+            if artLink?.path != art {
+                artLink = (art, shareArt?(URL(fileURLWithPath: art), receiver.address, control.localAddress))
             }
-            _ = audio.emit(samples, pts: CMTime(value: 0, timescale: 600))
+            link = artLink?.link
         }
+        control.send(info.message(art: link))
     }
 
     // MARK: - events
 
     private func handle(_ msg: [String: Any]) {
+        if input?.handle(msg) == true { return }
         switch msg["t"] as? String ?? "" {
         case "keyframe":
             log("<- keyframe request")
@@ -697,14 +721,12 @@ public final class Engine: @unchecked Sendable {
             if let battery = (msg["battery"] as? NSNumber)?.intValue { deviceBattery = battery }
             if let charging = msg["charging"] as? NSNumber { deviceCharging = charging.boolValue }
             if let thermal = msg["thermal"] as? String { deviceThermal = thermal }
-            if let headroom = (msg["thermal_headroom"] as? NSNumber)?.doubleValue {
-                deviceHeadroom = headroom
-            }
-            // Sent only when the state flips, so this fires once per episode, not every second.
-            if let hot = (msg["hot"] as? NSNumber)?.boolValue, hot != lastHot {
-                lastHot = hot
-                onHot?(hot, deviceHeadroom ?? -1)
-            }
+            if let headroom = (msg["thermal_headroom"] as? NSNumber)?.doubleValue { deviceHeadroom = headroom }
+        case "display":
+            turned(msg)
+        case "media_key":
+            // The TV's remote, for the player on this Mac (PROTOCOL.md 4d).
+            MediaKeys.post(msg["key"] as? String ?? "")
         case "error":
             log("<- error: \(msg)")
         case "stop", "bye":
@@ -712,6 +734,35 @@ public final class Engine: @unchecked Sendable {
             stop(reason: "receiver stopped")
         default:
             break
+        }
+    }
+
+    /// The receiver's picture turned with it (PROTOCOL.md 4a, `display`). A screen of its own (ultra-low latency,
+    /// extended) is made again the same way up, once the phone has stopped turning; the desktop as it is just fits.
+    private func turned(_ msg: [String: Any]) {
+        let size = (msg["current"] as? String)?.split(separator: "@").first?.split(separator: "x").compactMap { Int($0) } ?? []
+        guard size.count == 2, size[0] > 0, size[1] > 0 else { return }
+        let now = size[1] > size[0]
+        turnLock.lock()
+        upright = now
+        turnGeneration += 1
+        let generation = turnGeneration
+        let differs = now != madeUpright
+        turnLock.unlock()
+        log("<- display \(size[0])x\(size[1])\(differs && (options.extend || options.ultra != nil) ? ": the screen turns" : "")")
+        guard differs, options.extend || options.ultra != nil else { return }
+        turnQueue.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+            guard let self else { return }
+            self.turnLock.lock()
+            let still = generation == self.turnGeneration && self.upright != self.madeUpright
+            self.turnLock.unlock()
+            guard still, self.running, !self.stopping else { return }
+            do {
+                try self.switchScreen(extend: self.options.extend, ultra: self.options.ultra,
+                                      window: self.options.window, displayID: self.options.displayID)
+            } catch {
+                log("turning the screen: \(error.localizedDescription)")
+            }
         }
     }
 
@@ -732,29 +783,32 @@ public final class Engine: @unchecked Sendable {
     }
 
     private func stopTimers() {
-        statsTimer?.cancel()
-        statsTimer = nil
-        keepaliveTimer?.cancel()
-        keepaliveTimer = nil
-        syntheticTimer?.cancel()
-        syntheticTimer = nil
+        statsTimer?.cancel(); statsTimer = nil
+        keepaliveTimer?.cancel(); keepaliveTimer = nil
+        syntheticTimer?.cancel(); syntheticTimer = nil
     }
 
     private func reportStats() {
-        guard let tx = videoTx else { return }
+        guard let tx = videoTx else {
+            if options.soundOnly {
+                log(String(format: "stats: sound only, %llu pkt, rtt %.1f ms", audioFrames, control?.rttMs ?? 0))
+            }
+            return
+        }
         let snap = tx.snapshot()
-        let df = snap.frames - lastFrames
-        let db = snap.bytes - lastBytes
-        let dl = snap.latencySum - lastLatency
+        // A new sender (the screen switched) counts from zero again: a smaller count is a fresh start, not an
+        // overflow that would end the app.
+        let df = snap.frames >= lastFrames ? snap.frames - lastFrames : snap.frames
+        let db = snap.bytes >= lastBytes ? snap.bytes - lastBytes : snap.bytes
+        let dl = snap.latencySum >= lastLatency ? snap.latencySum - lastLatency : snap.latencySum
         lastFrames = snap.frames
         lastBytes = snap.bytes
         lastLatency = snap.latencySum
         let hostMs = df > 0 ? Double(dl) / Double(df) / 10.0 : 0
         let mbps = Double(db) * 8 / 1e6
         let decodeMs = (receiverStats["decode_ms"] as? NSNumber)?.doubleValue
-        var line = String(
-            format: "stats: %.0f fps, %.1f Mbit/s, host %.1f ms, rtt %.1f ms",
-            Double(df), mbps, hostMs, control?.rttMs ?? 0)
+        var line = String(format: "stats: %.0f fps, %.1f Mbit/s, host %.1f ms, rtt %.1f ms",
+                          Double(df), mbps, hostMs, control?.rttMs ?? 0)
         if let decodeMs {
             line += String(format: ", receiver decode %.1f ms", decodeMs)
             // Remember it: a real session outranks the receiver's own benchmark next time.
@@ -768,26 +822,23 @@ public final class Engine: @unchecked Sendable {
             if let charging = deviceCharging, charging { line += " (charging)" }
         }
         if let thermal = deviceThermal, thermal != "none" { line += ", thermal \(thermal)" }
-        if let headroom = deviceHeadroom {
-            line += String(format: ", headroom %.2f", headroom)
-            if headroom < 0.3 { line += " (hot: 720p or 30 fps would help)" }
+        if let headroom = deviceHeadroom { line += String(format: ", headroom %.2f", headroom) }
+        if options.watchDevice, Heat.isHot(headroom: deviceHeadroom, thermal: deviceThermal) {
+            line += " (hot: 720p or 30 fps would help)"
         }
         log(line)
-        let snapshot = SessionStats(
-            fps: Double(df), mbps: mbps, hostMs: hostMs,
-            rttMs: control?.rttMs ?? 0, decodeMs: decodeMs,
-            audioPackets: audioFrames,
-            estMs: hostMs + (control?.rttMs ?? 0) / 2 + (decodeMs ?? 0),
-            battery: deviceBattery, charging: deviceCharging,
-            thermal: deviceThermal, thermalHeadroom: deviceHeadroom)
+        let snapshot = SessionStats(fps: Double(df), mbps: mbps, hostMs: hostMs,
+                                    rttMs: control?.rttMs ?? 0, decodeMs: decodeMs,
+                                    audioPackets: audioFrames,
+                                    estMs: hostMs + (control?.rttMs ?? 0) / 2 + (decodeMs ?? 0),
+                                    battery: deviceBattery, charging: deviceCharging,
+                                    thermal: deviceThermal, thermalHeadroom: deviceHeadroom)
         lastStats = snapshot
         onStats?(snapshot)
-        control?.send([
-            "t": "sender_stats", "rtt_ms": ((control?.rttMs ?? 0) * 10).rounded() / 10,
-            "host_ms": (hostMs * 10).rounded() / 10, "fps": df, "mbps": (mbps * 10).rounded() / 10,
-            "encoder": encoder?.codec == .hevc ? "hevc_videotoolbox" : "h264_videotoolbox",
-            "res": "\(plan?.width ?? options.width)x\(plan?.height ?? options.height)",
-        ])
+        control?.send(["t": "sender_stats", "rtt_ms": ((control?.rttMs ?? 0) * 10).rounded() / 10,
+                       "host_ms": (hostMs * 10).rounded() / 10, "fps": df, "mbps": (mbps * 10).rounded() / 10,
+                       "encoder": encoder?.codec == .hevc ? "hevc_videotoolbox" : "h264_videotoolbox",
+                       "res": "\(plan?.width ?? options.width)x\(plan?.height ?? options.height)"])
     }
 
     /// ScreenCaptureKit is change-driven: on a still desktop it delivers ~1 fps, and if it goes fully
@@ -816,21 +867,6 @@ public final class Engine: @unchecked Sendable {
         guard let base = basePTS else { return 0 }
         let us = (CMTimeGetSeconds(pts) - CMTimeGetSeconds(base)) * 1_000_000
         return UInt32(truncatingIfNeeded: max(0, Int64(us)))
-    }
-
-    private static func openDump(_ path: String) -> FileHandle? {
-        FileManager.default.createFile(atPath: path, contents: nil)
-        return try? FileHandle(forWritingTo: URL(fileURLWithPath: path))
-    }
-
-    /// One line per frame next to the raw PCM: the capture time and the moment it left.
-    private func dumpLine(pts: CMTime) {
-        guard let dumpPath = ProcessInfo.processInfo.environment["LUCH_AUDIO_DUMP"] ?? UserDefaults.standard.string(forKey: "audioDump") else { return }
-        let now = CMClockGetTime(CMClockGetHostTimeClock()).seconds
-        let line = String(format: "%.6f %.6f\n", pts.seconds, now)
-        if let data = line.data(using: .utf8) {
-            audioDump?.write(data)
-        }
     }
 
     private func hostLatency(_ pts: CMTime) -> UInt16 {
