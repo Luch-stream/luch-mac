@@ -9,6 +9,7 @@ import LuchLocal
 import LuchMedia
 import LuchNet
 import LuchProto
+import LuchReceiveUI
 import LuchTV
 import LuchWeb
 import ServiceManagement
@@ -86,14 +87,14 @@ final class Preferences {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
-    private let menu = NSMenu()
+    let menu = NSMenu()
     private let discovery = Discovery()
     /// Receivers past mDNS, the ones talked to before, waking them (Finding.swift).
     private(set) lazy var finding = Finding(discovery: discovery)
     /// Do-not-disturb follows a mirroring session (sound only does not count).
     private(set) var engine: Engine? { didSet { caster.presenter.mirroring(engine.map { !$0.options.soundOnly } ?? false) } }
     /// What is happening now, first in the menu; "Idle" shows nothing.
-    private var state = "Idle"
+    var state = "Idle"
     private var statsLine = ""
     private var statsItem: NSMenuItem?
     /// macOS refused Screen Recording: the menu shows the way to the switch and a restart, which it needs.
@@ -157,6 +158,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         caster.tvs.onChange = { [weak self] in DispatchQueue.main.async { self?.refreshReceivers() } }
         if !Home.isolated { caster.tvs.start() } // other TVs (DLNA, Chromecast) are real ones: not for a test instance
         startWebReceiver()
+        MainActor.assumeIsolated { startReceivingIfChosen() }
 
         rebuildMenu()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
@@ -168,6 +170,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         engine?.stop(reason: "quit")
+        MainActor.assumeIsolated { receiving.stop() }
         _ = try? finding.direct.direct.off() // back to the Wi-Fi network a direct connection left
     }
 
@@ -176,6 +179,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let caster = Caster()
     let pairPrompt = PairPrompt()
     let together = Together()
+    /// "Receive on This Mac" (AppDelegate+Receive.swift).
+    let receiving = MacReceiver()
 
     private func startLocalServer() {
         let server = LocalServer()
@@ -297,6 +302,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return ["ok": true]
         case "displays", "windows":
             return sources(request["cmd"] as? String ?? "")
+        case "receive":
+            return MainActor.assumeIsolated { handleReceive(request) }
         default:
             return ["error": "unknown command"]
         }
@@ -319,11 +326,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - menu
 
     func refreshReceivers() {
-        receivers = caster.rows(finding.finder.list()) + webReceiver.receivers
+        let found = caster.rows(finding.finder.list())
+        // Called on the main thread only, as all of the menu.
+        receivers = MainActor.assumeIsolated { withoutThisMac(found) } + webReceiver.receivers
         rebuildMenu()
     }
 
-    private func rebuildMenu() {
+    func rebuildMenu() {
         // Rebuilt under the pointer, an open menu would close its submenus: wait for it to close.
         if menuOpen {
             pendingMenuRefresh = true
@@ -364,6 +373,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         finding.addMenu(to: menu, online: receivers)
         menu.addItem(webMenuItem())
+        MainActor.assumeIsolated { addReceiveItems() }
 
         menu.addItem(.separator())
         together.addMenuItems(to: menu, receivers: receivers)

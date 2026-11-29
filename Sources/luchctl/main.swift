@@ -331,6 +331,16 @@ case "watch-device" where args.count == 1 || (args.count == 2 && ["on", "off"].c
     fail(r)
     print((r["watch_device"] as? Bool) == true ? "on" : "off")
 
+case "receive" where args.count == 1 || (args.count == 2 && ["on", "off"].contains(args[1])):
+    // This Mac as a receiver too: announced on the network, a sender's screen in a window (kept across launches).
+    let r = call(args.count == 2 ? ["cmd": "receive", "on": args[1] == "on"] : ["cmd": "receive"])
+    fail(r)
+    let on = (r["receiving"] as? Bool) == true
+    var line = on ? "on, as \(r["name"] as? String ?? "this Mac")" : "off"
+    if let showing = r["showing"] as? String { line += ", showing \(showing)" }
+    if let stats = r["stats"] as? String { line += " (\(stats))" }
+    print(line)
+
 case "quiet" where args.count <= 2:
     // Do not disturb while presenting or mirroring; ask: the app asks once.
     let r = call(args.count == 2 ? ["cmd": "quiet", "mode": args[1]] : ["cmd": "quiet"])
@@ -427,6 +437,7 @@ default:
                    | media [r] [play|pause|toggle|seek m:ss|skip s|rate x|audio id|sub id|sub off]
                    | volume [r] [0..100|+|-|mute|unmute] | page [r] next|prev|<n> | blank [r] on|off
                    | present [r] <file> | quiet [ask|on|off] | watch-device [on|off] | sleep [r] | browser install
+                   | receive [on|off]
                    | find [auto|all|mdns,scan,ble,sound,qr] | add <link|host[:port]> | refresh | id | info [r]
                    | known | wake [r] | wake <r> learn | wake <r> mac|ble <value>|off
                    | pair [r] [code] | paired | forget <r> | reports | report <n> [open|dismiss]
@@ -438,6 +449,7 @@ default:
            only through Shortcuts, so the app adds two shortcuts the first time
            watch-device: watch the TV's heat and battery (off by default): on, a hot TV shows a badge over the
            picture and the menu tells the TV's battery and heat
+           receive: this Mac as a receiver too: announced as a Luch receiver, a sender's screen shown in a window
            pair: the first connection to a receiver shows a code on the TV, typed here (any command that connects
            asks for it too); both then know each other and later connections need nothing. forget: pair again next time
            report: this Mac's log and its paired receivers' logs in one zip in Downloads, for a chat or an issue;

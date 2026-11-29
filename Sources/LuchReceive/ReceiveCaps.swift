@@ -2,6 +2,7 @@
 // picture may be, and how the screen is shaped.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
+import LuchProto
 import VideoToolbox
 
 #if canImport(AppKit)
@@ -14,10 +15,8 @@ import VideoToolbox
 public enum ReceiveCaps {
     /// A stable id for this Mac, kept next to the sender's own id.
     public static func identifier() -> String {
-        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Luch", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let file = dir.appendingPathComponent("viewer-id")
+        // Next to the sender's own state: LUCH_HOME moves both (a test instance).
+        let file = Home.support.appendingPathComponent("viewer-id")
         if let text = try? String(contentsOf: file, encoding: .utf8),
             text.trimmingCharacters(in: .whitespacesAndNewlines).count == 36
         {

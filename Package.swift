@@ -53,19 +53,22 @@ let package = Package(
         // Opus playback for the receiver: in-band FEC, packet-loss concealment, AVAudioEngine.
         .target(name: "LuchAudio", dependencies: ["LuchProto", "LuchReceive", "COpus"], path: "Sources/LuchAudio",
                 swiftSettings: receiver),
+        // The receiver's window on the Mac, for LuchViewer.app and "Receive on This Mac" in Luch.app.
+        .target(name: "LuchReceiveUI", dependencies: ["LuchProto", "LuchReceive", "LuchAudio"],
+                path: "Sources/LuchReceiveUI", swiftSettings: receiver),
         .executableTarget(name: "luch", dependencies: ["LuchProto", "LuchNet", "LuchMedia", "LuchEngine"],
                           path: "Sources/luch", swiftSettings: sender),
         .executableTarget(name: "LuchApp",
                           dependencies: ["LuchProto", "LuchNet", "LuchMedia", "LuchEngine", "LuchLocal", "LuchCast",
-                                         "LuchPresent", "LuchFind", "LuchTV", "LuchWeb", "LuchReport"],
+                                         "LuchPresent", "LuchFind", "LuchTV", "LuchWeb", "LuchReport", "LuchReceiveUI"],
                           path: "Sources/LuchApp", swiftSettings: sender),
         .executableTarget(name: "luchctl", dependencies: ["LuchLocal"], path: "Sources/luchctl", swiftSettings: sender),
         // The receiver alone, as its own app (Tools/make-viewer.sh).
-        .executableTarget(name: "LuchViewer", dependencies: ["LuchProto", "LuchReceive", "LuchAudio"],
+        .executableTarget(name: "LuchViewer", dependencies: ["LuchProto", "LuchReceiveUI"],
                           path: "Sources/LuchViewer", swiftSettings: receiver),
         .testTarget(name: "LuchTests",
                     dependencies: ["LuchProto", "LuchNet", "LuchMedia", "LuchEngine", "LuchCast", "LuchLocal",
-                                   "LuchPresent", "LuchFind", "LuchTV", "LuchWeb", "LuchReport"],
+                                   "LuchPresent", "LuchFind", "LuchTV", "LuchWeb", "LuchReport", "LuchReceive"],
                     path: "Tests/LuchTests", swiftSettings: sender),
     ]
 )

@@ -39,18 +39,20 @@ public final class Receiver: @unchecked Sendable {
 
     /// `audioCodecs` is what this device can play: Opus by default, raw PCM where no decoder exists.
     /// `videoPreference` is the codec chosen in settings; nil keeps the hardware order.
+    /// `port` is the control port to try first (any free one when taken; 0 for any); `announce` false keeps it off
+    /// Bonjour, for tests that reach it by address.
     public init(
         name: String, sink: VideoSink, audioCodecs: [String] = ["audio/opus"],
-        videoPreference: String? = nil
+        videoPreference: String? = nil, port: UInt16 = Proto.controlPort, announce: Bool = true, id: String? = nil
     ) {
         self.name = name
-        self.id = ReceiveCaps.identifier()
+        self.id = id ?? ReceiveCaps.identifier()
         self.audioCodecs = audioCodecs
         self.videoPreference = videoPreference
         self.sink = sink
         self.server = ControlServer(
-            name: name, id: id, sink: sink, audioCodecs: audioCodecs,
-            videoPreference: videoPreference)
+            name: name, id: self.id, sink: sink, audioCodecs: audioCodecs,
+            videoPreference: videoPreference, port: port, announce: announce)
         server.owner = self
     }
 
@@ -63,6 +65,9 @@ public final class Receiver: @unchecked Sendable {
     public func start() throws {
         try server.start()
     }
+
+    /// The control port it listens on, once started.
+    public var port: UInt16 { server.port }
 
     public func stop() {
         server.stop()
@@ -126,13 +131,18 @@ final class ControlServer: @unchecked Sendable {
     private var lastMessageAt = Date()
     private var askedKeyframe = false
     private var registerRef: DNSServiceRef?
+    private let wantedPort: UInt16
+    private let announce: Bool
+    private(set) var port: UInt16 = 0
 
     private let audioCodecs: [String]
 
     init(
         name: String, id: String, sink: VideoSink, audioCodecs: [String],
-        videoPreference: String? = nil
+        videoPreference: String? = nil, port: UInt16 = Proto.controlPort, announce: Bool = true
     ) {
+        self.wantedPort = port
+        self.announce = announce
         self.name = name
         self.id = id
         self.sink = sink
@@ -147,7 +157,7 @@ final class ControlServer: @unchecked Sendable {
         setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
         var addr = sockaddr_in()
         addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = LuchProto.Proto.controlPort.bigEndian
+        addr.sin_port = wantedPort.bigEndian
         addr.sin_addr.s_addr = INADDR_ANY
         var bound = withUnsafePointer(to: &addr) { pointer in
             pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
@@ -173,8 +183,9 @@ final class ControlServer: @unchecked Sendable {
         }
         let port = actual.sin_port.bigEndian
         listenFD = fd
+        self.port = port
         log("viewer: listening on control port \(port)")
-        advertise(port: port)
+        if announce { advertise(port: port) }
         Thread.detachNewThread { [weak self] in self?.acceptLoop() }
     }
 
@@ -416,8 +427,4 @@ final class ControlServer: @unchecked Sendable {
         current = nil
         owner?.sessionEnded()
     }
-}
-
-private func log(_ message: String) {
-    FileHandle.standardError.write(Data(("[\(Date())] " + message + "\n").utf8))
 }

@@ -205,7 +205,3 @@ public final class AudioSession: AudioSink, @unchecked Sendable {
         // The connection is made once for stereo, which is what the sender always produces.
     }
 }
-
-private func log(_ message: String) {
-    FileHandle.standardError.write(Data(("[\(Date())] " + message + "\n").utf8))
-}

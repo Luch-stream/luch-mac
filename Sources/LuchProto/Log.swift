@@ -14,6 +14,9 @@ public var logFile: String? {
     }
 }
 
+/// The same, for code in the Swift 6 language mode, which may not touch a global var of another module.
+public func setLogFile(_ path: String?) { logFile = path }
+
 private let sinkLock = NSLock()
 private var sink: RotatingLog?
 
