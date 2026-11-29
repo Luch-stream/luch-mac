@@ -38,8 +38,7 @@ let package = Package(
         .target(name: "LuchFind", dependencies: ["LuchProto", "LuchNet"], path: "Sources/LuchFind"),
         .target(name: "LuchCast", dependencies: ["LuchProto", "LuchNet", "LuchEngine"], path: "Sources/LuchCast"),
         .target(name: "LuchTV", dependencies: ["LuchProto", "LuchNet", "LuchCast"], path: "Sources/LuchTV"),
-        .target(name: "LuchWeb", dependencies: ["LuchProto", "LuchNet", "LuchTV"], path: "Sources/LuchWeb",
-                swiftSettings: sender),
+        .target(name: "LuchWeb", dependencies: ["LuchProto", "LuchNet", "LuchTV"], path: "Sources/LuchWeb"),
         // Crashes and failures to the developers' GlitchTip on their own: the signal handler is C (luch_crash.c).
         .target(name: "CLuchCrash", path: "Sources/CLuchCrash"),
         .target(name: "LuchCrash", dependencies: ["LuchProto", "CLuchCrash"], path: "Sources/LuchCrash",
@@ -48,8 +47,7 @@ let package = Package(
         .executableTarget(name: "LuchCrashProbe", dependencies: ["LuchCrash"], path: "Tests/LuchCrashProbe",
                           swiftSettings: sender),
         // "Report a Problem…": logs of this Mac and its receivers in one zip (ProblemReport.swift).
-        .target(name: "LuchReport", dependencies: ["LuchProto", "LuchNet", "LuchCrash"], path: "Sources/LuchReport",
-                swiftSettings: sender),
+        .target(name: "LuchReport", dependencies: ["LuchProto", "LuchNet", "LuchCrash"], path: "Sources/LuchReport"),
         .target(name: "LuchPresent", dependencies: ["LuchProto"], path: "Sources/LuchPresent",
                 swiftSettings: sender, linkerSettings: [.linkedFramework("PDFKit"), .linkedFramework("AppKit")]),
         // The Mac (and the iOS app) as a receiver: announce, control channel, VideoToolbox decode.

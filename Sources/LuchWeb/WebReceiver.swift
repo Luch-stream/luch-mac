@@ -10,13 +10,16 @@ import LuchProto
 import LuchTV
 import Network
 
-public final class WebReceiver {
+/// `@unchecked Sendable`: the listener and the connections it hands out are coordinated through
+/// `lock` and the serial queue the listener runs on.
+public final class WebReceiver: @unchecked Sendable {
     public static let defaultPort: UInt16 = 47801
     /// The local API's commands for it (luchctl web).
     public static let commands: Set<String> = ["web_clients", "approve_web", "forget_web", "web_url"]
 
     /// A browser waiting to be let in: its page shows `code`, and so does the question here.
-    public final class Question {
+    /// `@unchecked Sendable`: every field is `let` except `answer`, under `lock`.
+    public final class Question: @unchecked Sendable {
         public let id = UUID().uuidString
         public let name: String
         public let address: String
@@ -78,12 +81,12 @@ public final class WebReceiver {
         params.allowLocalEndpointReuse = true
         let l = try NWListener(using: params, on: NWEndpoint.Port(rawValue: port)!)
         let ready = DispatchSemaphore(value: 0)
-        var failure: String?
+        let failure = Handoff<String>()
         l.stateUpdateHandler = { st in
             switch st {
             case .ready: ready.signal()
             case .failed(let e):
-                failure = e.localizedDescription
+                failure.set(e.localizedDescription)
                 ready.signal()
             default: break
             }
@@ -93,7 +96,7 @@ public final class WebReceiver {
         }
         l.start(queue: queue)
         _ = ready.wait(timeout: .now() + 5)
-        if let failure {
+        if let failure = failure.value {
             l.cancel()
             throw TVError("cannot listen on \(port): \(failure)")
         }
