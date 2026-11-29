@@ -58,7 +58,7 @@ enum NativeHost {
         }
         switch req["op"] as? String ?? "" {
         case "version":
-            return .success("0.4.0 (macos)")
+            return .success("0.5.0 (macos)")
         case "receivers":
             return pass(local(["cmd": "receivers"])) { r in
                 (r["receivers"] as? [[String: Any]] ?? []).map {
