@@ -270,6 +270,7 @@ luchctl pair [r] [code]      # pair now; the code may be given
 luchctl paired               # receivers this Mac is paired with
 luchctl forget <r>           # pair again next time (a receiver reset or reinstalled)
 luchctl reports              # what receivers reported; report <n> [open|dismiss]
+luchctl reports auto off     # this Mac's crashes no longer go to the developers on their own (on: again)
 ```
 
 ## Report a problem
@@ -287,6 +288,33 @@ with no account, to the developers' GlitchTip as one event (what happened, `abou
 log, as hidden as the file) plus the zip, then shows its number (`LUCH-` and 8 hex digits) with Copy Number. The
 address is a DSN set when building, `REPORT_DSN="https://<key>@<host>/<project>" ./Tools/make-app.sh` (Info.plist
 `LuchReportDSN`; `LUCH_REPORT_DSN` in the app's environment overrides it); without one the button is not there.
+
+### Crash reports, automatically
+
+In a build with a report address, **Settings › Send Crash Reports Automatically** (on until you turn it off;
+`luchctl reports auto [on|off]`) sends, with no account and nothing to press, one event to the same GlitchTip for:
+
+- a crash of the app: macOS's own report of it (`~/Library/Logs/DiagnosticReports/LuchApp-….ips`, with the frames
+  symbolized) on the next launch, or when there is none the app's own record: signal handlers (SIGSEGV, SIGBUS,
+  SIGILL, SIGABRT, SIGFPE, SIGTRAP, which a failed Swift check raises) and the uncaught Objective-C exception
+  handler write the signal, the crashing thread's return addresses and the images they are in to a file opened at
+  launch (`~/Library/Application Support/Luch/crashes`), then let the crash go on to macOS as before;
+- an exception AppKit caught and went on after;
+- a failure that ended a session or a feature: a session that would not start or stopped by itself, the screen
+  switch, the encoder, this Mac's sound encoding, the display mirroring, Receive on This Mac (its start, its sound,
+  its announcement, what it told the menu), the web receiver, a group, a presentation, the local server, Start at
+  Login. Not what the person or the TV decided: a cancel, a refusal, a wrong code, a busy TV, Stop.
+
+What an event holds: the kind (crash, exception, error) and the part of the app, what failed in words, the frames
+(function, image, offset, source file name and line when macOS has them) and the images' UUIDs, the app's version
+and build, the macOS version, the architecture and the Mac's model identifier (`Mac15,3`). What it never holds:
+logs, the person's or the computer's name, receivers' and senders' names (they are often people's names), user
+names in paths (`/Users/<user>`), disk names, IP and MAC addresses, host names, e-mail addresses, file names in
+messages, and none of the identifiers of macOS's report (incident, crash reporter key, device ids) nor its other
+threads. The same failure (its kind, message with the numbers taken out, and first three frames) goes at most once
+an hour, and at most 30 events a day in all; a crash not sent for lack of a network is tried on the next launch.
+Sending runs on a queue of its own with a 15 s timeout, so a failure never waits for it. A test instance
+(`LUCH_HOME`) sends nothing unless `LUCH_REPORT_DSN` is set for it.
 
 ## Not yet
 

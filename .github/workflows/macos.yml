@@ -39,8 +39,10 @@ jobs:
       - name: Test
         run: swift test
       - name: iOS packages
-        # The iOS app (ios/) links LuchProto and LuchReceive: they must build for iOS too.
-        run: xcodebuild -scheme LuchReceive -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/ios" build
+        # The iOS app (ios/) links LuchProto and LuchReceive, and LuchCrash is ready for it: they must build for iOS too.
+        run: |
+          xcodebuild -scheme LuchReceive -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/ios" build
+          xcodebuild -scheme LuchCrash -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/ios" build
 
       # Developer ID signing and notarization when the repository has the secrets (MACOS_CERT_P12: the certificate
       # and key as base64 of a .p12, MACOS_CERT_PASSWORD, NOTARY_KEY: an App Store Connect API key .p8 as base64,
@@ -65,7 +67,7 @@ jobs:
       - name: Luch.app
         run: ./Tools/make-app.sh
         env:
-          # "Send to the Developers" (GlitchTip's DSN); unset, the app has no such button.
+          # GlitchTip's DSN, for "Send to the Developers" and the automatic crash reports; unset, the app has neither.
           REPORT_DSN: ${{ secrets.REPORT_DSN }}
 
       - name: LuchViewer.app
