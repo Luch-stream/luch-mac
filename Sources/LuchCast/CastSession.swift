@@ -17,6 +17,8 @@ public final class CastSession: @unchecked Sendable {
     private var lastState: MediaStatePayload?
     private var docPages: (page: Int, pages: Int) = (0, 0)
     private var stopped = false
+    /// The channel closed or this sender stopped: `isOver`, kept for whoever cannot wait for the actor.
+    private var over = false
     /// The channel's events, one task for the session.
     private var events: Task<Void, Never>?
     /// Every media_state (and a `stopped` one at the end), for whoever follows it (luchctl, the browser).
@@ -46,6 +48,9 @@ public final class CastSession: @unchecked Sendable {
     public var isOpen: Bool {
         get async { !(await ctl.isClosed) }
     }
+    /// The channel closed or this sender stopped what it showed: the session is over. Read without an `await`, for the
+    /// menu and the local API; `isOpen` asks the channel itself.
+    public var isOver: Bool { locked(lock) { over } }
     /// TLS (v1), not the plain port of an older receiver.
     public var isEncrypted: Bool { ctl.secure }
 
@@ -119,6 +124,7 @@ public final class CastSession: @unchecked Sendable {
 
     private func ended(_ reason: String) {
         let (had, was) = locked(lock) { () -> (Bool, String?) in
+            over = true
             let had = lastState != nil
             let was = shown
             lastState = nil
