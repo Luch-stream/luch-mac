@@ -41,15 +41,13 @@ let package = Package(
         .target(name: "LuchWeb", dependencies: ["LuchProto", "LuchNet", "LuchTV"], path: "Sources/LuchWeb"),
         // Crashes and failures to the developers' GlitchTip on their own: the signal handler is C (luch_crash.c).
         .target(name: "CLuchCrash", path: "Sources/CLuchCrash"),
-        .target(name: "LuchCrash", dependencies: ["LuchProto", "CLuchCrash"], path: "Sources/LuchCrash",
-                swiftSettings: sender),
+        .target(name: "LuchCrash", dependencies: ["LuchProto", "CLuchCrash"], path: "Sources/LuchCrash"),
         // Crashes on purpose for CrashCatcherTests, which run it and read what it left.
-        .executableTarget(name: "LuchCrashProbe", dependencies: ["LuchCrash"], path: "Tests/LuchCrashProbe",
-                          swiftSettings: sender),
+        .executableTarget(name: "LuchCrashProbe", dependencies: ["LuchCrash"], path: "Tests/LuchCrashProbe"),
         // "Report a Problem…": logs of this Mac and its receivers in one zip (ProblemReport.swift).
         .target(name: "LuchReport", dependencies: ["LuchProto", "LuchNet", "LuchCrash"], path: "Sources/LuchReport"),
         .target(name: "LuchPresent", dependencies: ["LuchProto"], path: "Sources/LuchPresent",
-                swiftSettings: sender, linkerSettings: [.linkedFramework("PDFKit"), .linkedFramework("AppKit")]),
+                linkerSettings: [.linkedFramework("PDFKit"), .linkedFramework("AppKit")]),
         // The Mac (and the iOS app) as a receiver: announce, control channel, VideoToolbox decode.
         .target(name: "LuchReceive", dependencies: ["LuchProto"], path: "Sources/LuchReceive", swiftSettings: receiver),
         // Opus playback for the receiver: in-band FEC, packet-loss concealment, AVAudioEngine.

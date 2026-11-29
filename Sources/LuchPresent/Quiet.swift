@@ -29,7 +29,8 @@ public enum QuietMode: String, CaseIterable {
     }
 }
 
-public final class Quiet {
+/// `@unchecked Sendable`: the mutable mode and shortcuts are under `lock`.
+public final class Quiet: @unchecked Sendable {
     private let banners: Banners
     /// The file that says banners were on before we turned them off; nil: nothing is written (tests).
     private let note: URL?
