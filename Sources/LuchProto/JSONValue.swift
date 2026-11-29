@@ -105,4 +105,23 @@ public enum JSONValue: Codable, Sendable, Equatable, Hashable {
             }
         }
     }
+
+    /// The value as `JSONSerialization` knows it: the local API's answers to luchctl are dictionaries of Foundation
+    /// objects, and a typed field crosses to them here.
+    public var jsonObject: Any {
+        switch self {
+        case .null: return NSNull()
+        case let .bool(b): return b
+        case let .int(i): return i
+        case let .double(d): return d
+        case let .string(s): return s
+        case let .array(a): return a.map(\.jsonObject)
+        case let .object(o): return o.mapValues(\.jsonObject)
+        }
+    }
+}
+
+extension Dictionary where Key == String, Value == JSONValue {
+    /// The fields as `JSONSerialization` knows them (see `JSONValue.jsonObject`).
+    public var jsonObject: [String: Any] { mapValues(\.jsonObject) }
 }
