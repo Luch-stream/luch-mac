@@ -26,7 +26,7 @@ public enum AudioMode: String, CaseIterable {
     }
 
     /// The `audio` part of `start`, or nil to send the picture only.
-    public func startBlock(limits: [String], frameMs: Int, codec: String = "audio/opus") -> [String: Any]? {
+    public func startBlock(limits: [String], frameMs: Int, codec: String = "audio/opus") -> StartAudioPayload? {
         let sync: Bool
         switch self {
         case .off: return nil
@@ -34,9 +34,7 @@ public enum AudioMode: String, CaseIterable {
         case .on: sync = false
         case .auto: sync = limits.contains("audio_lag")
         }
-        var a: [String: Any] = ["codec": codec, "rate": 48_000, "channels": 2, "frame_ms": frameMs]
-        if sync { a["sync"] = true }
-        return a
+        return StartAudioPayload(codec: codec, rate: 48_000, channels: 2, frame_ms: frameMs, sync: sync ? true : nil)
     }
 }
 

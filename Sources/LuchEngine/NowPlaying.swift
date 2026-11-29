@@ -6,7 +6,7 @@
 import Foundation
 import LuchProto
 
-public struct NowPlayingInfo: Equatable {
+public struct NowPlayingInfo: Equatable, Sendable {
     public var present = false
     public var playing = false
     public var title: String?
@@ -52,19 +52,19 @@ public struct NowPlayingInfo: Equatable {
     }
 
     /// The protocol message; `art` is the cover's link on this Mac, when there is one.
-    public func message(now: Date = Date(), art link: String? = nil) -> [String: Any] {
-        var m: [String: Any] = ["t": "now_playing", "state": !present ? "stopped" : playing ? "playing" : "paused"]
-        guard present else { return m }
-        if let title { m["title"] = title }
-        if let artist { m["artist"] = artist }
-        if let album { m["album"] = album }
-        if let app { m["app"] = app }
-        if let dur, dur > 0 { m["dur"] = (dur * 10).rounded() / 10 }
-        if let pos = position(now: now) { m["pos"] = pos }
-        if let link { m["art"] = link }
+    public func message(now: Date = Date(), art link: String? = nil) -> Message {
+        var m = NowPlayingPayload(state: !present ? "stopped" : playing ? "playing" : "paused")
+        guard present else { return .nowPlaying(m) }
+        m.title = title
+        m.artist = artist
+        m.album = album
+        m.app = app
+        if let dur, dur > 0 { m.dur = (dur * 10).rounded() / 10 }
+        m.pos = position(now: now)
+        m.art = link
         // What the media keys reach (MediaKeys): no seeking to a point.
-        m["can"] = ["play_pause", "next", "previous"]
-        return m
+        m.can = ["play_pause", "next", "previous"]
+        return .nowPlaying(m)
     }
 }
 

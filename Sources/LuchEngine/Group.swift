@@ -10,6 +10,64 @@ import LuchMedia
 import LuchNet
 import LuchProto
 
+/// The last second's numbers of a group, in luchd's shape: the sender's own (`sender`), the first member's
+/// (`receiver`), the estimated delay (`estMs`) and the group block (`group`).
+public struct GroupStats: Sendable, Equatable {
+    public var sender: SenderStatsPayload
+    public var receiver: StatsPayload
+    public var estMs: Double
+    public var group: GroupBlock
+    public init(sender: SenderStatsPayload = SenderStatsPayload(), receiver: StatsPayload = StatsPayload(),
+                estMs: Double = 0, group: GroupBlock = GroupBlock()) {
+        self.sender = sender
+        self.receiver = receiver
+        self.estMs = estMs
+        self.group = group
+    }
+}
+
+/// What the group plays and how far apart its members are, as `group` in luchd's stats.
+public struct GroupBlock: Sendable, Equatable {
+    public var id: String
+    public var mode: String
+    public var soundOnly: Bool
+    public var videoMs: Double
+    public var audioMs: Double
+    public var members: [GroupMemberStats]
+    public init(id: String = "", mode: String = "", soundOnly: Bool = false, videoMs: Double = 0,
+                audioMs: Double = 0, members: [GroupMemberStats] = []) {
+        self.id = id
+        self.mode = mode
+        self.soundOnly = soundOnly
+        self.videoMs = videoMs
+        self.audioMs = audioMs
+        self.members = members
+    }
+}
+
+/// One member of a group, as `group.members` in luchd's stats.
+public struct GroupMemberStats: Sendable, Equatable {
+    public var id: String
+    public var name: String
+    public var role: String
+    public var present: Bool
+    public var needMs: Double?
+    public var videoPtsMs: Double?
+    public var route: String?
+    public var offsetMs: Double
+    public init(id: String = "", name: String = "", role: String = "", present: Bool = false,
+                needMs: Double? = nil, videoPtsMs: Double? = nil, route: String? = nil, offsetMs: Double = 0) {
+        self.id = id
+        self.name = name
+        self.role = role
+        self.present = present
+        self.needMs = needMs
+        self.videoPtsMs = videoPtsMs
+        self.route = route
+        self.offsetMs = offsetMs
+    }
+}
+
 /// A receiver of a group and what it presents.
 public struct GroupMember {
     public var receiver: Receiver
@@ -34,13 +92,13 @@ public final class GroupSession: @unchecked Sendable {
         defer { lock.unlock() }
         return parts.filter(\.present).map(\.receiver.id)
     }
-    public var onStats: (([String: Any]) -> Void)?
+    public var onStats: ((GroupStats) -> Void)?
     /// The session ended on its own (the last member left, capture failed).
     public var onStopped: ((String) -> Void)?
     /// A member's person is asked to Allow this Mac (PROTOCOL.md 3a).
     public var onWaitingForAllow: ((String) -> Void)?
     /// A member's other messages, with its receiver id: a calibration's probe_done or error.
-    public var onMessage: ((String, [String: Any]) -> Void)?
+    public var onMessage: ((String, Message) async -> Void)?
 
     /// Picture tolerance and the watching floor, as luchd's.
     static let toleranceMs = 20.0
@@ -55,7 +113,7 @@ public final class GroupSession: @unchecked Sendable {
     private var started = Date()
     private var d = (video: 0.0, audio: 0.0)
     private var pending: [(Int, Double)] = []
-    private var last: [String: Any] = [:]
+    private var last = GroupStats()
     private var running = false
     private var stopping = false
 
@@ -79,12 +137,14 @@ public final class GroupSession: @unchecked Sendable {
     private final class Part {
         let receiver: Receiver
         let role: GroupRole
-        var control: ControlChannel?
+        var control: AsyncControlChannel?
+        /// The member's events, one task for its channel.
+        var events: Task<Void, Never>?
         var caps: ReceiverCaps?
         var video: UdpSender?
         var audio: UdpSender?
         var report = SyncReport()
-        var stats: [String: Any] = [:]
+        var stats = StatsPayload()
         var present = true
         /// It joined a running group: no picture before an IDR, no sound before an OpusHead.
         var waitVideo = false
@@ -113,9 +173,9 @@ public final class GroupSession: @unchecked Sendable {
 
     // MARK: - lifecycle
 
-    /// Connects to every member, starts each with its part of the group, then capture and the streams. Blocks until
+    /// Connects to every member, starts each with its part of the group, then capture and the streams. Returns once
     /// all are playing or one refused (then none plays).
-    public func start() throws {
+    public func start() async throws {
         guard parts.count >= 2 else { throw EngineError.refused("two or more receivers, one role each") }
         guard Set(parts.map(\.receiver.id)).count == parts.count else {
             throw EngineError.refused("a receiver is in the group twice")
@@ -124,83 +184,72 @@ public final class GroupSession: @unchecked Sendable {
             throw EngineError.refused("the first receiver shows the picture: role video or both")
         }
         do {
-            try connectAll()
-            try startAll()
+            try await connectAll()
+            try await startAll()
         } catch {
             for p in parts {
-                p.control?.send(["t": "stop"])
-                p.control?.bye()
+                await p.control?.send(.stop(StopPayload()))
+                await p.control?.bye()
             }
             throw error
         }
         running = true
         startTimers()
         do {
-            try startMedia()
+            try await startMedia()
         } catch {
-            stop(reason: "capture: \(error.localizedDescription)")
+            await stop(reason: "capture: \(error.localizedDescription)")
             throw error
         }
         log("group: \(parts.map { "\($0.receiver.name) (\($0.role.rawValue))" }.joined(separator: ", ")), " +
             "\(mode.wire)\(soundOnly ? ", sound only" : "")")
     }
 
-    public func stop(reason: String) {
-        lock.lock()
-        guard running, !stopping else { lock.unlock(); return }
-        stopping = true
-        lock.unlock()
+    public func stop(reason: String) async {
+        let wasRunning = locked(lock) { () -> Bool in
+            guard running, !stopping else { return false }
+            stopping = true
+            return true
+        }
+        guard wasRunning else { return }
         log("group: finishing: \(reason)")
         for p in parts {
-            p.control?.send(["t": "stop"])
-            p.control?.bye()
+            await p.control?.send(.stop(StopPayload()))
+            await p.control?.bye()
         }
         timers.forEach { $0.cancel() }
         timers = []
-        let done = DispatchSemaphore(value: 0)
-        let capture = self.capture
-        Task {
-            await capture?.stop()
-            done.signal()
-        }
-        _ = done.wait(timeout: .now() + 2)
+        await capture?.stop()
         clocks.forEach { $0.stop() }
-        lock.lock()
-        running = false
-        lock.unlock()
+        locked(lock) { running = false }
         onStopped?(reason)
     }
 
     /// A member's own correction, at once (`luchctl offset`, the slider); false when it is not in this group.
     @discardableResult
-    public func setOffset(_ ms: Double, for receiverID: String) -> Bool {
-        lock.lock()
-        guard let p = parts.first(where: { $0.receiver.id == receiverID && $0.present }) else {
-            lock.unlock()
-            return false
+    public func setOffset(_ ms: Double, for receiverID: String) async -> Bool {
+        let part = locked(lock) { () -> Part? in
+            guard let p = parts.first(where: { $0.receiver.id == receiverID && $0.present }) else { return nil }
+            p.offset.ms = ms
+            return p
         }
-        p.offset.ms = ms
-        lock.unlock()
-        p.control?.send(["t": "offset", "ms": ms])
+        guard let part else { return false }
+        await part.control?.send(.offset(OffsetPayload(ms: ms)))
         return true
     }
 
     /// Sends a control message to one member (the latency lab's flag); false when it is not in this group.
     @discardableResult
-    public func send(_ message: [String: Any], to receiverID: String) -> Bool {
-        lock.lock()
-        let p = parts.first { $0.present && $0.receiver.id == receiverID }
-        lock.unlock()
-        guard let c = p?.control else { return false }
-        return c.send(message)
+    public func send(_ message: Message, to receiverID: String) async -> Bool {
+        let part = locked(lock) { parts.first { $0.present && $0.receiver.id == receiverID } }
+        guard let c = part?.control else { return false }
+        return await c.send(message)
     }
 
     /// The last second's numbers in luchd's shape: `sender`, `receiver` (the first member's), `est_ms` and `group`
     /// (`d_video_ms`, `d_audio_ms`, `members`).
-    public var stats: [String: Any] {
-        lock.lock()
-        defer { lock.unlock() }
-        return last
+    public var stats: GroupStats {
+        locked(lock) { last }
     }
 
     /// The members still playing, with their roles.
@@ -222,26 +271,27 @@ public final class GroupSession: @unchecked Sendable {
 
     // MARK: - start
 
-    private func connectAll() throws {
-        for (k, p) in parts.enumerated() { try connect(p, k) }
+    private func connectAll() async throws {
+        for (k, p) in parts.enumerated() { try await connect(p, k) }
     }
 
     /// Opens member `k`'s control channel and checks it can play its part.
-    private func connect(_ p: Part, _ k: Int) throws {
+    private func connect(_ p: Part, _ k: Int) async throws {
         let identity = senderIdentity()
         let r = p.receiver
         // Each member over TLS and paired when it offers that (Connector), asked for its code as any connection is.
-        let c = try Connector.shared.open(r, hello: ["t": "hello", "v": Int(Proto.version), "id": identity.id,
-                                                     "name": identity.name, "app": Proto.app,
-                                                     "want": ["mirror", "reports"]])
+        let c = try await Connector.shared.open(r, hello: HelloPayload(app: Proto.app, id: identity.id,
+                                                                      name: identity.name, v: Int(Proto.version),
+                                                                      want: ["mirror", "reports"]))
         let ctl = c.channel
         p.control = ctl
-        ctl.onEvent = { [weak self] msg in self?.handle(k, msg) }
-        ctl.onClosed = { [weak self] why in self?.handle(k, ["t": "_closed", "why": why]) }
-        let welcome = c.welcome
-        guard let caps = ReceiverCaps(welcome: welcome) else { throw EngineError.noWelcome }
+        let stream = await ctl.eventStream()
+        p.events = Task { [weak self] in
+            for await event in stream { await self?.handle(k, event) }
+        }
+        guard let caps = ReceiverCaps(welcome: c.welcome) else { throw EngineError.noWelcome }
         p.caps = caps
-        guard Sync.capable(welcome) else { throw EngineError.refused("\(r.name) cannot play in step yet: update it") }
+        guard caps.canSync else { throw EngineError.refused("\(r.name) cannot play in step yet: update it") }
         if p.role.audio && (soundOnly || k > 0) && !caps.hasOpus {
             throw EngineError.refused("\(r.name) cannot play this Mac's sound (no Opus)")
         }
@@ -262,40 +312,41 @@ public final class GroupSession: @unchecked Sendable {
         return plan
     }
 
-    private func startAll() throws {
+    private func startAll() async throws {
         plan = planVideo()
-        for (k, p) in parts.enumerated() { try start(p, k) }
+        for (k, p) in parts.enumerated() { try await start(p, k) }
         base = CMClockGetTime(CMClockGetHostTimeClock())
         started = Date()
         for p in parts { answerClock(p) }
     }
 
     /// Member `k`'s start, the streams of its role and the group, and its senders once it is ready.
-    private func start(_ p: Part, _ k: Int) throws {
+    private func start(_ p: Part, _ k: Int) async throws {
         guard let ctl = p.control, let caps = p.caps else { return }
-        var start: [String: Any] = ["t": "start", "mode": "audio"]
+        var start = StartPayload(mode: "audio")
         if p.role.video, let plan {
-            start = ["t": "start", "mode": "mirror",
-                     "video": ["codec": plan.codec.rawValue, "width": plan.width, "height": plan.height, "fps": plan.fps]]
+            start.mode = "mirror"
+            start.video = StartVideoPayload(codec: plan.codec.rawValue, width: plan.width, height: plan.height,
+                                            fps: plan.fps)
         }
         // The first member's sound is its own choice (luchd: the mirroring target's); the others' plays as it comes.
         let audioMode = k == 0 && !soundOnly ? store.audioMode(p.receiver.id) : .on
         let wantsSound = soundOnly || (options.audio && caps.hasOpus)
         let audioBlock = wantsSound ? audioMode.startBlock(limits: caps.limits, frameMs: options.audioFrameMs) : nil
-        if p.role.audio, let audioBlock { start["audio"] = audioBlock }
-        start["group"] = Sync.groupBlock(id: id, timeline: timeline, role: p.role, mode: mode,
-                                         toleranceMs: Self.toleranceMs, offsetMs: p.offset.ms)
-        Proto.watchDevice(&start, options.watchDevice)
-        let ready = try startWhenAllowed(ctl, start, name: p.receiver.name)
+        if p.role.audio, let audioBlock { start.audio = audioBlock }
+        start.group = StartGroup(id: id, timeline: Int(timeline), role: p.role.rawValue, mode: mode.wire,
+                                        tolerance_ms: Self.toleranceMs, offset_ms: p.offset.ms)
+        if options.watchDevice { start.watch_device = true }
+        let ready = try await startWhenAllowed(ctl, .start(start), name: p.receiver.name)
         let r = p.receiver
         // Each member's media sealed with the key of its own ready (PROTOCOL.md 4).
         let seal = try MediaSeal.key(ready: ready).flatMap { MediaSeal(key: $0) }
-        if start["video"] != nil, let port = (ready["video_port"] as? NSNumber)?.uint16Value, port > 0 {
+        if start.video != nil, let port = ready.video_port.map({ UInt16(truncatingIfNeeded: $0) }), port > 0 {
             p.video = UdpSender.open(kind: .video, ip: r.address, port: port, interfaceIndex: r.interfaceIndex,
                                      dscp: 40, seal: seal)
             if p.video == nil { throw EngineError.socket }
         }
-        if start["audio"] != nil, let port = (ready["audio_port"] as? NSNumber)?.uint16Value, port > 0 {
+        if start.audio != nil, let port = ready.audio_port.map({ UInt16(truncatingIfNeeded: $0) }), port > 0 {
             p.audio = UdpSender.open(kind: .audio, ip: r.address, port: port, interfaceIndex: r.interfaceIndex,
                                      dscp: 48, seal: seal)
             if p.audio == nil { throw EngineError.socket }
@@ -327,19 +378,16 @@ public final class GroupSession: @unchecked Sendable {
 
     /// Puts a receiver into the playing group: connected (paired as any connection), started with the group's
     /// timeline, it gets the current D and nothing before the next keyframe and OpusHead, which are asked for at once;
-    /// D rises for everyone once if it needs more. Blocks until it plays or refused.
-    public func add(_ member: GroupMember) throws {
+    /// D rises for everyone once if it needs more. Returns once it plays or refused.
+    public func add(_ member: GroupMember) async throws {
         let r = member.receiver
-        lock.lock()
-        guard running, !stopping else {
-            lock.unlock()
+        let already = locked(lock) { parts.contains(where: { $0.present && $0.receiver.id == r.id }) }
+        guard (locked(lock) { running && !stopping }) else {
             throw EngineError.refused("the group has ended")
         }
-        guard !parts.contains(where: { $0.present && $0.receiver.id == r.id }) else {
-            lock.unlock()
+        guard !already else {
             throw EngineError.refused("\(r.name) is playing already: stop it first")
         }
-        lock.unlock()
         if soundOnly && member.role != .audio {
             throw EngineError.refused("this group plays sound only: \(r.name) can join it as a speaker")
         }
@@ -347,29 +395,30 @@ public final class GroupSession: @unchecked Sendable {
         if member.role.video && encoder == nil { throw EngineError.refused("this group plays no picture") }
         let p = Part(member, offset: store.currentOffset(r.id))
         p.present = false
-        lock.lock()
-        let k = parts.count
-        parts.append(p)
-        lock.unlock()
+        let k = locked(lock) { () -> Int in
+            let k = parts.count
+            parts.append(p)
+            return k
+        }
         do {
-            try connect(p, k)
+            try await connect(p, k)
             if member.role.video, let plan, p.caps?.canDecode(plan.codec) == false {
                 throw EngineError.refused("\(r.name) cannot decode \(plan.codec == .hevc ? "HEVC" : "H.264"), " +
                                           "the picture of this group")
             }
-            try start(p, k)
+            try await start(p, k)
         } catch {
-            p.control?.send(["t": "stop"])
-            p.control?.bye()
+            await p.control?.send(.stop(StopPayload()))
+            await p.control?.bye()
             throw error
         }
         answerClock(p)
-        lock.lock()
-        let d = self.d
-        p.video?.setDelay(Sync.headerUnits(d.video))
-        p.audio?.setDelay(Sync.headerUnits(d.audio))
-        (p.waitVideo, p.waitAudio, p.present) = (p.video != nil, p.audio != nil, true)
-        lock.unlock()
+        locked(lock) {
+            let d = self.d
+            p.video?.setDelay(Sync.headerUnits(d.video))
+            p.audio?.setDelay(Sync.headerUnits(d.audio))
+            (p.waitVideo, p.waitAudio, p.present) = (p.video != nil, p.audio != nil, true)
+        }
         if p.video != nil { wantIDR.set() }
         if p.audio != nil { needHead.set() }
         log("group: \(r.name) joined (\(member.role.rawValue))")
@@ -378,20 +427,18 @@ public final class GroupSession: @unchecked Sendable {
     /// Takes a member out: it stops, the others play on; the last one out ends the group. Nil when it is not in the
     /// group, else whether the group ended with it.
     @discardableResult
-    public func remove(_ receiverID: String) -> Bool? {
-        lock.lock()
-        guard let p = parts.first(where: { $0.present && $0.receiver.id == receiverID }) else {
-            lock.unlock()
-            return nil
+    public func remove(_ receiverID: String) async -> Bool? {
+        let (part, nowEmpty) = locked(lock) { () -> (Part?, Bool) in
+            guard let p = parts.first(where: { $0.present && $0.receiver.id == receiverID }) else { return (nil, false) }
+            p.present = false
+            return (p, !parts.contains(where: \.present))
         }
-        p.present = false
-        let last = !parts.contains(where: \.present)
-        lock.unlock()
-        p.control?.send(["t": "stop"])
-        p.control?.bye()
+        guard let p = part else { return nil }
+        await p.control?.send(.stop(StopPayload()))
+        await p.control?.bye()
         log("group: \(p.receiver.name) removed")
-        if last { stop(reason: "the last receiver left") }
-        return last
+        if nowEmpty { await stop(reason: "the last receiver left") }
+        return nowEmpty
     }
 
     /// The video senders this frame goes to: a member that joined waits for an IDR.
@@ -424,25 +471,27 @@ public final class GroupSession: @unchecked Sendable {
     }
 
     /// As Engine's: the start again every 1.5 s while the receiver's person is asked, for a minute.
-    private func startWhenAllowed(_ ctl: ControlChannel, _ start: [String: Any], name: String) throws -> [String: Any] {
+    private func startWhenAllowed(_ ctl: AsyncControlChannel, _ start: Message,
+                                  name: String) async throws -> ReadyPayload {
         let until = Date().addingTimeInterval(60)
         var told = false
         while Date() < until {
-            ctl.send(start)
-            guard let r = ctl.waitForAny(["ready", "error"], timeout: 5) else {
+            await ctl.send(start)
+            guard let r = await ctl.waitFor(["ready", "error"], timeout: 5) else {
                 throw EngineError.refused("\(name) did not answer start")
             }
-            if r["t"] as? String == "ready" { return r }
-            let detail = r["detail"] as? String ?? r["code"] as? String ?? "refused"
-            guard r["code"] as? String == "not_allowed", !detail.contains("refused") else {
+            if case let .ready(ready) = r { return ready }
+            guard case let .error(e) = r else { throw EngineError.refused("\(name): refused") }
+            let detail = e.detail ?? e.code ?? "refused"
+            guard e.code == "not_allowed", !detail.contains("refused") else {
                 throw EngineError.refused("\(name): \(detail)")
             }
             if !told {
                 told = true
                 onWaitingForAllow?(name)
             }
-            Thread.sleep(forTimeInterval: 1.5)
-            if ctl.isClosed { throw EngineError.refused("refused on \(name)") }
+            try? await Task.sleep(for: .seconds(1.5))
+            if await ctl.isClosed { throw EngineError.refused("refused on \(name)") }
         }
         throw EngineError.refused("nobody pressed Allow on \(name)")
     }
@@ -455,7 +504,7 @@ public final class GroupSession: @unchecked Sendable {
         return parts.filter(\.present).compactMap { $0[keyPath: kind] }
     }
 
-    private func startMedia() throws {
+    private func startMedia() async throws {
         let videos = live(\.video)
         if !videos.isEmpty, let plan {
             guard let encoder = VideoEncoder(codec: plan.codec, width: plan.width, height: plan.height, fps: plan.fps,
@@ -504,23 +553,12 @@ public final class GroupSession: @unchecked Sendable {
             encoder.encode(buffer, pts: pts, forceIDR: self.wantIDR.take())
         }
         capture.onAudio = { [weak self] sample in self?.audio?.push(sample) }
-        capture.onStop = { [weak self] why in self?.stop(reason: "capture: \(why)") }
-        let started = DispatchSemaphore(value: 0)
-        let outcome = Handoff<Error>()
+        capture.onStop = { [weak self] why in Task { await self?.stop(reason: "capture: \(why)") } }
         // ScreenCaptureKit hands out sound only from a screen stream; for sound only it is a tiny one, unused.
         let size = plan.map { (w: $0.width, h: $0.height, fps: $0.fps) } ?? (w: 64, h: 36, fps: 1)
         let withAudio = audio != nil
-        Task {
-            do {
-                try await capture.start(displayIndex: options.display, width: size.w, height: size.h, fps: size.fps,
-                                        audio: withAudio, fit: options.fit)
-            } catch {
-                outcome.set(error)
-            }
-            started.signal()
-        }
-        started.wait()
-        if let failure = outcome.value { throw failure }
+        try await capture.start(displayIndex: options.display, width: size.w, height: size.h, fps: size.fps,
+                                audio: withAudio, fit: options.fit)
     }
 
     /// Test frames or silence at the real pace, without capture: the whole path runs and nothing is seen or heard.
@@ -556,45 +594,61 @@ public final class GroupSession: @unchecked Sendable {
 
     // MARK: - events
 
-    private func handle(_ k: Int, _ msg: [String: Any]) {
-        switch msg["t"] as? String ?? "" {
-        case "keyframe":
+    private func handle(_ k: Int, _ event: ControlEvent) async {
+        switch event {
+        case let .message(msg):
+            await handle(k, msg)
+        case .reports:
+            // Taken by the connector, as they come (Reports.take).
+            break
+        case let .closed(why):
+            await left(k, why)
+        }
+    }
+
+    private func handle(_ k: Int, _ msg: Message) async {
+        switch msg {
+        case .keyframe:
             wantIDR.set()
-        case "stats":
-            report(k, msg)
-        case "media_key":
+        case let .stats(stats):
+            report(k, stats)
+        case let .mediaKey(key):
             // The TV's remote, for the player on this Mac (PROTOCOL.md 4d).
-            MediaKeys.post(msg["key"] as? String ?? "")
-        case "stop", "bye", "_closed":
-            lock.lock()
+            MediaKeys.post(key.key ?? "")
+        case .stop, .bye:
+            await left(k, msg.type)
+        default:
+            let id = locked(lock) { parts[k].receiver.id }
+            await onMessage?(id, msg)
+        }
+    }
+
+    /// A member that left: the others play on; the last one out ends the group.
+    private func left(_ k: Int, _ why: String) async {
+        let (wasRunning, present, name, nowEmpty) = locked(lock) {
+            () -> (Bool, Bool, String, Bool) in
             let wasRunning = running && !stopping
             let p = parts[k]
             let present = p.present
             p.present = false
-            let last = !parts.contains(where: \.present)
-            lock.unlock()
-            guard wasRunning, present else { return }
-            // A member leaving leaves the others playing; the last one out ends the group.
-            if last {
-                stop(reason: "\(p.receiver.name) stopped")
-            } else {
-                log("group: \(p.receiver.name) left (\(msg["t"] as? String ?? ""))")
-            }
-        default:
-            lock.lock()
-            let id = parts[k].receiver.id
-            lock.unlock()
-            onMessage?(id, msg)
+            return (wasRunning, present, p.receiver.name, !parts.contains(where: \.present))
+        }
+        guard wasRunning, present else { return }
+        if nowEmpty {
+            await stop(reason: "\(name) stopped")
+        } else {
+            log("group: \(name) left (\(why))")
         }
     }
 
     /// A member's stats: what the policy needs, and a new output route's own correction (a soundbar turned on).
-    private func report(_ k: Int, _ stats: [String: Any]) {
+    private func report(_ k: Int, _ stats: StatsPayload) {
         lock.lock()
         defer { lock.unlock() }
         let p = parts[k]
         p.stats = stats
-        p.report = SyncReport(stats: stats)
+        p.report = SyncReport(needMs: stats.need_ms, videoPtsMs: stats.out?.video_pts_ms,
+                              route: stats.out?.route, audioMs: stats.out?.audio_ms)
         guard let route = p.report.route, p.offset.route != route else { return }
         if store.route(p.receiver.id) != route { store.rememberRoute(route, for: p.receiver.id) }
         let ms = store.offset(Sync.offsetKey(p.receiver.id, route: route))
@@ -606,38 +660,34 @@ public final class GroupSession: @unchecked Sendable {
     // MARK: - once a second
 
     private func startTimers() {
-        timers.append(repeating(.seconds(1), on: DispatchQueue(label: "luch.group.stats")) { [weak self] in self?.tick() })
+        timers.append(repeating(.seconds(1), on: DispatchQueue(label: "luch.group.stats")) { [weak self] in
+            Task { await self?.tick() }
+        })
         timers.append(repeating(.milliseconds(100), on: DispatchQueue(label: "luch.group.keepalive")) { [weak self] in
             self?.keepalive()
         })
     }
 
     /// D from what the members reported, into every packet from now on; the numbers to every member and to the app.
-    private func tick() {
-        lock.lock()
-        let video = parts.filter { $0.present && $0.role.video }.compactMap(\.report.videoPtsMs)
-        let need = parts.filter { $0.present && (mode == .watching || $0.role.audio) }.compactMap(\.report.needMs)
-        d = policy.update(nowS: Date().timeIntervalSince(started), videoPtsMs: video, needMs: need)
-        let (dv, da) = (Sync.headerUnits(d.video), Sync.headerUnits(d.audio))
-        let offsets = pending.map { (parts[$0.0], $0.1) }
-        pending = []
-        let members: [[String: Any]] = parts.filter(\.present).map { p in
-            ["id": p.receiver.id, "name": p.receiver.name, "role": p.role.rawValue, "present": p.present,
-             "need_ms": p.report.needMs ?? NSNull(), "video_pts_ms": p.report.videoPtsMs ?? NSNull(),
-             "route": p.report.route ?? NSNull(), "offset_ms": p.offset.ms]
+    private func tick() async {
+        let (dv, da, offsets, live, primary) = locked(lock) {
+            () -> (UInt16, UInt16, [(Part, Double)], [Part], StatsPayload) in
+            let video = parts.filter { $0.present && $0.role.video }.compactMap(\.report.videoPtsMs)
+            let need = parts.filter { $0.present && (mode == .watching || $0.role.audio) }.compactMap(\.report.needMs)
+            d = policy.update(nowS: Date().timeIntervalSince(started), videoPtsMs: video, needMs: need)
+            let offsets = pending.map { (parts[$0.0], $0.1) }
+            pending = []
+            let live = parts.filter(\.present)
+            // The receiver's numbers are the first member's still playing.
+            return (Sync.headerUnits(d.video), Sync.headerUnits(d.audio), offsets, live,
+                    live.first?.stats ?? StatsPayload())
         }
-        let group: [String: Any] = ["id": id, "mode": mode.wire, "sound_only": soundOnly,
-                                    "d_video_ms": d.video, "d_audio_ms": d.audio, "members": members]
-        let live = parts.filter(\.present)
-        // The receiver's numbers are the first member's still playing.
-        let primary = live.first?.stats ?? [:]
-        lock.unlock()
 
         for p in live {
             p.video?.setDelay(dv)
             p.audio?.setDelay(da)
         }
-        for (p, ms) in offsets { p.control?.send(["t": "offset", "ms": ms]) }
+        for (p, ms) in offsets { await p.control?.send(.offset(OffsetPayload(ms: ms))) }
 
         let first = live.compactMap { $0.video ?? $0.audio }.first
         let snap = first?.snapshot()
@@ -647,21 +697,30 @@ public final class GroupSession: @unchecked Sendable {
         let dl = latency >= lastLatency ? latency - lastLatency : latency
         (lastFrames, lastBytes, lastLatency) = (frames, bytes, latency)
         let hostMs = df > 0 ? Double(dl) / Double(df) / 10 : 0
-        let rtt = live.first?.control?.rttMs ?? 0
+        var rtt = 0.0
+        if let ctl = live.first?.control { rtt = await ctl.rttMs }
         func r1(_ x: Double) -> Double { (x * 10).rounded() / 10 }
-        var sender: [String: Any] = ["t": "sender_stats", "rtt_ms": r1(rtt), "host_ms": r1(hostMs), "fps": df,
-                                     "mbps": r1(Double(db) * 8 / 1e6)]
+        var sender = SenderStatsPayload(fps: Int(df), host_ms: r1(hostMs), mbps: r1(Double(db) * 8 / 1e6), rtt_ms: r1(rtt))
         if let plan {
-            sender["encoder"] = plan.codec == .hevc ? "hevc_videotoolbox" : "h264_videotoolbox"
-            sender["res"] = "\(plan.width)x\(plan.height)"
+            sender.encoder = plan.codec == .hevc ? "hevc_videotoolbox" : "h264_videotoolbox"
+            sender.res = "\(plan.width)x\(plan.height)"
         }
-        for p in live { p.control?.send(sender) }
-        let decode = (primary["decode_ms"] as? NSNumber)?.doubleValue ?? 0
-        let all: [String: Any] = ["sender": sender, "receiver": primary, "est_ms": r1(hostMs + rtt / 2 + decode),
-                                  "group": group]
-        lock.lock()
-        last = all
-        lock.unlock()
+        for p in live { await p.control?.send(.senderStats(sender)) }
+
+        let block = locked(lock) {
+            () -> GroupBlock in
+            var block = GroupBlock(id: id, mode: mode.wire, soundOnly: soundOnly,
+                                   videoMs: d.video, audioMs: d.audio)
+            block.members = parts.filter(\.present).map { p in
+                GroupMemberStats(id: p.receiver.id, name: p.receiver.name, role: p.role.rawValue, present: p.present,
+                                 needMs: p.report.needMs, videoPtsMs: p.report.videoPtsMs, route: p.report.route,
+                                 offsetMs: p.offset.ms)
+            }
+            return block
+        }
+        let all = GroupStats(sender: sender, receiver: primary, estMs: r1(hostMs + rtt / 2 + (primary.decode_ms ?? 0)),
+                             group: block)
+        locked(lock) { last = all }
         onStats?(all)
     }
 

@@ -46,6 +46,8 @@ public struct ReceiverCaps {
     public var powerSave = false
     /// What works worse on its Android (welcome `limits.limits`, PROTOCOL.md 5), e.g. "audio_lag".
     public var limits: [String] = []
+    /// It plays in a group: its welcome has `sync` and a clock (PROTOCOL.md 4k).
+    public var canSync = false
 
     /// A phone, tablet or projector running off its own battery. A TV on mains power sends no `battery`, and
     /// `charging` means on power (PROTOCOL.md 5).
@@ -53,64 +55,80 @@ public struct ReceiverCaps {
     /// none=0, light=1, moderate=2, severe=3, critical=4, and worse.
     public var thermalRank: Int { Heat.rank(thermal) }
 
-    public init?(welcome: [String: Any]) {
-        guard (welcome["t"] as? String) == "welcome" else { return nil }
-        name = welcome["name"] as? String ?? "?"
-        model = welcome["model"] as? String ?? ""
-        maxSize = welcome["max"] as? String ?? ""
-        modes = welcome["modes"] as? [String] ?? []
-        decoders = welcome["decoders"] as? [String] ?? []
-        let hw = welcome["hw"] as? [String: Any] ?? [:]
-        audio = hw["audio"] as? [String] ?? []
-        let bench = welcome["bench"] as? [String: Any] ?? [:]
-        benchRes = bench["res"] as? String
-        prefer = bench["prefer"] as? String
-        let display = hw["display"] as? [String: Any] ?? [:]
-        deviceType = display["type"] as? String ?? "unknown"
-        let current = (display["current"] as? String)?.split(separator: "x") ?? []
+    /// The `welcome` as a typed message (PROTOCOL.md 3): a receiver that can decode, how fast, and at which size.
+    public init?(welcome: Message) {
+        guard case let .welcome(w) = welcome else { return nil }
+        name = w.name ?? "?"
+        model = w.model ?? ""
+        maxSize = w.max ?? ""
+        modes = w.modes ?? []
+        decoders = w.decoders ?? []
+        let hw = w.hw
+        audio = hw?.audio ?? []
+        benchRes = w.bench?.res
+        prefer = w.bench?.prefer
+        let display = hw?.display
+        deviceType = display?.type ?? "unknown"
+        let current = (display?.current)?.split(separator: "x") ?? []
         renderWidth = Int(current.first ?? "") ?? 0
         renderHeight = Int(current.last?.split(separator: "@").first ?? "") ?? 0
-        refreshRate = (display["refresh"] as? NSNumber)?.intValue ?? 0
-        density = (display["density"] as? NSNumber)?.doubleValue ?? 0
+        refreshRate = display?.refresh ?? 0
+        density = display?.density ?? 0
         var fastest = 0
-        for entry in (display["modes"] as? [String] ?? []) {
+        for entry in display?.modes ?? [] {
             if let hz = entry.split(separator: "@").last.flatMap({ Int($0) }) { fastest = max(fastest, hz) }
             if let m = DisplayMode(entry), !displayModes.contains(m) { displayModes.append(m) }
         }
         maxRefreshRate = max(fastest, refreshRate)
-        let device = hw["device"] as? [String: Any] ?? [:]
-        battery = (device["battery"] as? NSNumber)?.intValue ?? -1
-        charging = (device["charging"] as? Bool) ?? true
-        thermal = device["thermal"] as? String ?? "none"
-        powerSave = (device["power_save"] as? Bool) ?? false
-        limits = (welcome["limits"] as? [String: Any])?["limits"] as? [String] ?? []
+        // The device's state as the hello found it (PROTOCOL.md 5).
+        battery = hw?.device?.battery ?? -1
+        charging = hw?.device?.charging ?? true
+        thermal = hw?.device?.thermal ?? "none"
+        powerSave = hw?.device?.power_save ?? false
+        limits = w.limits?.limits ?? []
+        // The receiver plays in a group only when it says its clock works (`sync`, PROTOCOL.md 4k).
+        canSync = (w.sync?.v ?? 0) >= 1 && (w.sync?.clock ?? false)
 
+        // `hw.video` is a map from mime to its decoder: JSON keeps maps with keys we do not know as they are.
         var parsed: [String: VideoCapability] = [:]
-        for (mime, raw) in (hw["video"] as? [String: Any] ?? [:]) {
-            guard let entry = raw as? [String: Any] else { continue }
-            let size = (entry["max"] as? String)?.split(separator: "x") ?? []
-            let width = Int(size.first ?? "") ?? 0
-            let height = Int(size.last ?? "") ?? 0
-            let benchEntry = bench[mime] as? [String: Any]
+        for (mime, raw) in hw?.extra["video"]?.object ?? [:] {
+            guard let entry = raw.decode(VideoEntry.self) else { continue }
+            let size = (entry.max)?.split(separator: "x") ?? []
+            let benchEntry = w.bench?.extra[mime]?.decode(BenchEntry.self)
             parsed[mime] = VideoCapability(
                 mime: mime,
-                decoder: entry["decoder"] as? String ?? "",
-                maxWidth: width,
-                maxHeight: height,
-                fullHD60: Self.flag(entry["1080p60"]),
-                uhd60: Self.flag(entry["2160p60"]),
-                tenBit: Self.flag(entry["10bit"]),
-                lowLatency: Self.flag(entry["low_latency"]),
-                benchMs: (benchEntry?["ms"] as? NSNumber)?.doubleValue)
+                decoder: entry.decoder ?? "",
+                maxWidth: Int(size.first ?? "") ?? 0,
+                maxHeight: Int(size.last ?? "") ?? 0,
+                fullHD60: Self.flag(entry.p1080_60),
+                uhd60: Self.flag(entry.p2160_60),
+                tenBit: Self.flag(entry.tenbit),
+                lowLatency: Self.flag(entry.low_latency),
+                benchMs: benchEntry?.ms)
         }
         video = parsed
     }
 
-    private static func flag(_ any: Any?) -> Bool {
-        if let number = any as? NSNumber { return number.boolValue }
-        if let value = any as? Bool { return value }
-        return false
+    /// One mime's entry of `hw.video` and of `bench`: maps keyed by mime type, which the model keeps as JSON.
+    private struct VideoEntry: Decodable {
+        var decoder: String?
+        var max: String?
+        var p1080_60: Bool?
+        var p2160_60: Bool?
+        var tenbit: Bool?
+        var low_latency: Bool?
+
+        enum CodingKeys: String, CodingKey {
+            case decoder, max, tenbit, low_latency
+            case p1080_60 = "1080p60", p2160_60 = "2160p60"
+        }
     }
+
+    private struct BenchEntry: Decodable {
+        var ms: Double?
+    }
+
+    private static func flag(_ value: Bool?) -> Bool { value ?? false }
 
     public func canDecode(_ codec: VideoCodec) -> Bool {
         decoders.contains(codec.rawValue) || video[codec.rawValue] != nil

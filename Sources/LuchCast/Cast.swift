@@ -2,6 +2,7 @@
 // itself, a PDF, or a YouTube video for the TV's own app. The rules are luchd's (luch-linux luchd/src/cast.rs).
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
+import LuchProto
 
 public enum CastKind: Equatable {
     case image, media, subtitle, document, unknown
@@ -18,8 +19,8 @@ public struct CastOptions {
     public var rate: Double?
     public var mime: String?
     public var poster: String?
-    /// The same video in several qualities, best first ([url, mime, w, h]); the receiver plays what its screen shows.
-    public var sources: [[String: Any]] = []
+    /// The same video in several qualities, best first; the receiver plays what its screen shows.
+    public var sources: [MediaSource] = []
 
     public static let passedHeaders = ["Referer", "User-Agent", "Origin", "Cookie", "Authorization"]
 
@@ -37,9 +38,12 @@ public struct CastOptions {
         mime = json["mime"] as? String
         poster = json["poster"] as? String
         subs = json["subs"] as? [String] ?? []
-        sources = (json["sources"] as? [[String: Any]] ?? [])
-            .filter { ($0["url"] as? String).map(Cast.isURL) ?? false }
-            .prefix(12).map { $0 }
+        sources = Array((json["sources"] as? [[String: Any]] ?? []).compactMap { entry -> MediaSource? in
+            guard let url = entry["url"] as? String, Cast.isURL(url) else { return nil }
+            return MediaSource(url: url, mime: entry["mime"] as? String,
+                               w: (entry["w"] as? NSNumber)?.intValue, h: (entry["h"] as? NSNumber)?.intValue,
+                               codec: entry["codec"] as? String)
+        }.prefix(12))
         for (k, v) in json["headers"] as? [String: Any] ?? [:] {
             guard let name = CastOptions.passedHeaders.first(where: { $0.caseInsensitiveCompare(k) == .orderedSame }),
                   let value = v as? String, !value.contains("\r"), !value.contains("\n") else { continue }
@@ -200,26 +204,27 @@ public enum Cast {
     }
 
     /// The message for `items` (paths or http(s) links); documents must be PDF by now (`toPDF`).
-    public static func build(_ items: [String], o: CastOptions, server: FileServer, client: String, me: String) throws -> [String: Any] {
+    public static func build(_ items: [String], o: CastOptions, server: FileServer, client: String,
+                             me: String) throws -> Message {
         guard !items.isEmpty else { throw CastError.bad("nothing to cast") }
         if items.count == 1, let (id, t) = youtube(items[0]) {
-            return ["t": "open_app", "app": "youtube", "id": id, "start": o.start > 0 ? o.start : t]
+            return .openApp(OpenAppPayload(app: "youtube", id: id, start: o.start > 0 ? o.start : t))
         }
         if let d = items.first(where: { kind($0) == .document }) {
             guard !isURL(d) else { throw CastError.bad("a document has to be a file on this Mac") }
             let u = try fileURL(d)
             guard ext(u.path) == "pdf" else { throw CastError.bad("\(u.lastPathComponent): not a PDF yet") }
             let t = server.share(.file(u), client: client, mime: "application/pdf")
-            return ["t": "doc", "url": server.url(host: me, token: t, name: u.lastPathComponent), "mime": "application/pdf",
-                    "name": o.title ?? u.lastPathComponent, "page": Int(o.start)]
+            return .doc(DocPayload(mime: "application/pdf", name: o.title ?? u.lastPathComponent, page: Int(o.start),
+                                   url: server.url(host: me, token: t, name: u.lastPathComponent)))
         }
         if items.allSatisfy({ kind($0) == .image }) {
-            var list: [[String: Any]] = []
+            var list: [PhotoItem] = []
             for i in items.prefix(200) {
                 let (u, _) = try shareOne(i, mime: mime(i), relay: true, o: o, server: server, client: client, me: me)
-                list.append(["url": u, "mime": mime(i), "name": name(i)])
+                list.append(PhotoItem(url: u, mime: mime(i), name: name(i)))
             }
-            return ["t": "photo", "index": 0, "items": list]
+            return .photo(PhotoPayload(index: 0, items: list))
         }
         guard let first = items.first(where: { kind($0) == .media || (isURL($0) && kind($0) == .unknown) }) else {
             throw CastError.bad("no video or sound among the items")
@@ -227,34 +232,30 @@ public enum Cast {
         let relay = o.via == "sender"
         let m = o.mime ?? mime(first)
         let (url, via) = try shareOne(first, mime: m, relay: relay, o: o, server: server, client: client, me: me)
-        var src: [String: Any] = ["url": url]
-        if !m.isEmpty { src["mime"] = m }
-        var list: [[String: Any]] = []
+        let primary = MediaSource(url: url, mime: m.isEmpty ? nil : m)
+        var list: [MediaSource] = []
         for s in o.sources {
             // Every quality travels the way the first one does.
-            let sm = s["mime"] as? String ?? m
-            let (u, _) = try shareOne(s["url"] as? String ?? "", mime: sm, relay: via == "sender", o: o, server: server,
+            let sm = s.mime ?? m
+            let (u, _) = try shareOne(s.url ?? "", mime: sm, relay: via == "sender", o: o, server: server,
                                       client: client, me: me)
-            var e: [String: Any] = ["url": u]
-            if !sm.isEmpty { e["mime"] = sm }
-            for k in ["w", "h", "codec"] { if let v = s[k] { e[k] = v } }
-            list.append(e)
+            list.append(MediaSource(url: u, mime: sm.isEmpty ? nil : sm, w: s.w, h: s.h, codec: s.codec))
         }
-        if list.isEmpty { list = [src] }
+        if list.isEmpty { list = [primary] }
         var title = o.title ?? name(first)
         if o.title == nil, let dot = title.lastIndex(of: ".") { title = String(title[..<dot]) }
-        var msg: [String: Any] = ["t": "media", "via": via, "src": list, "title": title]
-        if o.start > 0 { msg["start"] = o.start }
-        if o.paused { msg["paused"] = true }
-        if let r = o.rate { msg["rate"] = r }
-        if via == "direct" && !o.headers.isEmpty { msg["headers"] = o.headers }
-        var subs: [[String: Any]] = []
+        var msg = MediaPayload(paused: o.paused ? true : nil, rate: o.rate, src: list,
+                               start: o.start > 0 ? o.start : nil, title: title, via: via)
+        if via == "direct" && !o.headers.isEmpty { msg.headers = o.headers }
+        var subs: [MediaSubtitle] = []
         for (n, s) in (o.subs + items.filter { kind($0) == .subtitle }).enumerated() {
-            let (u, _) = try shareOne(s, mime: mime(s), relay: relay || via == "sender", o: o, server: server, client: client, me: me)
+            let (u, _) = try shareOne(s, mime: mime(s), relay: relay || via == "sender", o: o, server: server,
+                                      client: client, me: me)
             let lang = subLang(name(s))
-            subs.append(["id": "s\(n)", "url": u, "mime": mime(s), "lang": lang, "label": lang.isEmpty ? name(s) : lang])
+            subs.append(MediaSubtitle(id: "s\(n)", url: u, mime: mime(s), lang: lang,
+                                      label: lang.isEmpty ? name(s) : lang))
         }
-        if !subs.isEmpty { msg["subs"] = subs }
-        return msg
+        if !subs.isEmpty { msg.subs = subs }
+        return .media(msg)
     }
 }

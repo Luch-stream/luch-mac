@@ -6,6 +6,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Darwin
 import Foundation
+import LuchProto
 
 /// How a TV is talked to, best first: Luch (its own receiver: mirroring, the lowest latency, everything), then Google
 /// Cast (state pushed to us, subtitles, speed, about 2 s to start), then DLNA (state polled once a second, subtitles
@@ -166,28 +167,27 @@ public struct Media: Equatable {
 
     /// The first (best) source of a `media` message, or the first picture of a `photo` one. Documents and the TV's
     /// apps are Luch's alone.
-    public init(message m: [String: Any]) throws {
-        let s = { (v: Any?) in v as? String ?? "" }
-        switch m["t"] as? String {
-        case "media":
-            let src = (m["src"] as? [[String: Any]])?.first ?? [:]
-            url = s(src["url"])
-            mime = s(src["mime"])
-            title = s(m["title"])
-            start = (m["start"] as? NSNumber)?.doubleValue ?? 0
-            paused = m["paused"] as? Bool ?? false
-            poster = m["poster"] as? String
-            subs = (m["subs"] as? [[String: Any]] ?? []).map { Sub(url: s($0["url"]), mime: s($0["mime"]), lang: s($0["lang"])) }
-            ours = m["via"] as? String == "sender"
-        case "photo":
-            let p = (m["items"] as? [[String: Any]])?.first ?? [:]
-            url = s(p["url"])
-            mime = s(p["mime"])
-            title = s(p["name"])
+    public init(message m: Message) throws {
+        switch m {
+        case let .media(media):
+            let src = (media.src ?? []).first
+            url = src?.url ?? ""
+            mime = src?.mime ?? ""
+            title = media.title ?? ""
+            start = media.start ?? 0
+            paused = media.paused ?? false
+            poster = media.poster
+            subs = (media.subs ?? []).map { Sub(url: $0.url ?? "", mime: $0.mime ?? "", lang: $0.lang ?? "") }
+            ours = media.via == "sender"
+        case let .photo(photos):
+            let p = (photos.items ?? []).first
+            url = p?.url ?? ""
+            mime = p?.mime ?? ""
+            title = p?.name ?? ""
             photo = true
             ours = true
-        case "doc": throw TVError("this TV cannot show documents: only a Luch receiver can")
-        case "open_app": throw TVError("this TV cannot open YouTube from here: only a Luch receiver can")
+        case .doc: throw TVError("this TV cannot show documents: only a Luch receiver can")
+        case .openApp: throw TVError("this TV cannot open YouTube from here: only a Luch receiver can")
         default: throw TVError("nothing this TV can play")
         }
     }
@@ -203,8 +203,8 @@ public struct Media: Equatable {
 /// What a session is asked: a `media_cmd` (without "t"), a Luch `volume` message, to end (the TV stops), or to leave
 /// (something newer plays there now: the TV is left alone).
 public enum Ask {
-    case cmd([String: Any])
-    case volume([String: Any])
+    case cmd(MediaCmdPayload)
+    case volume(VolumePayload)
     case stop
     case leave
 }
@@ -212,13 +212,13 @@ public enum Ask {
 /// A monotonic clock in seconds.
 func now() -> Double { ProcessInfo.processInfo.systemUptime }
 
-/// The answer to one ask, waited for by whoever asked.
+/// The answer to one ask, waited for by whoever asked: the TV's volume after a `volume` ask, nothing after a command.
 final class Reply {
     private let done = DispatchSemaphore(value: 0)
     private let lock = NSLock()
-    private var result: Result<[String: Any], TVError>?
+    private var result: Result<VolumePayload?, TVError>?
 
-    func send(_ r: Result<[String: Any], TVError>) {
+    func send(_ r: Result<VolumePayload?, TVError>) {
         lock.lock()
         let first = result == nil
         if first { result = r }
@@ -226,7 +226,7 @@ final class Reply {
         if first { done.signal() }
     }
 
-    func wait(_ seconds: Double) -> Result<[String: Any], TVError>? {
+    func wait(_ seconds: Double) -> Result<VolumePayload?, TVError>? {
         guard done.wait(timeout: .now() + seconds) == .success else { return nil }
         lock.lock()
         defer { lock.unlock() }
@@ -288,26 +288,27 @@ public final class TVSession {
     }
 
     /// Asks the session; waits up to 10 s for the TV.
-    public func ask(_ a: Ask) -> Result<[String: Any], TVError> {
+    public func ask(_ a: Ask) -> Result<VolumePayload?, TVError> {
         let r = Reply()
         guard asks.put((a, r)) else { return .failure(TVError("the TV is no longer playing")) }
         return r.wait(10) ?? .failure(TVError("the TV did not answer"))
     }
 
-    public var state: [String: Any] { tell.last }
+    /// What the TV last said it plays, as Luch's `media_state`.
+    public var state: MediaStatePayload { tell.last }
     public var ended: Bool { asks.closed }
 
     private let volumeLock = NSLock()
-    private var volumeNow: [String: Any]?
+    private var volumeNow: VolumePayload?
 
-    /// The TV's volume as it last said ({"level":N,"muted":B}); nil until it has.
-    public var volume: [String: Any]? {
+    /// The TV's volume as it last said; nil until it has.
+    public var volume: VolumePayload? {
         volumeLock.lock()
         defer { volumeLock.unlock() }
         return volumeNow
     }
 
-    func noteVolume(_ v: [String: Any]) {
+    func noteVolume(_ v: VolumePayload) {
         volumeLock.lock()
         volumeNow = v
         volumeLock.unlock()
@@ -324,13 +325,13 @@ public final class TVSession {
 /// (a seek), and every 5 s while playing; `by` says whether our ask or the TV's own remote caused it.
 final class Teller {
     private let lock = NSLock()
-    private var lastValue: [String: Any] = [:]
+    private var lastValue = MediaStatePayload()
     private var lastSent: Double?
     private var askedAt: Double?
     private var force = false
-    var onState: (([String: Any]) -> Void)?
+    var onState: ((Message) -> Void)?
 
-    var last: [String: Any] {
+    var last: MediaStatePayload {
         lock.lock()
         defer { lock.unlock() }
         return lastValue
@@ -350,44 +351,42 @@ final class Teller {
         let pos = (pos * 10).rounded() / 10
         lock.lock()
         let since = lastSent.map { now() - $0 }
-        let was = lastValue["state"] as? String ?? ""
-        let lastPos = (lastValue["pos"] as? Double) ?? 0
-        let lastRate = lastValue["rate"] as? Double
+        let was = lastValue.state ?? ""
+        let lastPos = lastValue.pos ?? 0
+        let lastRate = lastValue.rate
         let expected = was == "playing" && since != nil ? lastPos + since! * (lastRate ?? 1) : lastPos
-        let changed = was != state || lastRate != rate || abs(pos - expected) > 2.5 || (lastValue["dur"] as? Double) != dur
+        let changed = was != state || lastRate != rate || abs(pos - expected) > 2.5 || lastValue.dur != dur
         let due = force || (state == "playing" && (since ?? 5) >= 5)
         let by = askedAt.map { now() - $0 < 3 } == true ? "sender" : "receiver"
         lock.unlock()
         guard changed || due else { return }
-        var v: [String: Any] = ["t": "media_state", "state": state, "pos": pos, "rate": rate, "by": by,
-                                "live": dur == nil && state != "loading" && state != "error"]
-        if let dur { v["dur"] = dur }
-        send(v)
+        send(MediaStatePayload(by: by, dur: dur, live: dur == nil && state != "loading" && state != "error",
+                               pos: pos, rate: rate, state: state))
     }
 
     /// The end: `reason` "ended" (played to the end), "sender" (stop_cast), "receiver" (stopped on the TV), "replaced"
     /// (something else plays there now) or "gone" (the TV went away).
     func stopped(_ reason: String) {
-        send(["t": "media_state", "state": "stopped", "reason": reason])
+        send(MediaStatePayload(reason: reason, state: "stopped"))
     }
 
     func error(_ detail: String) {
-        send(["t": "media_state", "state": "error", "detail": detail])
+        send(MediaStatePayload(detail: detail, state: "error"))
     }
 
-    private func send(_ v: [String: Any]) {
+    private func send(_ v: MediaStatePayload) {
         lock.lock()
         force = false
         lastValue = v
         lastSent = now()
         let f = onState
         lock.unlock()
-        f?(v)
+        f?(.mediaState(v))
     }
 }
 
 /// Every media_state of a session, the last one `stopped`; called on the session's thread, from the first one on.
-public typealias StateSink = (TVSession, [String: Any]) -> Void
+public typealias StateSink = (TVSession, Message) -> Void
 
 /// Starts playing `m` on `d`; returns once the TV has taken it.
 public func play(_ d: Device, _ m: Media, onState: StateSink? = nil) throws -> TVSession {

@@ -28,9 +28,9 @@ public struct ProbeSignal {
     public func sweepStarts(at: Int64) -> [Int64] { (0..<n).map { at + Int64($0 * (ms + gapMs)) * 1000 } }
 
     /// The `probe` message for one member.
-    public func message(id: String, at: Int64, gain: Double) -> [String: Any] {
-        ["t": "probe", "id": id, "at": at, "signal": "sweep", "f0": Int(AcousticProbe.f0), "f1": Int(AcousticProbe.f1),
-         "ms": ms, "n": n, "gap_ms": gapMs, "gain": gain]
+    public func message(id: String, at: Int64, gain: Double) -> Message {
+        .probe(ProbePayload(at: Int(at), f0: Int(AcousticProbe.f0), f1: Int(AcousticProbe.f1), gain: gain,
+                            gap_ms: gapMs, id: id, ms: Double(ms), n: n, signal: "sweep"))
     }
 }
 
@@ -209,17 +209,17 @@ public final class Calibrator {
     }
 
     /// Plays, records, measures and sets each sounding member's correction. Throws when it cannot start at all.
-    public func run() throws -> [Outcome] {
+    public func run() async throws -> [Outcome] {
         let members = group.members.filter(\.role.audio)
         guard members.count >= 2 else {
             throw CalibrationError("calibration needs two or more receivers playing sound in the group")
         }
-        group.onMessage = { [inbox] id, msg in inbox.put(id, msg) }
+        group.onMessage = { [inbox] id, msg in await inbox.put(id, msg) }
         defer { group.onMessage = nil }
         try mic.start()
         defer { mic.stop() }
 
-        var answers = pass(members, gain: signal.gain)
+        var answers = await pass(members, gain: signal.gain)
         var results = detect(answers)
         if let rec = results.recording, rec.peak == 0 {
             throw CalibrationError("the microphone hears nothing: is it muted, or not allowed (System Settings, " +
@@ -228,12 +228,13 @@ public final class Calibrator {
         // Who played but was not heard well enough is asked once more, louder; who refused is not.
         let again = members.filter { results.measured[$0.receiver.id]?.accepted == false }
         if !again.isEmpty {
-            let retry = pass(again, gain: Calibration.retryGain)
+            let retry = await pass(again, gain: Calibration.retryGain)
             for (id, a) in retry { answers[id] = a }
             let second = detect(retry)
             for (id, r) in second.measured { results.measured[id] = r }
         }
-        return finish(members, answers: answers, results: results.measured, retried: Set(again.map(\.receiver.id)))
+        return await finish(members, answers: answers, results: results.measured,
+                            retried: Set(again.map(\.receiver.id)))
     }
 
     // MARK: - one pass
@@ -254,21 +255,24 @@ public final class Calibrator {
     }
 
     /// Sends each member its probe, its turn after the one before, and waits for every answer (or its time).
-    private func pass(_ members: [GroupMember], gain: Double) -> [String: Answer] {
+    private func pass(_ members: [GroupMember], gain: Double) async -> [String: Answer] {
         let probe = UUID().uuidString
         let now = nowUS()
         let d = group.delay
         let starts = Calibration.memberStarts(at: Calibration.firstAt(nowUS: now, dMs: max(d.video, d.audio)),
                                               count: members.count, signal: signal)
         var answers: [String: Answer] = [:]
-        for (m, at) in zip(members, starts) where !group.send(signal.message(id: probe, at: at, gain: gain),
-                                                              to: m.receiver.id) {
-            answers[m.receiver.id] = .refused("not connected")
+        for (m, at) in zip(members, starts) {
+            guard await group.send(signal.message(id: probe, at: at, gain: gain), to: m.receiver.id) else {
+                answers[m.receiver.id] = .refused("not connected")
+                continue
+            }
         }
         let waiting = Set(members.map(\.receiver.id)).subtracting(answers.keys)
         // Each sweep is heard at its pts + D + the member's offset; probe_done comes after its last one.
         let end = (starts.last ?? now) + signal.slotUS + Int64(max(d.video, d.audio) * 1000)
-        let got = inbox.wait(probe: probe, from: waiting, until: Date() + Double(end - now) / 1e6 + Self.answerS)
+        let got = await inbox.wait(probe: probe, from: waiting,
+                                   until: Date() + Double(end - now) / 1e6 + Self.answerS)
         for id in waiting {
             answers[id] = got[id].map(Self.answer) ?? .refused("no answer to the probe")
         }
@@ -278,22 +282,23 @@ public final class Calibrator {
             return nil
         }.max() ?? end
         let wait = Double(last + Self.tailUS - nowUS()) / 1e6
-        if wait > 0 { Thread.sleep(forTimeInterval: wait) }
+        if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
         return answers
     }
 
-    private static func answer(_ msg: [String: Any]) -> Answer {
-        if msg["t"] as? String == "probe_done" {
-            if msg["dry_run"] as? Bool == true { return .refused("it only answered a dry run: update the receiver") }
-            let played = (msg["played"] as? [Any] ?? []).compactMap { ($0 as? NSNumber)?.int64Value }
-            return played.isEmpty ? .refused("it played nothing") : .played(played, src: msg["src"] as? String)
+    private static func answer(_ msg: Message) -> Answer {
+        if case let .probeDone(done) = msg {
+            if done.extra["dry_run"]?.bool == true { return .refused("it only answered a dry run: update the receiver") }
+            let played = (done.played ?? []).map(Int64.init)
+            return played.isEmpty ? .refused("it played nothing") : .played(played, src: done.src)
         }
-        switch msg["code"] as? String ?? "" {
+        guard case let .error(e) = msg else { return .refused("refused") }
+        switch e.code ?? "" {
         case "probe_off": return .refused("it plays no sound here, or calibration is off in its settings")
         case "not_playing": return .refused("it is not playing this group's sound")
         case "not_synced": return .refused("its clock is not in step yet: try again in a few seconds")
         case "late": return .refused("the probe came too late for its sound: try again")
-        case let code: return .refused(msg["detail"] as? String ?? (code.isEmpty ? "refused" : code))
+        case let code: return .refused(e.detail ?? (code.isEmpty ? "refused" : code))
         }
     }
 
@@ -328,6 +333,8 @@ public final class Calibrator {
 
     // MARK: - what was heard, kept for a look afterwards
 
+    // The notes and `Outcome.json` are the diagnostic files the person (and `luchctl calibrate --save`) reads, not
+    // control messages: they stay plain JSON.
     private var notes: [[String: Any]] = []
     private var lastRecording: MicRecording?
 
@@ -374,7 +381,7 @@ public final class Calibrator {
     // MARK: - the corrections
 
     private func finish(_ members: [GroupMember], answers: [String: Answer], results: [String: Detected],
-                        retried: Set<String>) -> [Outcome] {
+                        retried: Set<String>) async -> [Outcome] {
         var heard: [Calibration.Heard] = []
         for m in members {
             let id = m.receiver.id
@@ -383,7 +390,8 @@ public final class Calibrator {
             }
         }
         let offsets = Dictionary(Calibration.offsets(fromHeard: heard).map { ($0.id, $0.ms) }) { a, _ in a }
-        return members.map { m in
+        var outcomes: [Outcome] = []
+        for m in members {
             let id = m.receiver.id
             let h = heard.first { $0.id == id }
             let r = results[id]
@@ -396,52 +404,55 @@ public final class Calibrator {
             }
             if let ms = offsets[id] ?? nil {
                 store.setOffset(ms, key: Sync.offsetKey(id, route: store.route(id)))
-                group.setOffset(ms, for: id)
-                return Outcome(id: id, name: m.receiver.name, measured: true, delayMs: h?.delayMs, offsetMs: ms,
-                               psrDb: psr, spreadMs: spread, retried: retried.contains(id), src: src, why: "ok")
+                await group.setOffset(ms, for: id)
+                outcomes.append(Outcome(id: id, name: m.receiver.name, measured: true, delayMs: h?.delayMs,
+                                        offsetMs: ms, psrDb: psr, spreadMs: spread, retried: retried.contains(id),
+                                        src: src, why: "ok"))
+                continue
             }
             let why: String
             switch answers[id] {
             case .refused(let text)?: why = text
             default: why = r.map { $0.accepted ? "the sweeps disagree" : $0.result.why } ?? "not heard"
             }
-            return Outcome(id: id, name: m.receiver.name, measured: false, delayMs: nil,
-                           offsetMs: store.currentOffset(id), psrDb: psr, spreadMs: spread,
-                           retried: retried.contains(id), src: src, why: why)
+            outcomes.append(Outcome(id: id, name: m.receiver.name, measured: false, delayMs: nil,
+                                    offsetMs: store.currentOffset(id), psrDb: psr, spreadMs: spread,
+                                    retried: retried.contains(id), src: src, why: why))
         }
+        return outcomes
     }
 }
 
-/// The members' answers to a probe, as they come on their control channels.
-private final class Inbox {
-    private let cond = NSCondition()
-    private var got: [String: [[String: Any]]] = [:]
+/// The members' answers to a probe, as they come on their control channels. An actor: the calibration waits on it
+/// with `await` while the sessions' events put the answers in.
+private actor Inbox {
+    private var got: [String: [Message]] = [:]
 
-    func put(_ id: String, _ msg: [String: Any]) {
-        guard ["probe_done", "error"].contains(msg["t"] as? String ?? "") else { return }
-        cond.lock()
+    func put(_ id: String, _ msg: Message) {
+        switch msg {
+        case .probeDone, .error: break
+        default: return
+        }
         got[id, default: []].append(msg)
-        cond.broadcast()
-        cond.unlock()
     }
 
     /// Each member's answer to `probe` (its probe_done, or an error about probing), once all are in or at `until`.
-    func wait(probe: String, from ids: Set<String>, until: Date) -> [String: [String: Any]] {
-        cond.lock()
-        defer { cond.unlock() }
+    func wait(probe: String, from ids: Set<String>, until: Date) async -> [String: Message] {
         while true {
-            var found: [String: [String: Any]] = [:]
+            var found: [String: Message] = [:]
             for id in ids {
                 found[id] = got[id]?.first { m in
-                    if m["t"] as? String == "probe_done" { return m["id"] as? String == probe }
+                    if case let .probeDone(p) = m { return p.id == probe }
                     // An error about probing; one without an id is about a probe it could not read.
-                    return m["for"] as? String == "probe" && (m["id"] as? String).map { $0 == probe } ?? true
+                    guard case let .error(e) = m else { return false }
+                    return e.for == "probe" && (e.id.map { $0 == probe } ?? true)
                 }
             }
-            if found.count == ids.count || !cond.wait(until: until) {
+            if found.count == ids.count || Date() >= until {
                 for id in found.keys { got[id] = nil }
                 return found
             }
+            try? await Task.sleep(for: .milliseconds(20))
         }
     }
 }

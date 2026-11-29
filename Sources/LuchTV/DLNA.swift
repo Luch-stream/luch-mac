@@ -163,10 +163,10 @@ public enum DLNA {
                     if let (a, reply) = session.asks.take(until: nextPoll) {
                         switch a {
                         case .leave:
-                            reply.send(.success([:]))
+                            reply.send(.success(nil))
                             return "replaced"
                         case .stop:
-                            reply.send(av.call("Stop", [("InstanceID", "0")]).map { _ in [:] })
+                            reply.send(av.call("Stop", [("InstanceID", "0")]).map { _ in nil })
                             return "sender"
                         case .cmd(let c):
                             tell.asked()
@@ -236,36 +236,35 @@ public enum DLNA {
             session.finish(why)
         }
 
-        func command(_ c: [String: Any], _ seen: Seen) -> Result<[String: Any], TVError> {
+        func command(_ c: MediaCmdPayload, _ seen: Seen) -> Result<VolumePayload?, TVError> {
             let id = [("InstanceID", "0")]
             let play = [("InstanceID", "0"), ("Speed", "1")]
             func seek(_ to: Double) -> Result<String, TVError> {
                 let to = seen.dur.map { min(max(0, to), max(0, $0 - 1)) } ?? max(0, to)
                 return av.call("Seek", [("InstanceID", "0"), ("Unit", "REL_TIME"), ("Target", hms(to))])
             }
-            let number = { (k: String) in (c[k] as? NSNumber)?.doubleValue }
             let r: Result<String, TVError>
-            switch c["do"] as? String ?? "" {
+            switch c.do ?? "" {
             case "play": r = av.call("Play", play)
             case "pause": r = av.call("Pause", id)
             case "toggle": r = seen.state == "PLAYING" ? av.call("Pause", id) : av.call("Play", play)
             case "seek":
-                guard let p = number("pos") else { return .failure(TVError("seek needs pos")) }
+                guard let p = c.pos else { return .failure(TVError("seek needs pos")) }
                 r = seek(p)
             case "skip":
-                guard let by = number("by") else { return .failure(TVError("skip needs by")) }
+                guard let by = c.by else { return .failure(TVError("skip needs by")) }
                 r = seek(seen.posNow + by)
-            case "rate" where number("rate") == 1: r = av.call("Play", play)
+            case "rate" where c.rate == 1: r = av.call("Play", play)
             case "rate": return .failure(TVError("this TV plays at one speed only"))
             case "sub", "audio": return .failure(TVError("choose subtitles and sound tracks with the TV's remote"))
             case "state": r = .success("")
             case let d: return .failure(TVError("unknown media command \(d)"))
             }
-            return r.map { _ in [:] }
+            return r.map { _ in nil }
         }
 
         /// A Luch `volume` message ({"level"}, {"step"}, {"muted"}) done over RenderingControl; the volume after it.
-        func volume(_ rc: Soap, _ v: [String: Any]) -> Result<[String: Any], TVError> {
+        func volume(_ rc: Soap, _ v: VolumePayload) -> Result<VolumePayload?, TVError> {
             let master = [("InstanceID", "0"), ("Channel", "Master")]
             func get() -> Result<(Int, Bool), TVError> {
                 rc.call("GetVolume", master).map { body in
@@ -279,16 +278,16 @@ public enum DLNA {
                 rc.call("SetVolume", master + [("DesiredVolume", String(min(100, max(0, level))))])
             }
             do {
-                if let l = (v["level"] as? NSNumber)?.intValue {
+                if let l = v.level.map({ Int($0) }) {
                     _ = try set(l).get()
-                } else if let s = (v["step"] as? NSNumber)?.intValue {
+                } else if let s = v.step {
                     let (l, _) = try get().get()
                     _ = try set(l + s.signum() * volumeStep).get()
-                } else if let m = v["muted"] as? Bool {
+                } else if let m = v.muted {
                     _ = try rc.call("SetMute", master + [("DesiredMute", m ? "1" : "0")]).get()
                 }
                 let (level, muted) = try get().get()
-                return .success(["level": level, "muted": muted])
+                return .success(VolumePayload(level: Double(level), muted: muted))
             } catch {
                 return .failure(error)
             }

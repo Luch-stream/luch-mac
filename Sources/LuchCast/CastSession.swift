@@ -6,186 +6,186 @@ import LuchEngine
 import LuchNet
 import LuchProto
 
-public final class CastSession {
+/// `@unchecked Sendable`: its state is read and written under `lock` and read from any thread (the presenter view,
+/// the menu); the channel it sends on is an actor.
+public final class CastSession: @unchecked Sendable {
     public let receiver: Receiver
-    public let welcome: [String: Any]
-    let ctl: ControlChannel
+    /// The receiver's welcome, typed.
+    public let welcome: WelcomePayload
+    let ctl: AsyncControlChannel
     private let lock = NSLock()
-    private var lastState: [String: Any] = [:]
+    private var lastState: MediaStatePayload?
     private var docPages: (page: Int, pages: Int) = (0, 0)
     private var stopped = false
-    /// Every media_state (and {"state":"stopped"} at the end), for whoever follows it (luchctl, the browser).
-    public var onState: (([String: Any]) -> Void)?
+    /// The channel's events, one task for the session.
+    private var events: Task<Void, Never>?
+    /// Every media_state (and a `stopped` one at the end), for whoever follows it (luchctl, the browser).
+    public var onState: ((MediaStatePayload) -> Void)?
     /// What is shown changed: something started or ended, a page turned, the video paused (the menu follows it).
     public var onShowing: (() -> Void)?
     private var shown: String?
-    private var volumeNow: [String: Any]?
-    /// Every message from the receiver, and {"t":"stop"} when what it shows for us ends (the presenter view).
-    public var onMessage: (([String: Any]) -> Void)?
+    private var volumeNow: VolumePayload?
+    /// Every message from the receiver, and `.stop` when what it shows for us ends (the presenter view).
+    public var onMessage: ((Message) -> Void)?
 
     /// The receiver's volume as it last said ({"level":N,"muted":B}); nil when it keeps its volume to itself.
-    public var currentVolume: [String: Any]? {
-        lock.lock()
-        defer { lock.unlock() }
-        return volumeNow
+    public var currentVolume: VolumePayload? {
+        locked(lock) { volumeNow }
     }
 
     /// What this session shows on the receiver now: "media", "photo", "doc" or "app"; nil when nothing.
     public var showing: String? {
-        lock.lock()
-        defer { lock.unlock() }
-        return shown
+        locked(lock) { shown }
     }
 
     /// The document's page (from 0) and page count; (0, 0) without one.
     public var pages: (page: Int, pages: Int) {
-        lock.lock()
-        defer { lock.unlock() }
-        return docPages
+        locked(lock) { docPages }
     }
 
-    public var isOpen: Bool { !ctl.isClosed }
+    public var isOpen: Bool {
+        get async { !(await ctl.isClosed) }
+    }
     /// TLS (v1), not the plain port of an older receiver.
     public var isEncrypted: Bool { ctl.secure }
 
-    private init(receiver: Receiver, ctl: ControlChannel, welcome: [String: Any]) {
+    private init(receiver: Receiver, ctl: AsyncControlChannel, welcome: WelcomePayload) {
         self.receiver = receiver
         self.ctl = ctl
         self.welcome = welcome
     }
 
-    public static func open(_ r: Receiver) throws -> CastSession {
+    public static func open(_ r: Receiver) async throws -> CastSession {
         let me = senderIdentity()
         // TLS and pairing when the receiver offers them; fails with "asks for pairing" while a code waits.
-        let c = try Connector.shared.open(r, hello: ["t": "hello", "v": Int(Proto.version), "id": me.id, "name": me.name,
-                                                     "app": Proto.app, "want": ["media", "photo", "reports"]])
-        let ctl = c.channel
-        let welcome = c.welcome
-        let s = CastSession(receiver: r, ctl: ctl, welcome: welcome)
-        s.volumeNow = welcome["volume"] as? [String: Any]
-        ctl.onEvent = { [weak s] msg in s?.event(msg) }
-        ctl.onClosed = { [weak s] _ in s?.ended("closed") }
+        let c = try await Connector.shared.open(r, hello: HelloPayload(app: Proto.app, id: me.id, name: me.name,
+                                                                      v: Int(Proto.version),
+                                                                      want: ["media", "photo", "reports"]))
+        guard case let .welcome(welcome) = c.welcome else { throw CastError.bad("\(r.name): not a welcome") }
+        let s = CastSession(receiver: r, ctl: c.channel, welcome: welcome)
+        s.volumeNow = welcome.volume
+        let stream = await c.channel.eventStream()
+        s.events = Task { [weak s] in
+            for await event in stream { s?.event(event) }
+        }
         return s
     }
 
     public func can(_ mode: String) -> Bool {
-        (welcome["modes"] as? [String])?.contains(mode) ?? false
+        (welcome.modes ?? []).contains(mode)
     }
 
-    private func event(_ m: [String: Any]) {
-        if m["t"] as? String != "stop" { onMessage?(m) }
-        switch m["t"] as? String ?? "" {
-        case "media_state":
-            lock.lock()
-            let ignore = stopped
-            if !ignore { lastState = m }
-            if !ignore, m["state"] as? String == "stopped", shown == "media" { shown = nil }
-            lock.unlock()
+    private func event(_ event: ControlEvent) {
+        switch event {
+        case let .message(msg):
+            deliver(msg)
+        case .reports:
+            // Taken by the connector, as they come (Reports.take).
+            break
+        case .closed:
+            ended("closed")
+        }
+    }
+
+    private func deliver(_ m: Message) {
+        if m.type != MessageType.stop.rawValue { onMessage?(m) }
+        switch m {
+        case let .mediaState(state):
+            let ignore = locked(lock) { () -> Bool in
+                if !stopped { lastState = state }
+                if !stopped, state.state == "stopped", shown == "media" { shown = nil }
+                return stopped
+            }
             if !ignore {
-                onState?(m)
+                onState?(state)
                 onShowing?()
             }
-        case "media_ready":
-            lock.lock()
-            stopped = false
-            lock.unlock()
-        case "doc_ready":
-            lock.lock()
-            docPages = (0, (m["pages"] as? NSNumber)?.intValue ?? 0)
-            lock.unlock()
-        case "doc_page":
-            lock.lock()
-            docPages.page = (m["page"] as? NSNumber)?.intValue ?? 0
-            lock.unlock()
+        case .mediaReady:
+            locked(lock) { stopped = false }
+        case let .docReady(ready):
+            locked(lock) { docPages = (0, ready.pages ?? 0) }
+        case let .docPage(page):
+            locked(lock) { docPages.page = page.page ?? 0 }
             onShowing?()
-        case "volume":
-            lock.lock()
-            volumeNow = m.filter { $0.key != "t" }
-            lock.unlock()
+        case let .volume(volume):
+            locked(lock) { volumeNow = volume }
             onShowing?()
-        case "stop":
-            ended((m["reason"] as? String) ?? "receiver")
+        case let .stop(stop):
+            ended(stop.reason ?? "receiver")
         default:
             break
         }
     }
 
     private func ended(_ reason: String) {
-        lock.lock()
-        let had = !lastState.isEmpty
-        lastState = [:]
-        let was = shown
-        shown = nil
-        docPages = (0, 0)
-        lock.unlock()
-        onMessage?(["t": "stop", "reason": reason])
+        let (had, was) = locked(lock) { () -> (Bool, String?) in
+            let had = lastState != nil
+            let was = shown
+            lastState = nil
+            shown = nil
+            docPages = (0, 0)
+            return (had, was)
+        }
+        onMessage?(.stop(StopPayload(reason: reason)))
         if was != nil { onShowing?() }
-        if had { onState?(["t": "media_state", "state": "stopped", "reason": reason]) }
+        if had { onState?(MediaStatePayload(reason: reason, state: "stopped")) }
     }
 
-    public var state: [String: Any] {
-        lock.lock()
-        defer { lock.unlock() }
-        return lastState
+    public var state: MediaStatePayload? {
+        locked(lock) { lastState }
     }
 
     /// Sends what `items` make, and waits for the receiver to take it. Returns "media", "photo", "doc" or "app".
-    public func cast(_ items: [String], options: CastOptions, server: FileServer) throws -> String {
+    public func cast(_ items: [String], options: CastOptions, server: FileServer) async throws -> String {
         var items = items
         for (i, s) in items.enumerated() where Cast.kind(s) == .document && Cast.ext(s) != "pdf" {
             let out = FileManager.default.temporaryDirectory.appendingPathComponent("luch-doc", isDirectory: true)
             items[i] = try Cast.toPDF(try Cast.fileURL(s), outDir: out).path
         }
         let msg = try Cast.build(items, o: options, server: server, client: receiver.address, me: ctl.localAddress)
-        let t = msg["t"] as? String ?? ""
-        ctl.drain()
-        lock.lock()
-        stopped = false
-        lock.unlock()
-        ctl.send(msg)
-        guard let r = ctl.waitForAny(["media_ready", "photo_ready", "doc_ready", "app_opened", "error"], timeout: 10) else {
+        let t = msg.type
+        await ctl.drain()
+        locked(lock) { stopped = false }
+        await ctl.send(msg)
+        guard let r = await ctl.waitFor(["media_ready", "photo_ready", "doc_ready", "app_opened", "error"],
+                                        timeout: 10) else {
             throw CastError.bad("\(receiver.name) did not answer")
         }
-        if r["t"] as? String == "error" {
-            let code = r["code"] as? String ?? "error"
+        if case let .error(e) = r {
+            let code = e.code ?? "error"
             if code == "unknown" { throw CastError.bad("this receiver version cannot show that yet: update it") }
             if code == "no_app" { throw CastError.bad("the TV has no YouTube app") }
-            throw CastError.bad(code + ((r["detail"] as? String).map { ": \($0)" } ?? ""))
+            throw CastError.bad(code + (e.detail.map { ": \($0)" } ?? ""))
         }
-        let kind = t == "open_app" ? "app" : t
-        lock.lock()
-        shown = kind
-        lock.unlock()
+        let kind = t == MessageType.openApp.rawValue ? "app" : t
+        locked(lock) { shown = kind }
         onShowing?()
         return kind
     }
 
     /// Pointer, ink, blank and page turns (PROTOCOL.md 4h): on this channel, as only the sender of what is shown may
     /// draw on it.
-    public func send(_ m: [String: Any]) {
-        ctl.send(m)
+    public func send(_ m: Message) async {
+        await ctl.send(m)
     }
 
-    public func command(_ cmd: [String: Any]) {
-        var m = cmd
-        m["t"] = "media_cmd"
-        ctl.send(m)
+    /// A `media_cmd` built from `cmd`'s own fields.
+    public func command(_ cmd: MediaCmdPayload) async {
+        await ctl.send(.mediaCmd(cmd))
     }
 
-    public func stop() {
-        lock.lock()
-        stopped = true
-        lock.unlock()
-        ctl.send(["t": "stop"])
+    public func stop() async {
+        locked(lock) { stopped = true }
+        await ctl.send(.stop(StopPayload()))
         ended("sender")
     }
 
-    public func sleep() throws {
-        ctl.drain()
-        ctl.send(["t": "sleep"])
-        guard let r = ctl.waitForAny(["sleeping", "error"], timeout: 5) else { return } // the TV went with its network
-        if r["t"] as? String == "error" {
-            switch r["sleep"] as? String {
+    public func sleep() async throws {
+        await ctl.drain()
+        await ctl.send(.sleep(SleepPayload()))
+        guard let r = await ctl.waitFor(["sleeping", "error"], timeout: 5) else { return } // the TV went with its network
+        if case let .error(e) = r {
+            switch e.sleep {
             case "off": throw CastError.bad("sleep is off on the receiver: turn on \"Luch\" in its accessibility settings")
             case "no": throw CastError.bad("the receiver's Android is too old to be put to sleep (9 or newer)")
             default: throw CastError.bad("this receiver version cannot sleep yet: update it")
@@ -194,34 +194,33 @@ public final class CastSession {
     }
 
     /// "0".."100", "+", "-", "mute", "unmute"; the receiver's volume after it. "" only reads it.
-    public func volume(_ what: String) throws -> [String: Any] {
-        var m: [String: Any] = ["t": "volume"]
+    public func volume(_ what: String) async throws -> VolumePayload {
+        var m = VolumePayload()
         switch what {
         case "":
             guard let v = currentVolume else { throw CastError.bad("the TV keeps its volume to itself") }
             return v
-        case "+", "up": m["step"] = 1
-        case "-", "down": m["step"] = -1
-        case "mute": m["muted"] = true
-        case "unmute": m["muted"] = false
+        case "+", "up": m.step = 1
+        case "-", "down": m.step = -1
+        case "mute": m.muted = true
+        case "unmute": m.muted = false
         default:
             guard let n = Int(what.replacingOccurrences(of: "%", with: "")), (0...100).contains(n) else {
                 throw CastError.bad("volume: 0..100, +, -, mute or unmute")
             }
-            m["level"] = n
+            m.level = Double(n)
         }
-        ctl.drain()
-        ctl.send(m)
-        guard let r = ctl.waitForAny(["volume", "error"], timeout: 3) else { throw CastError.bad("no answer") }
-        if r["t"] as? String == "error" { throw CastError.bad("the TV keeps its volume to itself") }
-        return r.filter { $0.key != "t" }
+        await ctl.drain()
+        await ctl.send(.volume(m))
+        guard let r = await ctl.waitFor(["volume", "error"], timeout: 3) else { throw CastError.bad("no answer") }
+        if case .error = r { throw CastError.bad("the TV keeps its volume to itself") }
+        guard case let .volume(v) = r else { throw CastError.bad("no answer") }
+        return v
     }
 
     /// "next", "prev" or a page from 1; returns "page/pages".
-    public func page(_ what: String) throws -> String {
-        lock.lock()
-        let (page, pages) = docPages
-        lock.unlock()
+    public func page(_ what: String) async throws -> String {
+        let (page, pages) = locked(lock) { docPages }
         guard pages > 0 else { throw CastError.bad("no document on that receiver") }
         let to: Int
         switch what {
@@ -231,11 +230,11 @@ public final class CastSession {
             guard let n = Int(what), (1...pages).contains(n) else { throw CastError.bad("page 1..\(pages), next or prev") }
             to = n - 1
         }
-        ctl.send(["t": "doc_page", "page": to])
+        await ctl.send(.docPage(DocPagePayload(page: to)))
         return "\(to + 1)/\(pages)"
     }
 
-    public func close() {
-        ctl.bye()
+    public func close() async {
+        await ctl.bye()
     }
 }

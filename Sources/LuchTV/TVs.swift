@@ -18,7 +18,7 @@ public final class TVs {
     /// The list changed, or what plays on a TV did (the menu follows it). Called on any thread.
     public var onChange: (() -> Void)?
     /// Every media_state of a row, the last one `stopped`.
-    public var onState: ((_ row: String, [String: Any]) -> Void)?
+    public var onState: ((_ row: String, Message) -> Void)?
 
     /// A device not seen again for this long is gone (SSDP has no reliable bye; mDNS tells removals itself).
     static let forgetAfter = 200.0
@@ -140,21 +140,24 @@ public final class TVs {
 
     /// What `cmd` does on `row` when a TV without Luch is meant (the row is one, `transport` names one, or one plays
     /// for it); nil when it is a Luch receiver's to do. `luch` are the Luch receivers found, for the rows.
-    public func handle(_ request: [String: Any], row: String, luch: [Entry], files: () throws -> FileServer) -> [String: Any]? {
+    public func handle(_ request: [String: Any], row: String, luch: [Entry],
+                       files: () throws -> FileServer) -> [String: JSONValue]? {
         let cmd = request["cmd"] as? String ?? ""
         let options = request["options"] as? [String: Any] ?? [:]
         let forced: TVKind?
         switch options["transport"] as? String {
         case nil, "", "auto": forced = nil
         case let t?:
-            guard let k = TVKind(rawValue: t) else { return ["error": "transport must be luch, cast or dlna, not \(t)"] }
+            guard let k = TVKind(rawValue: t) else {
+                return ["error": .string("transport must be luch, cast or dlna, not \(t)")]
+            }
             forced = k
         }
         let groups = self.groups(luch: luch)
         let way = pick(groups, id: row, forced: forced)
         if forced != nil, way == nil {
-            return ["error": "\(row) cannot be reached that way: its ways are " +
-                    (groups.first { $0.contains { $0.id == row } }?.map(\.kind.rawValue).joined(separator: ", ") ?? "none")]
+            return ["error": .string("\(row) cannot be reached that way: its ways are " +
+                (groups.first { $0.contains { $0.id == row } }?.map(\.kind.rawValue).joined(separator: ", ") ?? "none"))]
         }
         let playing = session(row)
         let isTV = way.map { $0.kind != .luch } ?? (TVKind.of(row) != .luch)
@@ -162,18 +165,28 @@ public final class TVs {
             switch cmd {
             case "cast":
                 guard isTV else { return nil }
-                guard let id = way?.id, let d = device(id) else { return ["error": "the TV went away"] }
-                return ["ok": true, "kind": try cast(row: row, device: d, request: request, files: try files())]
+                guard let id = way?.id, let d = device(id) else { return ["error": .string("the TV went away")] }
+                return ["ok": .bool(true), "kind": .string(try cast(row: row, device: d, request: request,
+                                                                    files: try files()))]
             case "media_cmd":
-                guard let s = playing else { return isTV ? ["error": "nothing plays there for us"] : nil }
-                guard let c = request["media"] as? [String: Any], c["do"] is String else { return ["error": "no media command"] }
-                _ = try s.ask(.cmd(c)).get()
-                return ["ok": true]
+                guard let s = playing else {
+                    return isTV ? ["error": .string("nothing plays there for us")] : nil
+                }
+                guard let c = request["media"] as? [String: Any], let d = c["do"] as? String else {
+                    return ["error": .string("no media command")]
+                }
+                let cmd = MediaCmdPayload(by: (c["by"] as? NSNumber)?.doubleValue, do: d, id: c["id"] as? String,
+                                          pos: (c["pos"] as? NSNumber)?.doubleValue,
+                                          rate: (c["rate"] as? NSNumber)?.doubleValue)
+                _ = try s.ask(.cmd(cmd)).get()
+                return ["ok": .bool(true)]
             case "media_state":
-                guard let s = playing else { return isTV ? ["ok": true, "state": [String: Any]()] : nil }
-                return ["ok": true, "state": s.state]
+                guard let s = playing else {
+                    return isTV ? ["ok": .bool(true), "state": .object([:])] : nil
+                }
+                return ["ok": .bool(true), "state": .object(s.state.dictionary)]
             case "stop_cast":
-                guard let s = playing else { return isTV ? ["ok": true] : nil }
+                guard let s = playing else { return isTV ? ["ok": .bool(true)] : nil }
                 let r = s.ask(.stop)
                 lock.lock()
                 if sessions[row] === s { sessions[row] = nil }
@@ -181,44 +194,47 @@ public final class TVs {
                 (try? files())?.forget(client: s.device.address)
                 onChange?()
                 _ = try r.get()
-                return ["ok": true]
+                return ["ok": .bool(true)]
             case "volume":
                 guard let s = playing else {
-                    return isTV ? ["error": "this TV's volume can be set while it plays something cast to it"] : nil
+                    return isTV ? ["error": .string("this TV's volume can be set while it plays something cast to it")] : nil
                 }
                 let what = request["what"] as? String ?? ""
-                let v = try s.ask(.volume(try Self.volumeMessage(what))).get()
+                guard let v = try s.ask(.volume(try Self.volumeMessage(what))).get() else {
+                    return ["error": .string("the TV said nothing about its volume")]
+                }
                 s.noteVolume(v)
                 onChange?()
-                return ["ok": true, "volume": v]
+                return ["ok": .bool(true), "volume": .object(v.dictionary)]
             case "receiver_modes":
                 guard isTV, let k = way?.kind else { return nil }
-                return ["ok": true, "modes": k.can.filter { $0 == "media" || $0 == "photo" }]
+                return ["ok": .bool(true), "modes": .array(k.can.filter { $0 == "media" || $0 == "photo" }
+                    .map { .string($0) })]
             case "sleep", "page":
                 guard isTV else { return nil }
-                return ["error": cmd == "sleep" ? "only a Luch receiver can be put to sleep from here"
-                    : "this TV cannot show documents: only a Luch receiver can"]
+                return ["error": .string(cmd == "sleep" ? "only a Luch receiver can be put to sleep from here"
+                    : "this TV cannot show documents: only a Luch receiver can")]
             default:
                 return nil
             }
         } catch {
-            return ["error": error.localizedDescription]
+            return ["error": .string(error.localizedDescription)]
         }
     }
 
     /// A `volume` word as Luch's message: "0".."100", "+", "-", "mute", "unmute"; "" only reads it.
-    static func volumeMessage(_ what: String) throws -> [String: Any] {
+    static func volumeMessage(_ what: String) throws -> VolumePayload {
         switch what {
-        case "": return ["t": "volume", "step": 0]
-        case "+", "up": return ["t": "volume", "step": 1]
-        case "-", "down": return ["t": "volume", "step": -1]
-        case "mute": return ["t": "volume", "muted": true]
-        case "unmute": return ["t": "volume", "muted": false]
+        case "": return VolumePayload(step: 0)
+        case "+", "up": return VolumePayload(step: 1)
+        case "-", "down": return VolumePayload(step: -1)
+        case "mute": return VolumePayload(muted: true)
+        case "unmute": return VolumePayload(muted: false)
         default:
             guard let n = Int(what.replacingOccurrences(of: "%", with: "")), (0...100).contains(n) else {
                 throw TVError("volume: 0..100, +, -, mute or unmute")
             }
-            return ["t": "volume", "level": n]
+            return VolumePayload(level: Double(n))
         }
     }
 
@@ -235,7 +251,7 @@ public final class TVs {
         if !o.headers.isEmpty && o.via == nil { o.via = "sender" }
         guard let me = localAddress(for: d.address) else { throw TVError("no way to \(d.address) from here") }
         let msg = try Cast.build(items, o: o, server: server, client: d.address, me: me)
-        let kind = msg["t"] as? String ?? ""
+        let kind = msg.type
         var m = try Media(message: msg)
         switch d.kind {
         case .dlna: DLNA.prepare(server, m)
@@ -250,7 +266,7 @@ public final class TVs {
             self.lock.unlock()
             if replaced { return }
             self.onState?(row, v)
-            if v["state"] as? String == "stopped" {
+            if case let .mediaState(state) = v, state.state == "stopped" {
                 server.forget(client: d.address)
                 self.onChange?()
             }
