@@ -25,11 +25,11 @@ public final class DisplayMirror {
         let mirrored = CGConfigureDisplayMirrorOfDisplay(config, display, master)
         guard mirrored == .success else {
             CGCancelDisplayConfiguration(config)
-            log("display: mirroring \(display) onto \(master) failed: \(mirrored.rawValue)")
+            logFailure("display", "mirroring \(display) onto \(master) failed: \(mirrored.rawValue)")
             return false
         }
         let done = CGCompleteDisplayConfiguration(config, .forAppOnly)
-        if done != .success { log("display: configuration failed: \(done.rawValue)") }
+        if done != .success { logFailure("display", "configuration failed: \(done.rawValue)") }
         return done == .success
     }
 }

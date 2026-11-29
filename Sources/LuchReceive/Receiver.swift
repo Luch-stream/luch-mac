@@ -228,7 +228,7 @@ final class ControlServer: @unchecked Sendable {
                 }, context)
         }
         if error != kDNSServiceErr_NoError {
-            log("viewer: bonjour register failed: \(error)")
+            logFailure("viewer", "bonjour register failed: \(error)")
         } else if let ref = registerRef {
             log("viewer: advertised \(Proto.receiverType) as \(name) on port \(port)")
             DispatchQueue.global(qos: .utility).async {

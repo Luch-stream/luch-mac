@@ -128,6 +128,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         try? FileManager.default.removeItem(at: Bundle.main.bundleURL.deletingLastPathComponent()
             .appendingPathComponent("luch-app.log"))
         log("app: launched, bundle \(Bundle.main.bundleURL.lastPathComponent)")
+        startAutoReports()
         // A write to a socket the other side has closed (a receiver restarted mid-session, luchctl gone before its
         // answer) must be an error, not SIGPIPE: that ends the whole app silently, with no crash report.
         signal(SIGPIPE, SIG_IGN)
@@ -199,6 +200,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             if let answer = self.together.intercept(request) { return answer }
             if Self.reportCommands.contains(request["cmd"] as? String ?? "") { return self.handleReport(request) }
+            if Self.autoReportCommands.contains(request["cmd"] as? String ?? "") {
+                var answer: [String: Any] = [:]
+                DispatchQueue.main.sync { answer = self.handleAutoReports(request) }
+                return answer
+            }
             // What waits for a receiver's answer runs here, on the socket's thread, not on the main one.
             if WebReceiver.commands.contains(request["cmd"] as? String ?? "") { return webReceiver.handle(request) }
             if Caster.commands.contains(request["cmd"] as? String ?? "") {
@@ -224,7 +230,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             try server.start()
             self.server = server
         } catch {
-            log("app: local server failed: \(error.localizedDescription)")
+            logFailure("app", "local server failed: \(error.localizedDescription)")
         }
     }
 
@@ -335,6 +341,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let found = caster.rows(finding.finder.list())
         // Called on the main thread only, as all of the menu.
         receivers = MainActor.assumeIsolated { withoutThisMac(found) } + webReceiver.receivers
+        updateHiddenNames()
         rebuildMenu()
     }
 
@@ -472,6 +479,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         login.target = self
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         settings.addItem(login)
+        if let reports = autoReportsItem() { settings.addItem(reports) }
 
         settings.addItem(.separator())
         settings.addItem(.label("Advanced"))
@@ -651,6 +659,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async {
                 guard let self, self.engine == nil else { return } // replaced by a newer session
                 self.currentReceiverID = nil
+                ShownFailure.stopped("session", reason)
                 self.state = Plain.stopped(reason) ?? "Idle"
                 self.statsLine = ""
                 self.rebuildMenu()
@@ -687,6 +696,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         }
                         self?.state = "Pairing with \(receiver.name): type the code the TV shows"
                     } else {
+                        ShownFailure.report("session", "start failed: \(error.localizedDescription)")
                         self?.state = Plain.problem(error.localizedDescription).map { "\(receiver.name): \($0)" } ?? "Idle"
                     }
                     self?.engine = nil
@@ -816,7 +826,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         } catch {
             state = "Could not change Start at Login: \(error.localizedDescription)"
-            log("app: login item failed: \(error.localizedDescription)")
+            logFailure("app", "login item failed: \(error.localizedDescription)")
         }
         rebuildMenu()
     }
@@ -1065,6 +1075,7 @@ extension AppDelegate {
                     self?.rebuildMenu()
                 }
             } catch {
+                ShownFailure.report("session", "switching the screen failed: \(error.localizedDescription)")
                 DispatchQueue.main.async {
                     self?.state = Plain.problem(error.localizedDescription).map { "\(r.name): \($0)" } ?? "Idle"
                     self?.rebuildMenu()

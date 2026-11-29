@@ -28,7 +28,7 @@ extension AppDelegate {
         }
         webReceiver.onGone = { [weak self] _ in DispatchQueue.main.async { self?.refreshReceivers() } }
         Thread.detachNewThread {
-            do { try webReceiver.start() } catch { log("web: receiver off: \(error.localizedDescription)") }
+            do { try webReceiver.start() } catch { logFailure("web", "receiver off: \(error.localizedDescription)") }
         }
     }
 

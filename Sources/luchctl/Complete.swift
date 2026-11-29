@@ -126,6 +126,9 @@ enum Complete {
             if before.isEmpty {
                 out.add([("allow", "a browser's code"), ("deny", "a browser's code"), ("forget", "an allowed browser")])
             }
+        case "reports":
+            if before.isEmpty { out.add([("auto", "send crashes to the developers on their own")]) }
+            else if before == ["auto"] { out.add([("on", ""), ("off", "")]) }
         case "report":
             if before.isEmpty { out.add([("--keep-names", "a problem report with addresses and names")]) }
             else if before.count == 1, Int(before[0]) != nil { out.add([("open", "the issue, filled in"), ("dismiss", "")]) }

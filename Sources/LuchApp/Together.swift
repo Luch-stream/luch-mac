@@ -147,12 +147,14 @@ final class Together {
             self.lock.lock()
             if self.group === s { self.group = nil }
             self.lock.unlock()
+            ShownFailure.stopped("group", reason)
             self.show(Plain.stopped(reason) ?? "")
         }
         show("Connecting to \(members.map(\.receiver.name).joined(separator: ", "))…")
         do {
             try s.start()
         } catch {
+            ShownFailure.report("group", "start failed: \(error.localizedDescription)")
             show(Plain.problem(error.localizedDescription) ?? "")
             throw error
         }
@@ -198,6 +200,7 @@ final class Together {
             do {
                 try run()
             } catch {
+                ShownFailure.report("group", error.localizedDescription)
                 self?.show(Plain.problem(error.localizedDescription) ?? "")
             }
             DispatchQueue.main.async { self?.hooks.changed() }

@@ -71,7 +71,7 @@ public final class MacReceiver {
         receiver.onSession = { @Sendable [weak self] sender in
             Task { @MainActor in self?.session(sender) }
         }
-        receiver.onError = { @Sendable message in log("receive: \(message)") }
+        receiver.onError = { @Sendable message in logFailure("receive", message) }
         try receiver.start()
         self.receiver = receiver
         isOn = true

@@ -121,6 +121,20 @@ func listReports() {
     }
 }
 
+/// `luchctl reports auto [on|off]`: whether this Mac's crashes and failures go to the developers on their own.
+func autoReports(_ on: Bool?) {
+    var r: [String: Any] = ["cmd": "auto_reports"]
+    if let on { r["on"] = on }
+    let answer = request(r)
+    if let error = answer["error"] as? String { failed(error) }
+    let state = (answer["auto_reports"] as? Bool) == true ? "on" : "off"
+    if (answer["can_send"] as? Bool) == true {
+        print("automatic crash reports: \(state)")
+    } else {
+        print("automatic crash reports: \(state), but this build sends reports nowhere (REPORT_DSN when building it)")
+    }
+}
+
 /// `luchctl report <n> [open|dismiss]`: shows it, opens the issue to file it, or forgets it.
 func report(_ n: String, _ action: String?) {
     let all = request(["cmd": "reports"])["reports"] as? [[String: Any]] ?? []

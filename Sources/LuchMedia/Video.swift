@@ -228,7 +228,7 @@ public final class VideoEncoder {
             self?.emit(sampleBuffer)
         }
         if status != noErr {
-            log("encoder: encode failed: \(status)")
+            logFailure("encoder", "encode failed: \(status)")
         }
     }
 

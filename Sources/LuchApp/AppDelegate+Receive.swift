@@ -34,7 +34,7 @@ extension AppDelegate {
             do {
                 try receiving.start()
             } catch {
-                log("app: receiving failed: \(error.localizedDescription)")
+                logFailure("receive", "could not start: \(error.localizedDescription)")
                 return "cannot receive: \(error.localizedDescription)"
             }
         } else {

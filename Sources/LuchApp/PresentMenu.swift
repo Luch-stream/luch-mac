@@ -61,6 +61,8 @@ extension AppDelegate {
                 if let url = (response["url"] as? String).flatMap(URL.init(string:)) {
                     NSWorkspace.shared.open(url)
                 } else {
+                    ShownFailure.report("present", (response["error"] as? String ?? "could not present")
+                        .replacingOccurrences(of: file.lastPathComponent, with: "<file>"))
                     let alert = NSAlert()
                     alert.messageText = r.name
                     alert.informativeText = response["error"] as? String ?? "could not present \(file.lastPathComponent)"

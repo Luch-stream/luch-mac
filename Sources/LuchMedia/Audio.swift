@@ -49,7 +49,7 @@ public final class OpusAudio {
         var error: Int32 = 0
         guard let enc = opus_encoder_create(Int32(sampleRate), Int32(channels),
                                             Int32(OPUS_APPLICATION_RESTRICTED_LOWDELAY), &error) else {
-            log("audio: opus_encoder_create failed: \(error)")
+            logFailure("audio", "opus_encoder_create failed: \(error)")
             return nil
         }
         self.encoder = enc
@@ -91,7 +91,7 @@ public final class OpusAudio {
             blockBufferAllocator: nil, blockBufferMemoryAllocator: nil,
             flags: kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment, blockBufferOut: &block)
         guard status == noErr else {
-            log("audio: AudioBufferList failed: \(status)")
+            logFailure("audio", "AudioBufferList failed: \(status)")
             return
         }
 
@@ -142,7 +142,7 @@ public final class OpusAudio {
             }
             pending.removeFirst(need)
             guard written > 0 else {
-                log("audio: opus_encode_float failed: \(written)")
+                logFailure("audio", "opus_encode_float failed: \(written)")
                 continue
             }
             let packet = Data(buffer[0..<Int(written)])

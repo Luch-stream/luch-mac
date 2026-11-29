@@ -49,7 +49,7 @@ public final class AudioSession: AudioSink, @unchecked Sendable {
             try engine.start()
             player.play()
         } catch {
-            log("viewer: audio engine failed: \(error)")
+            logFailure("viewer", "audio engine failed: \(error)")
         }
     }
 

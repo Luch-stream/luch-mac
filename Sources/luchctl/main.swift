@@ -418,7 +418,15 @@ case "forget":
     forget(args[1])
 
 case "reports":
-    listReports()
+    if args.count >= 2, args[1] == "auto" {
+        guard args.count <= 3, args.count == 2 || ["on", "off"].contains(args[2]) else {
+            print("usage: luchctl reports auto [on|off]")
+            exit(2)
+        }
+        autoReports(args.count == 3 ? args[2] == "on" : nil)
+    } else {
+        listReports()
+    }
 
 case "report":
     guard args.count == 2 || args.count == 3 else { print("usage: luchctl report <n> [open|dismiss]"); exit(2) }
@@ -440,7 +448,7 @@ default:
                    | receive [on|off]
                    | find [auto|all|mdns,scan,ble,sound,qr] | add <link|host[:port]> | refresh | id | info [r]
                    | known | wake [r] | wake <r> learn | wake <r> mac|ble <value>|off
-                   | pair [r] [code] | paired | forget <r> | reports | report <n> [open|dismiss]
+                   | pair [r] [code] | paired | forget <r> | reports | report <n> [open|dismiss] | reports auto [on|off]
                    | report [--keep-names] [--send] [what happened…]
                    | web [allow|deny <code> | forget <n>]
            present: shows a PDF or a presentation on the receiver and opens the presenter view here (current and
@@ -455,6 +463,8 @@ default:
            report: this Mac's log and its paired receivers' logs in one zip in Downloads, for a chat or an issue;
            addresses and names hidden unless --keep-names; --send also sends it to the developers (no account;
            when the app was built with a report address) and says its number
+           reports auto: send this Mac's crashes and failed sessions to the developers on their own (on by default
+           when the app was built with a report address): what failed and where, no logs, names or addresses
     """ + "\n" + togetherUsage + "\n" + calibrateUsage)
     exit(2)
 }
