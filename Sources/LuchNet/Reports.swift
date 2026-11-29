@@ -23,11 +23,21 @@ public enum Reports {
         set {
             lock.lock()
             onNewHandler = newValue
+            // A report seen before the app listened waits for the handler; hand it over now, in the order it came.
+            let waiting = newValue == nil ? [] : waitingReports
+            if newValue != nil { waitingReports.removeAll() }
             lock.unlock()
+            guard let newValue else { return }
+            for w in waiting { newValue(w.report, w.receiver) }
         }
     }
 
     nonisolated(unsafe) private static var onNewHandler: ((_ report: [String: Any], _ receiver: String) -> Void)?
+
+    /// How many reports wait for a listener; beyond this the oldest are dropped.
+    static let waitingLimit = 16
+    /// Reports seen while there was no listener yet, oldest first, one per report id (guarded by `lock`).
+    nonisolated(unsafe) private static var waitingReports: [(report: [String: Any], receiver: String)] = []
 
     public static func directory(_ base: URL = supportDirectory()) -> URL {
         let d = base.appendingPathComponent("reports", isDirectory: true)
@@ -125,6 +135,25 @@ public enum Reports {
         }.joined()
     }
 
+    /// Tells the listener about a report, or keeps it until there is one: the app sets `onNew` after it connects,
+    /// and a report seen before that is not lost. Called on any thread; the listener runs outside `lock`.
+    static func tell(_ report: [String: Any], from receiver: String) {
+        lock.lock()
+        let handler = onNewHandler
+        if handler == nil {
+            // One entry per report id, the newest data winning; the queue keeps the last `waitingLimit` only.
+            if let id = report["id"] as? String, !id.isEmpty {
+                waitingReports.removeAll { $0.report["id"] as? String == id }
+            }
+            waitingReports.append((report, receiver))
+            if waitingReports.count > waitingLimit {
+                waitingReports.removeFirst(waitingReports.count - waitingLimit)
+            }
+        }
+        lock.unlock()
+        handler?(report, receiver)
+    }
+
     /// A control channel's `reports` message: kept, answered, and the newest new one told about.
     static func take(_ msg: Message, from receiver: Receiver, on ctl: AsyncControlChannel, base: URL) async {
         guard case let .reports(payload) = msg else { return }
@@ -133,7 +162,7 @@ public enum Reports {
         guard new > 0 else { return }
         log("\(receiver.name): \(new) new report(s), see `luchctl reports`")
         if let last = list(base: base).last(where: { ids.contains($0["id"] as? String ?? "") }) {
-            onNew?(last, receiver.name)
+            tell(last, from: receiver.name)
         }
     }
 
