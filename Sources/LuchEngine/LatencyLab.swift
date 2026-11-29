@@ -14,8 +14,8 @@ public final class LatencyLab {
     private let stopped = Stopped()
 
     /// The session's numbers (`sender`: rtt_ms, host_ms, mbps, encoder, res; `estMs`) and how its screen is shown;
-    /// read for every QR code the page asks for.
-    public typealias Now = () -> (sender: SenderStatsPayload, estMs: Double, mode: String)
+    /// read for every QR code the page asks for. `estMs` is nil when nothing plays (the code then says nothing of it).
+    public typealias Now = () -> (sender: SenderStatsPayload, estMs: Double?, mode: String)
 
     /// Serves the page for receiver `id` on a free port of 127.0.0.1.
     public init(id: String, now: @escaping Now) throws {
@@ -76,7 +76,7 @@ public final class LatencyLab {
             let n = now()
             let meta = senderMeta(sender: n.sender, estMs: n.estMs, mode: n.mode,
                                   hz: q["hz"].flatMap(Double.init), missed: q["miss"].flatMap(Int.init))
-            let data = (try? JSONSerialization.data(withJSONObject: pageData(meta))) ?? Data()
+            let data = (try? JSONEncoder().encode(pageData(meta))) ?? Data()
             (status, kind, body) = ("200 OK", "application/json", String(decoding: data, as: UTF8.self))
         default:
             (status, kind, body) = ("404 Not Found", "text/plain", "not here\n")
@@ -103,7 +103,7 @@ public final class LatencyLab {
 
     /// What the sender's QR code says. Short keys keep the code small, and so its modules big for the camera; the
     /// analyser's report spells them out.
-    public static func senderMeta(sender: SenderStatsPayload, estMs: Double, mode: String, hz: Double?,
+    public static func senderMeta(sender: SenderStatsPayload, estMs: Double?, mode: String, hz: Double?,
                                   missed: Int?) -> String {
         func num(_ v: Double?) -> String { v.map { String(format: "%.1f", $0) } ?? "" }
         let encoder = sender.encoder ?? ""
@@ -115,9 +115,15 @@ public final class LatencyLab {
         ])
     }
 
-    /// Everything the page draws from: the layout, the QR code's modules and its text.
-    public static func pageData(_ text: String) -> [String: Any] {
-        ["layout": LatencyPattern.layout, "qr": QrCode(text)?.rows ?? [], "text": text]
+    /// Everything the page draws from: the layout, the QR code's modules and its text, as the page's `/meta` JSON.
+    public struct PageData: Codable, Sendable, Equatable {
+        public var layout: LatencyPattern.Layout
+        public var qr: [String]
+        public var text: String
+    }
+
+    public static func pageData(_ text: String) -> PageData {
+        PageData(layout: LatencyPattern.layout, qr: QrCode(text)?.rows ?? [], text: text)
     }
 }
 

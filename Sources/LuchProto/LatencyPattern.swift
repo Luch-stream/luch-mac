@@ -20,10 +20,23 @@ public enum LatencyPattern {
     /// Where the sender's pattern origin (its QR code's top-left corner) goes, in screen heights from the top left.
     public static var senderOrigin: [Double] { [margin - box[0] * senderSide, margin - box[1] * senderSide] }
 
-    /// The layout as the page draws it: it has no numbers of its own.
-    public static var layout: [String: Any] {
-        ["box": box, "rows": rows, "per_row": perRow, "cell_w": cellW, "bits": bits, "side": senderSide,
-         "origin": senderOrigin]
+    /// The layout as the page draws it: it has no numbers of its own, and it is JSON as it stands.
+    public struct Layout: Codable, Sendable, Equatable {
+        public var box: [Double]
+        public var rows: [[Double]]
+        public var perRow: Int
+        public var cellW: Double
+        public var bits: Int
+        public var side: Double
+        public var origin: [Double]
+
+        enum CodingKeys: String, CodingKey {
+            case box, rows, perRow = "per_row", cellW = "cell_w", bits, side, origin
+        }
+    }
+
+    public static var layout: Layout {
+        Layout(box: box, rows: rows, perRow: perRow, cellW: cellW, bits: bits, side: senderSide, origin: senderOrigin)
     }
 
     /// What a QR code says: `LUCH1;S;key=value;...`; empty values are left out and no value holds `;`.

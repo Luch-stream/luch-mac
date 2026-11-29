@@ -334,25 +334,67 @@ public final class Calibrator {
     // MARK: - what was heard, kept for a look afterwards
 
     // The notes and `Outcome.json` are the diagnostic files the person (and `luchctl calibrate --save`) reads, not
-    // control messages: they stay plain JSON.
-    private var notes: [[String: Any]] = []
+    // control messages: they stay plain JSON, written as the values they are.
+    private var notes: [HeardNote] = []
     private var lastRecording: MicRecording?
+
+    /// What one pass of one member expected and found: a line of `heard.json` (`save`).
+    struct HeardNote: Encodable {
+        /// One sweep: where it was heard, in ms after it played (`null` when it was not found), and how sure that is.
+        struct Arrival: Encodable {
+            let delayMs: Double?
+            let psrDb: Double
+            let trusted: Bool
+            let why: String
+
+            enum CodingKeys: String, CodingKey { case delayMs = "delay_ms", psrDb = "psr_db", trusted, why }
+
+            func encode(to encoder: Encoder) throws {
+                var c = encoder.container(keyedBy: CodingKeys.self)
+                // A sweep that was not found is `null` in the file, not a missing key.
+                if let delayMs { try c.encode(delayMs, forKey: .delayMs) } else { try c.encodeNil(forKey: .delayMs) }
+                try c.encode(psrDb, forKey: .psrDb)
+                try c.encode(trusted, forKey: .trusted)
+                try c.encode(why, forKey: .why)
+            }
+        }
+
+        let id: String
+        let playedUs: [Int64]
+        let position: [Double]
+        let found: [Arrival]
+        let wide: [Arrival]
+        let why: String
+
+        enum CodingKeys: String, CodingKey {
+            case id, playedUs = "played_us", position, found, wide, why
+        }
+    }
+
+    /// What `save` writes: the recording's rate and clock, and every pass.
+    private struct HeardFile: Encodable {
+        let rate: Double
+        let clockZero: Double
+        let passes: [HeardNote]
+
+        enum CodingKeys: String, CodingKey { case rate, clockZero = "clock_zero", passes }
+    }
 
     /// One member in one pass: where its sweeps were expected and found, and a wider look (100 ms before to 450 ms
     /// after) that shows where a sweep the window missed really was.
     private static func note(id: String, played: [Int64], positions: [Double], result r: AcousticProbe.Result,
-                             rec: MicRecording, probe: AcousticProbe) -> [String: Any] {
+                             rec: MicRecording, probe: AcousticProbe) -> HeardNote {
         let ms = { (samples: Double) in (samples * 1000 / rec.rate * 100).rounded() / 100 }
-        let wide = positions.map { p -> [String: Any] in
+        let wide = positions.map { p in
             let a = probe.find(rec.samples, from: Int(p) - Int(rec.rate * 0.1), to: Int(p) + Int(rec.rate * 0.45))
-            return ["delay_ms": a.at.isNaN ? NSNull() : ms(a.at - p), "psr_db": (a.psrDb * 10).rounded() / 10,
-                    "trusted": a.trusted, "why": a.why]
+            return HeardNote.Arrival(delayMs: a.at.isNaN ? nil : ms(a.at - p),
+                                     psrDb: (a.psrDb * 10).rounded() / 10, trusted: a.trusted, why: a.why)
         }
-        let found = zip(r.arrivals, positions).map { a, p -> [String: Any] in
-            ["delay_ms": a.at.isNaN ? NSNull() : ms(a.at - p), "psr_db": (a.psrDb * 10).rounded() / 10,
-             "trusted": a.trusted, "why": a.why]
+        let found = zip(r.arrivals, positions).map { a, p in
+            HeardNote.Arrival(delayMs: a.at.isNaN ? nil : ms(a.at - p),
+                              psrDb: (a.psrDb * 10).rounded() / 10, trusted: a.trusted, why: a.why)
         }
-        return ["id": id, "played_us": played, "position": positions, "found": found, "wide": wide, "why": r.why]
+        return HeardNote(id: id, playedUs: played, position: positions, found: found, wide: wide, why: r.why)
     }
 
     /// Writes the last recording (16-bit WAV) and what each pass expected and found (JSON) into `directory`.
@@ -360,9 +402,10 @@ public final class Calibrator {
         guard let rec = lastRecording else { return }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try Self.wav(rec.samples, rate: Int(rec.rate.rounded())).write(to: directory.appendingPathComponent("mic.wav"))
-        let meta: [String: Any] = ["rate": rec.rate, "clock_zero": group.clockZero, "passes": notes]
-        try JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted, .sortedKeys])
-            .write(to: directory.appendingPathComponent("heard.json"))
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let meta = HeardFile(rate: rec.rate, clockZero: group.clockZero, passes: notes)
+        try encoder.encode(meta).write(to: directory.appendingPathComponent("heard.json"))
     }
 
     static func wav(_ samples: [Float], rate: Int) -> Data {

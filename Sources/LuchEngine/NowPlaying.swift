@@ -24,13 +24,14 @@ public struct NowPlayingInfo: Equatable, Sendable {
 
     public init() {}
 
-    /// One line of the helper; nil for anything else.
+    /// One line of the helper; nil for anything else. The helper writes one JSON object a line, so the line is read
+    /// as one: fields it does not know are kept out of the way, the ones it does are taken as they are typed.
     public init?(line: String) {
-        guard let o = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] else { return nil }
-        func text(_ k: String) -> String? { (o[k] as? String).flatMap { $0.isEmpty ? nil : $0 } }
-        func number(_ k: String) -> Double? { (o[k] as? NSNumber)?.doubleValue }
-        present = (o["present"] as? NSNumber)?.boolValue ?? false
-        playing = (o["playing"] as? NSNumber)?.boolValue ?? false
+        guard let o = try? JSONDecoder().decode([String: JSONValue].self, from: Data(line.utf8)) else { return nil }
+        func text(_ k: String) -> String? { o[k]?.string.flatMap { $0.isEmpty ? nil : $0 } }
+        func number(_ k: String) -> Double? { o[k]?.double }
+        present = o["present"]?.bool ?? false
+        playing = o["playing"]?.bool ?? false
         title = text("title")
         artist = text("artist")
         album = text("album")
