@@ -14,6 +14,9 @@ public struct CastOptions {
     /// "direct" (the receiver fetches a link itself) or "sender" (relayed by this Mac); files always go via the sender.
     public var via: String?
     public var headers: [String: String] = [:]
+    /// Relayed links fetched by the browser that cast them instead of this Mac (the extension's `via: browser`): the
+    /// address of its host's gateway on this Mac's loopback, which luchctl sets (FileServer, CastItem.relay).
+    public var through: String?
     public var paused = false
     public var rate: Double?
     public var mime: String?
@@ -31,6 +34,11 @@ public struct CastOptions {
         via = json["via"] as? String
         if let v = via, v != "direct" && v != "sender" {
             throw CastError.bad("via must be direct or sender, not \(v)")
+        }
+        if let t = json["through"] as? String {
+            // Only the extension's host on this Mac: anything else would be a way to send this Mac's fetches elsewhere.
+            guard t.hasPrefix("http://127.0.0.1:"), t.hasSuffix("/") else { throw CastError.bad("through must be a gateway on 127.0.0.1") }
+            through = t
         }
         paused = (json["paused"] as? Bool) ?? false
         rate = (json["rate"] as? NSNumber)?.doubleValue
@@ -191,7 +199,7 @@ public enum Cast {
                          client: String, me: String) throws -> (String, String) {
         if isURL(s) {
             if !relay { return (s, "direct") }
-            let t = server.share(.relay(url: s, headers: o.headers), client: client, mime: mime)
+            let t = server.share(.relay(url: s, headers: o.headers, through: o.through), client: client, mime: mime)
             return (server.url(host: me, token: t, name: name(s)), "sender")
         }
         let u = try fileURL(s)

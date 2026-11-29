@@ -1,6 +1,8 @@
 // `luchctl` started by a browser for the Luch extension (Chrome passes the extension's origin, Firefox the manifest
 // path and the extension's id): native messaging over stdin/stdout, a 4-byte native-endian length and JSON, the
-// same requests and answers as luch-linux's luchctl/src/native.rs, here passed to Luch.app's local socket.
+// same requests and answers as luch-linux's luchctl/src/native.rs, here passed to Luch.app's local socket. A cast
+// `via: browser` goes to Luch.app as one relayed through this process's BrowserGateway, whose fetches the extension
+// makes (browser-extension/README.md, "The host's messages").
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
 import LuchLocal
@@ -73,8 +75,16 @@ enum NativeHost {
             watchLock.lock()
             watched.insert(receiver ?? "")
             watchLock.unlock()
-            return pass(local(["cmd": "cast", "id": receiver ?? "", "items": items,
-                               "options": req["options"] as? [String: Any] ?? [:]])) { $0["kind"] ?? "media" }
+            var options = req["options"] as? [String: Any] ?? [:]
+            if options["via"] as? String == "browser" {
+                // Luch.app relays it, asking the browser through us instead of the origin.
+                guard let g = try? gateway() else { return .failure(HostError(text: "cannot pass links on from the browser")) }
+                options["via"] = "sender"
+                options["through"] = g.prefix
+            }
+            return pass(local(["cmd": "cast", "id": receiver ?? "", "items": items, "options": options])) {
+                $0["kind"] ?? "media"
+            }
         case "cmd":
             guard let cmd = req["cmd"] as? [String: Any] else { return .failure(HostError(text: "no cmd")) }
             return pass(local(["cmd": "media_cmd", "id": receiver ?? "", "media": cmd])) { _ in true }
@@ -85,6 +95,19 @@ enum NativeHost {
         case let op:
             return .failure(HostError(text: "unknown op \(op)"))
         }
+    }
+
+    private static var browserGateway: BrowserGateway?
+
+    /// The gateway for casts through the browser, started with the first of them.
+    static func gateway() throws -> BrowserGateway {
+        watchLock.lock()
+        defer { watchLock.unlock() }
+        if let g = browserGateway { return g }
+        let g = BrowserGateway(send: write)
+        try g.start()
+        browserGateway = g
+        return g
     }
 
     /// Receivers something was cast to: their state is followed (the local socket answers, it does not call back).
@@ -120,6 +143,14 @@ enum NativeHost {
         }
         let input = FileHandle.standardInput
         while let req = readFrame(input) {
+            if req["t"] != nil {
+                // The extension's answer to one of the gateway's fetches: in order, right here.
+                watchLock.lock()
+                let g = browserGateway
+                watchLock.unlock()
+                g?.take(req)
+                continue
+            }
             DispatchQueue.global().async {
                 let id = req["id"] ?? NSNull()
                 switch handle(req) {
@@ -128,7 +159,11 @@ enum NativeHost {
                 }
             }
         }
-        exit(0) // the extension let go of us
+        // The extension let go of us: what the browser passed on stops, and the TV hears so from Luch.app's relay.
+        watchLock.lock()
+        browserGateway?.close()
+        watchLock.unlock()
+        exit(0)
     }
 
     // MARK: - installing

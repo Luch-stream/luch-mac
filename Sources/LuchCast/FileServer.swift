@@ -8,9 +8,11 @@ import Foundation
 
 public enum CastItem: Equatable {
     case file(URL)
-    case relay(url: String, headers: [String: String])
+    /// `through`: fetched not by this Mac but by the browser that cast it, through the extension's host on this Mac
+    /// (`via: browser`, CastOptions.through): our request goes to `through` followed by the link, percent-encoded.
+    case relay(url: String, headers: [String: String], through: String? = nil)
     /// A folder at the origin: our link's path after the token is fetched from under `base` (a DASH manifest's pieces).
-    case relayFolder(base: String, headers: [String: String])
+    case relayFolder(base: String, headers: [String: String], through: String? = nil)
 }
 
 public final class FileServer {
@@ -38,11 +40,17 @@ public final class FileServer {
     private var shared: [String: Entry] = [:]
     private let lock = NSLock()
     private let session: URLSession
+    /// For the browser's way: the extension's host on this Mac, never through a proxy.
+    private let local: URLSession
 
     public init() {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 15
         session = URLSession(configuration: config)
+        let direct = URLSessionConfiguration.ephemeral
+        direct.timeoutIntervalForRequest = 30
+        direct.connectionProxyDictionary = [:]
+        local = URLSession(configuration: direct)
     }
 
     /// Listens on `port` (any free one when it is taken) on `address` ("0.0.0.0" for every interface).
@@ -262,12 +270,13 @@ public final class FileServer {
                 keep = FileServer.respond(fd, 200, headers: [("Content-Type", "text/vtt; charset=utf-8")] + extra,
                                           body: req.head ? Data() : Data(FileServer.srtToVTT(text).utf8))
             case .file(let url): keep = FileServer.sendFile(fd, url: url, mime: entry.mime, req: req, extra: extra)
-            case .relay(let url, let headers):
-                keep = relay(fd, url: url, headers: headers, req: req, client: entry.client, extra: extra)
-            case .relayFolder(let base, let headers):
+            case .relay(let url, let headers, let through):
+                keep = relay(fd, url: url, headers: headers, through: through, req: req, client: entry.client, extra: extra)
+            case .relayFolder(let base, let headers, let through):
                 // "/<token>/<path under the folder>?<query>"
                 let rest = req.path.dropFirst(token.count + 2)
-                keep = relay(fd, url: base + rest, headers: headers, req: req, client: entry.client, extra: extra)
+                keep = relay(fd, url: base + rest, headers: headers, through: through, req: req, client: entry.client,
+                             extra: extra)
             }
             if !keep || req.close { return }
         }
@@ -280,8 +289,11 @@ public final class FileServer {
         case 206: return "Partial Content"
         case 403: return "Forbidden"
         case 404: return "Not Found"
+        case 410: return "Gone"
         case 416: return "Range Not Satisfiable"
+        case 500: return "Internal Server Error"
         case 502: return "Bad Gateway"
+        case 503: return "Service Unavailable"
         default: return "Status"
         }
     }
@@ -370,14 +382,20 @@ public final class FileServer {
         return String(cString: buf)
     }
 
-    private func relay(_ fd: Int32, url: String, headers: [String: String], req: Request, client: String,
+    /// The link the browser's way is asked for: `through` (ending in "/") and the link, percent-encoded whole.
+    public static func throughURL(_ through: String, _ url: String) -> String {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+        return through + (url.addingPercentEncoding(withAllowedCharacters: allowed) ?? "")
+    }
+
+    private func relay(_ fd: Int32, url: String, headers: [String: String], through: String?, req: Request, client: String,
                        extra: [(String, String)]) -> Bool {
-        guard let u = URL(string: url) else { return FileServer.respond(fd, 502) }
+        guard let u = URL(string: through.map { FileServer.throughURL($0, url) } ?? url) else { return FileServer.respond(fd, 502) }
         var r = URLRequest(url: u)
         for (k, v) in headers { r.setValue(v, forHTTPHeaderField: k) }
         if let range = req.range { r.setValue(range, forHTTPHeaderField: "Range") }
         let pipe = RelayPipe(fd: fd, head: req.head, extra: extra)
-        let task = session.dataTask(with: r)
+        let task = (through == nil ? session : local).dataTask(with: r)
         task.delegate = pipe
         task.resume()
         pipe.done.wait()
@@ -386,7 +404,7 @@ public final class FileServer {
             let me = localAddress(fd)
             let base = pipe.finalURL ?? url
             let out = Dash.rewrite(String(decoding: manifest, as: UTF8.self), base: base) { dir in
-                let t = self.share(.relayFolder(base: dir, headers: headers), client: client, mime: "")
+                let t = self.share(.relayFolder(base: dir, headers: headers, through: through), client: client, mime: "")
                 return "http://\(me):\(self.port)/\(t)/"
             }
             return FileServer.respond(fd, 200, headers: [("Content-Type", "application/dash+xml")] + extra,
@@ -397,7 +415,7 @@ public final class FileServer {
             let base = pipe.finalURL ?? url
             let text = String(decoding: playlist, as: UTF8.self)
             let out = Playlist.rewrite(text, base: base) { abs in
-                let t = self.share(.relay(url: abs, headers: headers), client: client, mime: "")
+                let t = self.share(.relay(url: abs, headers: headers, through: through), client: client, mime: "")
                 return self.url(host: me, token: t, name: Playlist.lastSegment(abs))
             }
             return FileServer.respond(fd, 200, headers: [("Content-Type", "application/vnd.apple.mpegurl")] + extra,
@@ -431,7 +449,9 @@ final class RelayPipe: NSObject, URLSessionDataDelegate {
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         let http = response as? HTTPURLResponse
         let status = http?.statusCode ?? 502
-        finalURL = response.url?.absoluteString
+        // Through the browser, where the link ended up after its redirects comes as a header: our request went to the
+        // extension's host, not there.
+        finalURL = http?.value(forHTTPHeaderField: "X-Luch-URL") ?? response.url?.absoluteString
         let type = (http?.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
         if status < 300 && Playlist.isPlaylist(url: finalURL ?? "", contentType: type) {
             playlist = Data()
