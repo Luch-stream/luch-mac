@@ -128,6 +128,14 @@ public final class TVs {
         return sessions[row]
     }
 
+    /// Whether anything still plays for us on any of these TVs (an update waits for it).
+    public var playing: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        sessions = sessions.filter { !$0.value.ended }
+        return !sessions.isEmpty
+    }
+
     /// `s` plays for `row` now; one that played there before leaves the TV to it.
     func start(_ row: String, _ s: TVSession) {
         lock.lock()

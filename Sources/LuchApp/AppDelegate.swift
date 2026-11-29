@@ -167,6 +167,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         startWebReceiver()
         MainActor.assumeIsolated { startReceivingIfChosen() }
 
+        updates.isBusy = { [weak self] in self?.showingSomething ?? false }
+        updates.onChange = { [weak self] in self?.rebuildMenu() }
+        ReportNotices.shared.onUpdate = { [weak self] in self?.updates.offer() }
+        updates.start()
+
         rebuildMenu()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
 
@@ -188,6 +193,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let together = Together()
     /// "Receive on This Mac" (AppDelegate+Receive.swift).
     let receiving = MacReceiver()
+    /// Updating the app by itself (Updates.swift).
+    let updates = AppUpdates()
+
+    /// Whether this Mac shows or plays something anywhere, or shows another sender's screen: an update waits for it.
+    /// On the main thread.
+    var showingSomething: Bool {
+        engine != nil || together.currentGroup() != nil || caster.showing
+            || MainActor.assumeIsolated { receiving.sender != nil }
+    }
 
     private func startLocalServer() {
         let server = LocalServer()
@@ -200,6 +214,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             if let answer = self.together.intercept(request) { return answer }
             if Self.reportCommands.contains(request["cmd"] as? String ?? "") { return self.handleReport(request) }
+            if AppUpdates.commands.contains(request["cmd"] as? String ?? "") { return self.updates.handle(request) }
             if Self.autoReportCommands.contains(request["cmd"] as? String ?? "") {
                 var answer: [String: Any] = [:]
                 DispatchQueue.main.sync { answer = self.handleAutoReports(request) }
@@ -367,7 +382,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let playingTogether = together.addStatusItems(to: menu)
         if needsScreenRecording { screenRecordingItems().forEach(menu.addItem) }
-        if busy || playingTogether || needsScreenRecording { menu.addItem(.separator()) }
+        let update = updates.menuItems()
+        update.forEach(menu.addItem)
+        if busy || playingTogether || needsScreenRecording || !update.isEmpty { menu.addItem(.separator()) }
 
         // The first time: where a TV comes from, and the harder search right here, not two menus down.
         if receivers.isEmpty {
@@ -395,6 +412,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(settingsItem())
         menu.addItem(.separator())
         menu.addItem(reportMenuItem())
+        menu.addItem(updates.checkItem())
         let quit = NSMenuItem(title: "Quit Luch", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.addItem(quit)
     }
@@ -479,6 +497,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         login.target = self
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         settings.addItem(login)
+        settings.addItem(updates.automaticItem())
         if let reports = autoReportsItem() { settings.addItem(reports) }
 
         settings.addItem(.separator())

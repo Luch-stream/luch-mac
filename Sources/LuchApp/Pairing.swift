@@ -230,9 +230,12 @@ final class PairPrompt: NSObject {
     }
 }
 
-/// A notification for a receiver's new report; clicking it opens the issue to file, filled in.
+/// A notification for a receiver's new report; clicking it opens the issue to file, filled in. Also where a click on the
+/// update's notification lands.
 final class ReportNotices: NSObject, UNUserNotificationCenterDelegate {
     static let shared = ReportNotices()
+    /// A click on "Luch 0.5.1 is available" (Updates.swift).
+    var onUpdate: (() -> Void)?
 
     func start() {
         // Outside an app bundle (swift run) the notification center is not there at all.
@@ -257,6 +260,10 @@ final class ReportNotices: NSObject, UNUserNotificationCenterDelegate {
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                 withCompletionHandler done: @escaping () -> Void) {
+        if response.notification.request.content.userInfo["update"] != nil {
+            DispatchQueue.main.async { self.onUpdate?() }
+            return done()
+        }
         if let link = response.notification.request.content.userInfo["url"] as? String, let url = URL(string: link) {
             NSWorkspace.shared.open(url)
         }

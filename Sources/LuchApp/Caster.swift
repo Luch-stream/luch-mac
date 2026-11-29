@@ -69,6 +69,14 @@ final class Caster {
         return sessions[id].flatMap { $0.isOpen ? $0 : nil }
     }
 
+    /// Whether a receiver or another TV shows something of this Mac's now (a file it serves, a document, a link).
+    var showing: Bool {
+        lock.lock()
+        let luch = sessions.values.contains { $0.isOpen && $0.showing != nil }
+        lock.unlock()
+        return luch || tvs.playing
+    }
+
     /// A command for one receiver (the menu's).
     func run(_ request: [String: Any], on r: Receiver) -> [String: Any] {
         var q = request

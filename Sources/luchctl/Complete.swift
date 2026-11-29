@@ -22,7 +22,7 @@ enum Complete {
         ("page", "turn a document's pages"), ("blank", "black out a receiver's screen"),
         ("present", "a presentation with the presenter view here"), ("quiet", "hide notifications while showing"),
         ("watch-device", "watch the TV's heat and battery"),
-        ("receive", "this Mac as a receiver too"),
+        ("receive", "this Mac as a receiver too"), ("update", "Luch's newest version"),
         ("sleep", "put a receiver to sleep"), ("wake", "turn a receiver on"), ("find", "look harder for receivers"),
         ("add", "a receiver by its QR link or address"), ("refresh", "look for receivers again"),
         ("info", "what a receiver is and can do"), ("id", "this Mac's id"), ("known", "receivers met before"),
@@ -119,6 +119,12 @@ enum Complete {
         case "quiet": if before.isEmpty { out.add([("ask", "ask once"), ("on", ""), ("off", "")]) }
         case "watch-device": if before.isEmpty { out.add([("on", "a badge on a hot TV"), ("off", "")]) }
         case "receive": if before.isEmpty { out.add([("on", "show other senders' screens here"), ("off", "")]) }
+        case "update":
+            if before.isEmpty {
+                out.add([("check", "ask GitHub now"), ("install", "get it and start again"), ("auto", "check daily")])
+            } else if before == ["auto"] {
+                out.add([("on", ""), ("off", "")])
+            }
         case "browser": if before.isEmpty { out.add([("install", "Chrome, Firefox and others")]) }
         case "calibrate": if before.isEmpty { out.add([("self", "this Mac's speaker to its microphone")]) }
         case "completion": if before.isEmpty { out.add("zsh", "bash", "fish") }

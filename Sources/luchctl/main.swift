@@ -432,6 +432,23 @@ case "report":
     guard args.count == 2 || args.count == 3 else { print("usage: luchctl report <n> [open|dismiss]"); exit(2) }
     report(args[1], args.count == 3 ? args[2] : nil)
 
+case "update" where args.count == 1 || (args.count == 2 && ["check", "install"].contains(args[1]))
+    || (args.count == 3 && args[1] == "auto" && ["on", "off"].contains(args[2])):
+    // What the app knows of its newest version; check: ask GitHub now; install: get it and put it in place (once
+    // nothing is shown), then the app starts again; auto on|off: Check for Updates Automatically.
+    var request: [String: Any] = ["cmd": "update"]
+    if args.count == 2 { request["do"] = args[1] }
+    if args.count == 3 { request["on"] = args[2] == "on" }
+    let r = (try? LocalClient.request(request, timeout: 60)) ?? ["error": "Luch.app is not running: start it with `open -a Luch`"]
+    if r["current"] == nil { fail(r) }
+    var line = "Luch \(r["current"] as? String ?? "?"): \(r["state"] as? String ?? "?")"
+    if let latest = r["latest"] as? String { line += ", newest \(latest)" }
+    print(line)
+    if let error = r["error"] as? String { print("error: \(error)") }
+    if let v = r["installing"] as? String { print("getting \(v) ready; Luch starts again once it is in place") }
+    print("check for updates automatically: \((r["automatic"] as? Bool) == true ? "on" : "off")")
+    if r["error"] != nil { exit(1) }
+
 case "ping":
     let response = call(["cmd": "ping"])
     print((response["ok"] as? Bool) == true ? "app is running" : "no response")
@@ -445,7 +462,7 @@ default:
                    | media [r] [play|pause|toggle|seek m:ss|skip s|rate x|audio id|sub id|sub off]
                    | volume [r] [0..100|+|-|mute|unmute] | page [r] next|prev|<n> | blank [r] on|off
                    | present [r] <file> | quiet [ask|on|off] | watch-device [on|off] | sleep [r] | browser install
-                   | receive [on|off]
+                   | receive [on|off] | update [check|install|auto on|off]
                    | find [auto|all|mdns,scan,ble,sound,qr] | add <link|host[:port]> | refresh | id | info [r]
                    | known | wake [r] | wake <r> learn | wake <r> mac|ble <value>|off
                    | pair [r] [code] | paired | forget <r> | reports | report <n> [open|dismiss] | reports auto [on|off]
@@ -458,6 +475,8 @@ default:
            watch-device: watch the TV's heat and battery (off by default): on, a hot TV shows a badge over the
            picture and the menu tells the TV's battery and heat
            receive: this Mac as a receiver too: announced as a Luch receiver, a sender's screen shown in a window
+           update: Luch's newest version on GitHub; install downloads it, checks its SHA-256 and signature, puts it in
+           place of this app once nothing is shown and starts it; auto: check at launch and daily (on by default)
            pair: the first connection to a receiver shows a code on the TV, typed here (any command that connects
            asks for it too); both then know each other and later connections need nothing. forget: pair again next time
            report: this Mac's log and its paired receivers' logs in one zip in Downloads, for a chat or an issue;
