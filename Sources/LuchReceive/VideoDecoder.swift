@@ -12,8 +12,13 @@ public final class VideoDecoder {
 
     private var session: VTDecompressionSession?
     private var format: CMVideoFormatDescription?
+    /// The reader thread decodes while the control thread may end the session: one of them at a time touches the
+    /// decompression session (invalidating it during a decode crashed inside VideoToolbox).
+    private let lock = NSLock()
 
     public func decode(_ sample: CMSampleBuffer, format description: CMVideoFormatDescription) {
+        lock.lock()
+        defer { lock.unlock() }
         if format == nil || !CMFormatDescriptionEqual(format, otherFormatDescription: description) {
             rebuild(description)
         }
@@ -36,13 +41,19 @@ public final class VideoDecoder {
     }
 
     public func reset() {
+        lock.lock()
+        defer { lock.unlock() }
+        invalidate()
+    }
+
+    private func invalidate() {
         if let session { VTDecompressionSessionInvalidate(session) }
         session = nil
         format = nil
     }
 
     private func rebuild(_ description: CMVideoFormatDescription) {
-        reset()
+        invalidate()
         format = description
         let attributes: [String: Any] = [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
