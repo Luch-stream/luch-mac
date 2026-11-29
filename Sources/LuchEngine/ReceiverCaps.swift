@@ -120,6 +120,10 @@ public struct ReceiverCaps {
 
     public var canDoMirror: Bool { modes.isEmpty || modes.contains("mirror") }
     public var hasOpus: Bool { audio.contains("audio/opus") }
+    public var hasPCM: Bool { audio.contains("audio/pcm") }
+    /// The sound this receiver gets: the first of its own list (best first) the Mac can send, Opus or raw PCM (a
+    /// receiver with no Opus decoder, as the iOS app); nil for none.
+    public var audioCodec: String? { audio.first { $0 == "audio/opus" || $0 == "audio/pcm" } }
 
     /// Short human-readable table for logs and `luch caps`.
     public func describe() -> String {

@@ -1,6 +1,7 @@
 // System audio -> Opus: ScreenCaptureKit hands out float PCM in buffers of arbitrary length, the
 // receiver wants one Opus packet per datagram with 5 ms frames. The ring buffer cuts exactly 240
-// samples (48 kHz, stereo) and `OpusHead` carries the encoder's real pre-skip.
+// samples (48 kHz, stereo) and `OpusHead` carries the encoder's real pre-skip. For a receiver with no Opus decoder
+// (the iOS app) the same frames go out as raw 16-bit PCM instead: no encoder, no OpusHead.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import COpus
 import Darwin
@@ -13,6 +14,8 @@ public final class OpusAudio {
     public var onPacket: ((Data, CMTime) -> Void)?
 
     private var encoder: OpaquePointer?
+    /// The capture's queue feeds it; a test tone may come from another thread.
+    private let lock = NSLock()
     private var pending: [Float] = []
     private var warnedFormat = false
     private var loggedFormat = false
@@ -23,11 +26,26 @@ public final class OpusAudio {
     public let sampleRate: Int = 48_000
     public let channels: Int = 2
     public let frameMs: Int
+    /// Raw PCM, little-endian Int16 interleaved, instead of Opus.
+    public let pcm: Bool
+    /// What goes into `start`'s audio block.
+    public var codec: String { pcm ? Self.pcmCodec : Self.opusCodec }
+    public static let opusCodec = "audio/opus"
+    public static let pcmCodec = "audio/pcm"
+    /// Opus packets need the OpusHead before them; PCM needs nothing.
+    public var needsHead: Bool { !pcm }
 
     private var frameSamples: Int { sampleRate * frameMs / 1000 } // 240
 
-    public init?(bitrate: Int = Proto.audioBps, frameMs: Int = Proto.audioFrameMs) {
-        self.frameMs = frameMs
+    /// `pcm`: raw PCM in frames of at most 5 ms, so one frame (960 bytes) fits one datagram, which is what a receiver
+    /// reading PCM expects. (No in-band FEC: it is SILK's, and the restricted low-delay mode is CELT only.)
+    public init?(bitrate: Int = Proto.audioBps, frameMs: Int = Proto.audioFrameMs, pcm: Bool = false) {
+        self.pcm = pcm
+        self.frameMs = pcm ? min(frameMs, 5) : frameMs
+        if pcm {
+            log("audio: PCM \(sampleRate) Hz x\(channels), \(self.frameMs) ms frames, no encoder")
+            return
+        }
         var error: Int32 = 0
         guard let enc = opus_encoder_create(Int32(sampleRate), Int32(channels),
                                             Int32(OPUS_APPLICATION_RESTRICTED_LOWDELAY), &error) else {
@@ -47,11 +65,11 @@ public final class OpusAudio {
         if let encoder { opus_encoder_destroy(encoder) }
     }
 
-    public var head: Data { Data(Proto.opusHead(preSkip: preSkip)) }
+    public var head: Data { pcm ? Data() : Data(Proto.opusHead(preSkip: preSkip)) }
 
     /// Feeds one ScreenCaptureKit audio buffer.
     public func push(_ sampleBuffer: CMSampleBuffer) {
-        guard encoder != nil, let format = CMSampleBufferGetFormatDescription(sampleBuffer),
+        guard encoder != nil || pcm, let format = CMSampleBufferGetFormatDescription(sampleBuffer),
               let asbdPointer = CMAudioFormatDescriptionGetStreamBasicDescription(format) else { return }
         let asbd = asbdPointer.pointee
         guard Int(asbd.mSampleRate) == sampleRate, Int(asbd.mChannelsPerFrame) == channels else {
@@ -103,6 +121,9 @@ public final class OpusAudio {
     /// Cuts interleaved float samples into 5 ms packets. Exposed for tests.
     @discardableResult
     public func emit(_ samples: [Float], pts: CMTime) -> [Data] {
+        lock.lock()
+        defer { lock.unlock() }
+        if pcm { return emitPCM(samples, pts: pts) }
         guard let encoder else { return [] }
         // A packet's pts is its first sample's: `pts` is the first new sample's, and what was left over from the
         // buffers before plays just ahead of it.
@@ -131,6 +152,43 @@ public final class OpusAudio {
             onPacket?(packet, framePTS)
         }
         return out
+    }
+
+    /// The same cut into frames, each sent as it is: 16-bit little-endian, interleaved.
+    private func emitPCM(_ samples: [Float], pts: CMTime) -> [Data] {
+        let start = CMTimeSubtract(pts, CMTime(value: CMTimeValue(pending.count / channels), timescale: CMTimeScale(sampleRate)))
+        var cut = 0
+        pending.append(contentsOf: samples)
+        var out: [Data] = []
+        let need = frameSamples * channels
+        while pending.count >= need {
+            var data = Data(count: need * 2)
+            data.withUnsafeMutableBytes { raw in
+                let dst = raw.bindMemory(to: Int16.self)
+                for i in 0..<need {
+                    dst[i] = Int16(max(-1, min(1, pending[i])) * 32767).littleEndian
+                }
+            }
+            pending.removeFirst(need)
+            let framePTS = CMTimeAdd(start, CMTime(value: CMTimeValue(cut * frameSamples), timescale: CMTimeScale(sampleRate)))
+            cut += 1
+            out.append(data)
+            onPacket?(data, framePTS)
+        }
+        return out
+    }
+
+    /// A short tone through the same path as real sound, so a listener can judge the sound's delay by ear.
+    @discardableResult
+    public func tone(ms: Int = 150, hz: Double = 1000, pts: CMTime) -> [Data] {
+        let total = sampleRate * ms / 1000
+        var samples = [Float](repeating: 0, count: total * channels)
+        for i in 0..<total {
+            let v = Float(sin(2 * Double.pi * hz * Double(i) / Double(sampleRate))) * 0.4
+            samples[i * channels] = v
+            samples[i * channels + 1] = v
+        }
+        return emit(samples, pts: pts)
     }
 
     private func interleaved(_ list: UnsafeMutableAudioBufferListPointer, isFloat: Bool, frames: Int) -> [Float]? {

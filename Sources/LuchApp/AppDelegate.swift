@@ -32,6 +32,12 @@ final class Preferences {
         set { defaults.set(newValue, forKey: "bitrate") }
     }
 
+    /// Opus bit/s; 0 = automatic.
+    var audioBitrate: Int {
+        get { (defaults.object(forKey: "audioBitrate") as? NSNumber)?.intValue ?? Proto.audioBps }
+        set { defaults.set(newValue, forKey: "audioBitrate") }
+    }
+
     var audio: Bool {
         get { (defaults.object(forKey: "audio") as? NSNumber)?.boolValue ?? true }
         set { defaults.set(newValue, forKey: "audio") }
@@ -474,8 +480,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settings.addItem(choices("Codec", codecs, chosen: Preferences.shared.codec, #selector(setCodec(_:))))
         let bitrate = NSMenuItem(title: "Bitrate", action: nil, keyEquivalent: "")
         let bitrateMenu = NSMenu()
-        for kbps in [10_000, 20_000, 30_000] {
-            let item = NSMenuItem(title: "\(kbps / 1000) Mbit/s", action: #selector(setBitrate(_:)), keyEquivalent: "")
+        // Auto (0): from the plan's size, frame rate and codec (AutoBitrate).
+        for kbps in [0, 10_000, 20_000, 30_000] {
+            let title = kbps == 0 ? "Auto" : "\(kbps / 1000) Mbit/s"
+            let item = NSMenuItem(title: title, action: #selector(setBitrate(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = kbps
             item.state = Preferences.shared.bitrate == kbps ? .on : .off
@@ -483,6 +491,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         bitrate.submenu = bitrateMenu
         settings.addItem(bitrate)
+        let sound = [0, 64_000, 96_000, 128_000, 192_000].map { bps in
+            (String(bps), bps == 0 ? "Auto" : "\(bps / 1000) kbit/s")
+        }
+        settings.addItem(choices("Sound Bitrate", sound, chosen: String(Preferences.shared.audioBitrate),
+                                 #selector(setAudioBitrate(_:))))
+        if let engine, engine.options.audio || engine.options.soundOnly {
+            let tone = NSMenuItem.run("Play a Test Tone", symbol: "speaker.wave.2") { engine.soundTest() }
+            tone.toolTip = "A short beep through the TV, to hear how late the sound is"
+            settings.addItem(tone)
+        }
         together.addAdvancedItems(to: settings, receivers: receivers)
 
         parent.submenu = settings
@@ -599,6 +617,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.global(qos: .userInitiated).async { [together] in together.stop() }
         var options = MirrorOptions()
         options.bitrate = Preferences.shared.bitrate
+        options.audioBitrate = Preferences.shared.audioBitrate
         options.audioMode = SyncStore.shared.audioMode(receiver.id)
         options.audio = Preferences.shared.audio && options.audioMode != .off
         options.display = Preferences.shared.display
@@ -736,6 +755,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         log("app: menu codec -> \(raw)")
         codecOverride = nil
         Preferences.shared.codec = raw
+        restartIfStreaming()
+    }
+
+    @objc private func setAudioBitrate(_ sender: NSMenuItem) {
+        guard let bps = (sender.representedObject as? String).flatMap(Int.init) else { return }
+        log("app: menu sound bitrate -> \(bps)")
+        Preferences.shared.audioBitrate = bps
         restartIfStreaming()
     }
 
@@ -1106,6 +1132,7 @@ extension AppDelegate {
         together.hooks.options = {
             var o = MirrorOptions()
             o.bitrate = Preferences.shared.bitrate
+            o.audioBitrate = Preferences.shared.audioBitrate
             o.audio = Preferences.shared.audio
             o.display = Preferences.shared.display
             o.codec = CodecChoice(rawValue: Preferences.shared.codec) ?? .auto

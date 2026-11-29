@@ -458,7 +458,7 @@ public final class GroupSession {
         let videos = live(\.video)
         if !videos.isEmpty, let plan {
             guard let encoder = VideoEncoder(codec: plan.codec, width: plan.width, height: plan.height, fps: plan.fps,
-                                             kbps: options.bitrate, profile: options.profile) else {
+                                             kbps: options.videoKbps(plan), profile: options.profile) else {
                 throw EngineError.encoder
             }
             self.encoder = encoder
@@ -476,7 +476,9 @@ public final class GroupSession {
             }
         }
         if !live(\.audio).isEmpty {
-            guard let audio = OpusAudio(frameMs: options.audioFrameMs) else { throw EngineError.socket }
+            guard let audio = OpusAudio(bitrate: options.audioBps, frameMs: options.audioFrameMs) else {
+                throw EngineError.socket
+            }
             self.audio = audio
             needHead.set()
             audio.onPacket = { [weak self] data, pts in

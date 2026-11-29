@@ -2,7 +2,7 @@
 //
 //   luch list [--seconds N]
 //   luch mirror [<name>] [--ip A.B.C.D] [--iface en0] [--port N] [--display N]
-//               [--fps N] [--bitrate KBPS] [--size WxH] [--seconds N] [--no-audio] [--synthetic]
+//               [--fps N] [--bitrate KBPS, 0 auto] [--audio-bitrate BPS, 0 auto] [--size WxH] [--seconds N] [--no-audio] [--synthetic]
 //   luch sound [<name>] [--ip A.B.C.D] [--seconds N] [--synthetic]
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Darwin
@@ -19,7 +19,7 @@ func usage() -> Never {
       luch hw
       luch caps [<name>]
       luch mirror [<name>] [--ip A.B.C.D] [--iface en0] [--port N] [--display N]
-                  [--fps N] [--bitrate KBPS] [--size WxH] [--seconds N] [--no-audio]
+                  [--fps N] [--bitrate KBPS, 0 auto] [--audio-bitrate BPS, 0 auto] [--size WxH] [--seconds N] [--no-audio]
                   [--codec auto|h264|hevc] [--profile baseline|main|high] [--synthetic]
                   [--extend]   (a screen of its own for the TV, beside this Mac's)
                   [--ultra quality|mac|speed]   (the desktop drawn at one of the TV's own modes)
@@ -60,6 +60,7 @@ func parse(_ argv: [String]) -> Args {
         case "--display": a.options.display = Int(next())
         case "--fps": a.options.fps = Int(next()) ?? Proto.fps
         case "--bitrate": a.options.bitrate = Int(next()) ?? Proto.videoKbps
+        case "--audio-bitrate": a.options.audioBitrate = Int(next()) ?? Proto.audioBps
         case "--size":
             let parts = next().split(separator: "x")
             a.options.width = Int(parts.first ?? "") ?? Proto.width

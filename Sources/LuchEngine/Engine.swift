@@ -72,11 +72,34 @@ public enum SizeMode: String, CaseIterable {
     case average
 }
 
+/// "Auto" bitrates, from the stream itself: bits per pixel for video (screen content, not camera), a per-channel
+/// figure for Opus.
+public enum AutoBitrate {
+    /// 20 Mbit/s at 1080p60, as the Linux sender's default, growing with the square root of the pixel count (4K gets
+    /// twice the 1080p rate, not four times); H.264 needs about a quarter more for the same picture, a lower frame
+    /// rate proportionally less. Between 3 and 60 Mbit/s, in whole Mbit/s.
+    public static func videoKbps(width: Int, height: Int, fps: Int, codec: VideoCodec) -> Int {
+        let pixels = Double(width * height) / (1920.0 * 1080.0)
+        let codecFactor = codec == .hevc ? 1.0 : 1.25
+        let kbps = 20_000.0 * pixels.squareRoot() * codecFactor * Double(max(1, fps)) / 60.0
+        return Int((min(60_000.0, max(3_000.0, kbps)) / 1000).rounded() * 1000)
+    }
+
+    /// 48 kbit/s a channel is transparent for desktop sound; 10 ms frames or shorter cost a little more.
+    public static func audioBps(channels: Int, frameMs: Int) -> Int {
+        Int(48_000.0 * Double(max(1, channels)) * (frameMs <= 10 ? 1.15 : 1.0))
+    }
+}
+
 public struct MirrorOptions {
     public var width = Proto.width
     public var height = Proto.height
     public var fps = Proto.fps
+    /// kbit/s; 0 = automatic (AutoBitrate), from the plan's size, rate and codec.
     public var bitrate = Proto.videoKbps
+    /// Opus bit/s; 0 = automatic. 128 kbit/s stereo is transparent; 64 is fine on TV speakers and leaves more room
+    /// on a busy Wi-Fi link.
+    public var audioBitrate = Proto.audioBps
     public var display: Int?
     public var audio = true
     // 20 ms measured best on a real Android receiver: 5 ms and 10 ms crackled because the
@@ -114,6 +137,19 @@ public struct MirrorOptions {
     /// Tell the receiver what this Mac plays (`now_playing`), whatever the session shows.
     public var nowPlaying = true
     public init() {}
+
+    /// The video bitrate for this plan: the chosen one, or the automatic one when it is 0.
+    public func videoKbps(_ plan: CodecPlan) -> Int {
+        let kbps = bitrate > 0 ? bitrate
+            : AutoBitrate.videoKbps(width: plan.width, height: plan.height, fps: plan.fps, codec: plan.codec)
+        if bitrate <= 0 { log("video: automatic bitrate \(kbps) kbit/s") }
+        return kbps
+    }
+
+    /// The Opus bitrate: the chosen one, or the automatic one when it is 0.
+    public var audioBps: Int {
+        audioBitrate > 0 ? audioBitrate : AutoBitrate.audioBps(channels: 2, frameMs: audioFrameMs)
+    }
 }
 
 public struct SessionStats {
@@ -423,7 +459,11 @@ public final class Engine {
             video["operating_rate"] = true
             start["video"] = video
         }
-        if plan.audio, let audio = options.audioMode.startBlock(limits: caps.limits, frameMs: options.audioFrameMs) {
+        // Raw PCM for a receiver without an Opus decoder, in frames of at most 5 ms (one datagram each).
+        let pcm = caps.audioCodec == OpusAudio.pcmCodec
+        let frameMs = pcm ? min(options.audioFrameMs, 5) : options.audioFrameMs
+        if plan.audio, let audio = options.audioMode.startBlock(limits: caps.limits, frameMs: frameMs,
+                                                                codec: caps.audioCodec ?? OpusAudio.opusCodec) {
             start["audio"] = audio
         }
         Proto.watchDevice(&start, options.watchDevice)
@@ -447,15 +487,16 @@ public final class Engine {
             log("audio: receiver gave no audio port, continuing without sound")
         }
 
+        let kbps = options.videoKbps(plan)
         guard let encoder = VideoEncoder(codec: plan.codec, width: plan.width, height: plan.height,
-                                         fps: plan.fps, kbps: options.bitrate, profile: options.profile) else {
+                                         fps: plan.fps, kbps: kbps, profile: options.profile) else {
             throw EngineError.encoder
         }
         self.encoder = encoder
         wireVideo(encoder)
 
         if audioTx != nil {
-            audio = OpusAudio(frameMs: options.audioFrameMs)
+            audio = OpusAudio(bitrate: options.audioBps, frameMs: options.audioFrameMs, pcm: pcm)
             wireAudio()
         }
 
@@ -484,7 +525,9 @@ public final class Engine {
         let seal = try MediaSeal.key(ready: ready).flatMap { MediaSeal(key: $0) }
         guard let tx = UdpSender.open(kind: .audio, ip: r.address, port: port,
                                       interfaceIndex: r.interfaceIndex, dscp: 48, seal: seal),
-              let audio = OpusAudio(frameMs: options.audioFrameMs) else { throw EngineError.socket }
+              let audio = OpusAudio(bitrate: options.audioBps, frameMs: options.audioFrameMs) else {
+            throw EngineError.socket
+        }
         audioTx = tx
         self.audio = audio
         // No IDR will ask for it, so the decoder's config goes out before the first packet.
@@ -594,11 +637,18 @@ public final class Engine {
         }
     }
 
+    /// A short 1 kHz tone into the session's sound, to judge its delay by ear (the menu's Play a Test Tone).
+    public func soundTest() {
+        guard let audio else { return }
+        log("sound test: a 1 kHz tone (\(audio.codec))")
+        audio.tone(pts: CMClockGetTime(CMClockGetHostTimeClock()))
+    }
+
     private func wireAudio() {
         guard let audio else { return }
         audio.onPacket = { [weak self] data, pts in
             guard let self, let tx = self.audioTx else { return }
-            if self.needHead.take() {
+            if self.needHead.take(), audio.needsHead {
                 tx.send(frame: [UInt8](audio.head), flags: .config, ptsUS: self.relativeUS(pts), hostLat: 0)
             }
             tx.send(frame: [UInt8](data), flags: [], ptsUS: self.relativeUS(pts), hostLat: self.hostLatency(pts))
