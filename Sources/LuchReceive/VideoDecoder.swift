@@ -16,6 +16,8 @@ public final class VideoDecoder {
     /// decompression session (invalidating it during a decode crashed inside VideoToolbox).
     private let lock = NSLock()
 
+    public init() {}
+
     public func decode(_ sample: CMSampleBuffer, format description: CMVideoFormatDescription) {
         lock.lock()
         defer { lock.unlock() }

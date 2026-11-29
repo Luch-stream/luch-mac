@@ -112,6 +112,9 @@ public struct ReceiverCaps {
         return false
     }
 
+    /// Android's MIME type for AV1 (PROTOCOL.md 5). The Mac decodes it but cannot encode it, so it is no VideoCodec.
+    public static let av1 = "video/av01"
+
     public func canDecode(_ codec: VideoCodec) -> Bool {
         decoders.contains(codec.rawValue) || video[codec.rawValue] != nil
     }
@@ -136,6 +139,11 @@ public struct ReceiverCaps {
             lines.append("  \(codec.rawValue): decoder=\(cap.decoder) max=\(cap.maxWidth)x\(cap.maxHeight) " +
                          "1080p60=\(cap.fullHD60 ? "y" : "n") 2160p60=\(cap.uhd60 ? "y" : "n") " +
                          "10bit=\(cap.tenBit ? "y" : "n") low_latency=\(cap.lowLatency ? "y" : "n") bench=\(bench)")
+        }
+        if let cap = video[Self.av1] {
+            let bench = cap.benchMs.map { String(format: "%.1f ms", $0) } ?? "-"
+            lines.append("  \(Self.av1): decoder=\(cap.decoder) max=\(cap.maxWidth)x\(cap.maxHeight) bench=\(bench) " +
+                         "(not sent: no AV1 encoder on this Mac)")
         }
         if let prefer { lines.append("  prefer: \(prefer)  (bench at \(benchRes ?? "?"))") }
         return lines.joined(separator: "\n")

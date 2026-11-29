@@ -373,7 +373,7 @@ struct HomeView: View {
             Chip("47800", "number"),
         ]
         for label in DeviceCapabilities.labels(for: advertisedVideo) {
-            chips.append(Chip(label, label == "HEVC" ? "video" : "film"))
+            chips.append(Chip(label, label == "H.264" ? "film" : "video"))
         }
         for label in DeviceCapabilities.labels(for: CodecSettings.audio.codecs) {
             chips.append(Chip(label, "waveform"))
@@ -395,7 +395,7 @@ struct HomeView: View {
             chips.append(Chip("47800", "number"))
         }
         for label in DeviceCapabilities.labels(for: DeviceCapabilities.videoEncoders) {
-            chips.append(Chip(label, label == "HEVC" ? "video" : "film"))
+            chips.append(Chip(label, label == "H.264" ? "film" : "video"))
         }
         for label in DeviceCapabilities.labels(for: CodecSettings.audio.codecs) {
             chips.append(Chip(label, "waveform"))

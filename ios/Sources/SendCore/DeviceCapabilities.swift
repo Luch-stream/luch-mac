@@ -8,16 +8,20 @@ enum DeviceCapabilities {
     /// No Opus decoder on this side, so raw PCM is what a sender may send us.
     static let audio = ["audio/pcm"]
 
-    /// Video decoders VideoToolbox runs here, best first.
+    /// Video decoders VideoToolbox runs here, best first: AV1 (A17 Pro, M3 and later), HEVC, H.264.
     static var videoDecoders: [String] {
         var list = ["video/avc"]
         if VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC) {
             list.insert("video/hevc", at: 0)
         }
+        if VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1) {
+            list.insert("video/av01", at: 0)
+        }
         return list
     }
 
-    /// What the sender half can produce: HEVC when the encoder has it, H.264 otherwise.
+    /// What the sender half can produce: HEVC when the encoder has it, H.264 otherwise. VideoToolbox has no AV1
+    /// encoder on any Apple device yet, so a receiver that prefers AV1 gets HEVC.
     static var videoEncoders: [String] {
         VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)
             ? ["video/hevc", "video/avc"] : ["video/avc"]
@@ -27,6 +31,7 @@ enum DeviceCapabilities {
     static func labels(for codecs: [String]) -> [String] {
         codecs.map { codec in
             switch codec {
+            case "video/av01": return "AV1"
             case "video/hevc": return "HEVC"
             case "video/avc": return "H.264"
             case "audio/pcm": return "PCM"

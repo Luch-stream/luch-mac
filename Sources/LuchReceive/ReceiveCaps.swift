@@ -65,32 +65,63 @@ public enum ReceiveCaps {
         return DispatchQueue.main.sync { read() }
     }
 
+    /// The video codecs VideoToolbox decodes in hardware here, in the order Android lists them: H.264, HEVC, AV1.
+    public static func videoDecoders() -> [String] {
+        var list: [String] = []
+        if VTIsHardwareDecodeSupported(kCMVideoCodecType_H264) { list.append("video/avc") }
+        if VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC) { list.append("video/hevc") }
+        if AV1.hardwareDecode { list.append("video/av01") }
+        return list
+    }
+
+    /// Short names for the mDNS TXT `dec=` (Android's: "avc", "hevc", "av1").
+    public static func shortDecoderNames(_ decoders: [String]) -> String {
+        let names = ["video/avc": "avc", "video/hevc": "hevc", "video/av01": "av1"]
+        return decoders.compactMap { names[$0] }.joined(separator: ",")
+    }
+
+    /// Breaks ties within the measurement noise in favour of compression, as Android's Bench does (PROTOCOL.md 5).
+    public static let compressionOrder = ["video/av01", "video/hevc", "video/x-vnd.on2.vp9", "video/avc"]
+    public static let tieMs = 0.5
+
+    /// The codec to ask senders for: a codec the person chose, else the fastest measured one with those within
+    /// 0.5 ms of it counted as tied and the tie going to the better compression. A codec that decodes here but
+    /// was never measured counts as tied: no Apple device encodes AV1, so the bench cannot time it and the first
+    /// AV1 session does; if it is slower, the next welcome prefers the faster codec.
+    public static func preferred(decoders: [String], measured: [String: Double], choice: String? = nil)
+        -> String?
+    {
+        if let choice, decoders.contains(choice) { return choice }
+        let ranked =
+            compressionOrder.filter { decoders.contains($0) }
+            + decoders.filter {
+                !compressionOrder.contains($0)
+            }
+        let times = measured.filter { ranked.contains($0.key) && $0.value > 0 }
+        guard let fastest = times.values.min() else { return ranked.first }
+        return ranked.first { (times[$0] ?? fastest) <= fastest + tieMs }
+    }
+
     /// `videoPreference` is the codec the person chose in settings; nil or an unavailable codec
     /// falls back to the hardware order.
     public static func welcome(
         name: String, id: String, accepting: Bool, audioCodecs: [String] = ["audio/opus"],
         videoPreference: String? = nil
     ) -> [String: Any] {
-        let hevc = VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)
-        let avc = VTIsHardwareDecodeSupported(kCMVideoCodecType_H264)
+        var decoders = videoDecoders()
         let screen = screen()
-        let maxSize = hevc || avc ? "3840x2160" : "1920x1080"
+        let maxSize = decoders.isEmpty ? "1920x1080" : "3840x2160"
+        let names = [
+            "video/avc": "VideoToolbox H.264", "video/hevc": "VideoToolbox HEVC",
+            "video/av01": "VideoToolbox AV1",
+        ]
 
-        func decoder(_ mime: String, _ name: String) -> [String: Any] {
-            [
-                "decoder": name, "max": maxSize, "1080p60": true, "2160p60": true, "10bit": false,
-                "low_latency": true,
-            ]
-        }
         var video: [String: Any] = [:]
-        var decoders: [String] = []
-        if avc {
-            video["video/avc"] = decoder("video/avc", "VideoToolbox H.264")
-            decoders.append("video/avc")
-        }
-        if hevc {
-            video["video/hevc"] = decoder("video/hevc", "VideoToolbox HEVC")
-            decoders.append("video/hevc")
+        for mime in decoders {
+            video[mime] = [
+                "decoder": names[mime] ?? "VideoToolbox", "max": maxSize, "1080p60": true, "2160p60": true,
+                "10bit": false, "low_latency": true,
+            ]
         }
 
         let current = "\(screen.width)x\(screen.height)@\(screen.refresh)"
@@ -110,25 +141,14 @@ public enum ReceiveCaps {
             decoders.insert(videoPreference, at: 0)
         }
 
-        // Measurements from an earlier bench: the fastest decoder wins, and a codec later in the
-        // Android order has to be 0.5 ms faster, exactly as their Bench decides.
+        // Decode times of earlier sessions here (the Mac's bench is the sessions themselves).
         var measured: [String: Double] = [:]
         for mime in decoders {
             let ms = UserDefaults.standard.double(forKey: "decode.\(mime)")
             if ms > 0 { measured[mime] = ms }
         }
-        var preferred = decoders.first ?? (hevc ? "video/hevc" : "video/avc")
-        if let fastest = measured.min(by: { $0.value < $1.value }) {
-            preferred = fastest.key
-            for mime in decoders {
-                guard let ms = measured[mime], mime != fastest.key else { continue }
-                if ms < fastest.value - 0.5, let index = decoders.firstIndex(of: mime),
-                    let current = decoders.firstIndex(of: preferred), index < current
-                {
-                    preferred = mime
-                }
-            }
-        }
+        let preferred =
+            preferred(decoders: decoders, measured: measured, choice: videoPreference) ?? "video/avc"
 
         var bench: [String: Any] = [
             "prefer": preferred,

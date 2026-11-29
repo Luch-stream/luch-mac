@@ -5,12 +5,14 @@
 //               [--fps N] [--bitrate KBPS, 0 auto] [--audio-bitrate BPS, 0 auto] [--size WxH] [--seconds N] [--no-audio] [--synthetic]
 //   luch sound [<name>] [--ip A.B.C.D] [--seconds N] [--synthetic]
 // SPDX-License-Identifier: GPL-3.0-or-later
+import CoreMedia
 import Darwin
 import Foundation
 import LuchEngine
 import LuchMedia
 import LuchNet
 import LuchProto
+import VideoToolbox
 
 func usage() -> Never {
     let text = """
@@ -168,6 +170,10 @@ func runHardware() {
                      (uhd ? "yes" : "no") as NSString,
                      (VideoEncoder.hardwareDecodeSupported(codec) ? "yes" : "no") as NSString))
     }
+    // AV1 is no VideoCodec: Apple silicon decodes it in hardware (M3 and later) but has no encoder for it.
+    let av1Encoder = VideoEncoder.hasHardwareEncoder(kCMVideoCodecType_AV1) ? "hw, not used yet" : "no"
+    print(String(format: "%-12@  %-5@ %-4@ %@", "AV1" as NSString, av1Encoder as NSString, av1Encoder as NSString,
+                 (VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1) ? "yes" : "no") as NSString))
     print("ProRes/JPEG are available through VideoToolbox but are not part of the v1 wire format.")
 }
 

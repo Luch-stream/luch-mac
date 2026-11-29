@@ -7,20 +7,36 @@ import Foundation
 import VideoToolbox
 
 public enum AnnexB {
-    public enum Codec {
-        case avc, hevc
+    /// The codecs a session decodes. AV1 has no NAL units and no Annex-B: AV1.swift does its part.
+    public enum Codec: CaseIterable, Sendable {
+        case avc, hevc, av1
+
+        /// The protocol's MIME type, Android's names.
+        public var mime: String {
+            switch self {
+            case .avc: return "video/avc"
+            case .hevc: return "video/hevc"
+            case .av1: return "video/av01"
+            }
+        }
+
+        public init?(mime: String) {
+            guard let codec = Self.allCases.first(where: { $0.mime == mime }) else { return nil }
+            self = codec
+        }
 
         var parameterSetTypes: (vps: Bool, sps: Int, pps: Int) {
             switch self {
             case .avc: return (false, 7, 8)
             case .hevc: return (true, 33, 34)
+            case .av1: return (false, -1, -1)
             }
         }
 
         func nalType(_ byte: UInt8) -> Int {
             switch self {
             case .avc: return Int(byte & 0x1F)
-            case .hevc: return Int((byte >> 1) & 0x3F)
+            case .hevc, .av1: return Int((byte >> 1) & 0x3F)
             }
         }
     }
@@ -50,8 +66,13 @@ public enum AnnexB {
         out.append(Array(data[start..<e]))
     }
 
-    /// Turns one access unit into an AVCC sample and collects its parameter sets.
+    /// Turns one access unit into an AVCC sample and collects its parameter sets; for AV1 the sample of OBUs and
+    /// the sequence header OBU.
     public static func avcc(_ data: [UInt8], codec: Codec) -> (sample: [UInt8], parameterSets: [[UInt8]]) {
+        if codec == .av1 {
+            let (sample, header) = AV1.sample(data)
+            return (sample, header.map { [$0] } ?? [])
+        }
         let nals = nalUnits(data)
         var sample: [UInt8] = []
         sample.reserveCapacity(data.count + nals.count * 4)
@@ -70,7 +91,8 @@ public enum AnnexB {
         return (sample, sets)
     }
 
-    /// Builds the format description from SPS/PPS (and VPS for HEVC), ordered the way the system wants.
+    /// Builds the format description from SPS/PPS (and VPS for HEVC), ordered the way the system wants; for AV1
+    /// from the sequence header OBU.
     public static func formatDescription(codec: Codec, parameterSets: [[UInt8]]) -> CMVideoFormatDescription?
     {
         let types = codec.parameterSetTypes
@@ -79,6 +101,8 @@ public enum AnnexB {
         }
         var ordered: [[UInt8]] = []
         switch codec {
+        case .av1:
+            return parameterSets.first.flatMap { AV1.formatDescription(sequenceHeaderOBU: $0) }
         case .avc:
             guard let sps = pick(types.sps), let pps = pick(types.pps) else { return nil }
             ordered = [sps, pps]
@@ -111,6 +135,8 @@ public enum AnnexB {
                             allocator: kCFAllocatorDefault, parameterSetCount: ordered.count,
                             parameterSetPointers: p.baseAddress!, parameterSetSizes: s.baseAddress!,
                             nalUnitHeaderLength: 4, extensions: nil, formatDescriptionOut: &description)
+                    case .av1:
+                        return kCMFormatDescriptionError_InvalidParameter
                     }
                 }
             }

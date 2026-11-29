@@ -26,7 +26,7 @@ public final class VideoSession: @unchecked Sendable {
     private let fps: Int
     private let codec: AnnexB.Codec
     /// The MIME type this session decodes, for the benchmark memory.
-    public var codecMime: String { codec == .hevc ? "video/hevc" : "video/avc" }
+    public var codecMime: String { codec.mime }
 
     private var videoFD: Int32 = -1
     private var audioFD: Int32 = -1

@@ -99,6 +99,17 @@ public final class VideoEncoder {
         return status == noErr
     }
 
+    /// Is one of VideoToolbox's encoders for this codec type a hardware one? Apple silicon (M5 included) has none
+    /// for AV1: it decodes AV1 in hardware but `VTCompressionSessionCreate` finds no AV1 encoder at all.
+    public static func hasHardwareEncoder(_ type: CMVideoCodecType) -> Bool {
+        var list: CFArray?
+        guard VTCopyVideoEncoderList(nil, &list) == noErr, let encoders = list as? [[String: Any]] else { return false }
+        return encoders.contains { entry in
+            (entry[kVTVideoEncoderList_CodecType as String] as? NSNumber)?.uint32Value == type
+                && (entry[kVTVideoEncoderList_IsHardwareAccelerated as String] as? Bool ?? false)
+        }
+    }
+
     /// Hardware decode for this codec on this machine (AV1 on M4 is decode-only, VP9 is software).
     public static func hardwareDecodeSupported(_ codec: VideoCodec) -> Bool {
         VTIsHardwareDecodeSupported(codec.cmType)

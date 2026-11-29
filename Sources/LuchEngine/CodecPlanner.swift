@@ -5,6 +5,7 @@
 // drains into an ImageReader and reports the decoder core, not the path to the screen).
 // SPDX-License-Identifier: GPL-3.0-or-later
 import AppKit
+import CoreMedia
 import Foundation
 import LuchMedia
 import LuchProto
@@ -159,6 +160,20 @@ public enum CodecPlanner {
             .sorted { $0.total > $1.total }
     }
 
+    /// Why the receiver's `prefer` is not what is sent: AV1, which this Mac cannot encode; a codec the receiver lists
+    /// no hardware decoder for (its bench may have timed a software one); or one this Mac has no encoder for.
+    static func unchosenReason(_ prefer: String, caps: ReceiverCaps) -> String {
+        if prefer == ReceiverCaps.av1 {
+            return VideoEncoder.hasHardwareEncoder(kCMVideoCodecType_AV1)
+                ? "(receiver preferred AV1; this build of Luch does not encode AV1 yet)"
+                : "(receiver preferred AV1; VideoToolbox has no AV1 encoder on this Mac)"
+        }
+        if let codec = VideoCodec(rawValue: prefer), !caps.canDecode(codec) {
+            return "(receiver preferred \(codec.label) but lists no hardware decoder for it)"
+        }
+        return "(receiver preferred \(prefer), not encodable here)"
+    }
+
     public static func plan(caps: ReceiverCaps, receiverID: String?, options: MirrorOptions) -> CodecPlan {
         var width = options.width
         var height = options.height
@@ -193,7 +208,7 @@ public enum CodecPlanner {
                     reasons.append("vs \(String(format: "%.1f", second.total)) for \(second.codec.label)")
                 }
                 if let prefer = caps.prefer, prefer != best.codec.rawValue {
-                    reasons.append("(receiver preferred \(prefer), not encodable here)")
+                    reasons.append(unchosenReason(prefer, caps: caps))
                 }
             } else {
                 chosen = .h264

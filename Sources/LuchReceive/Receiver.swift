@@ -209,7 +209,7 @@ final class ControlServer: @unchecked Sendable {
         var txt: [UInt8] = []
         let entries = [
             "v=\(LuchProto.Proto.version)", "id=\(id)", "name=\(name)", "model=\(ReceiveCaps.model())",
-            "dec=\(VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC) ? "hevc,avc" : "avc")",
+            "dec=\(ReceiveCaps.shortDecoderNames(ReceiveCaps.videoDecoders()))",
         ]
         for entry in entries {
             let bytes = Array(entry.utf8)
@@ -311,7 +311,7 @@ final class ControlServer: @unchecked Sendable {
             do {
                 let session = try VideoSession(
                     width: width, height: height, fps: fps,
-                    codec: codecText == "video/hevc" ? .hevc : .avc, sink: sink)
+                    codec: AnnexB.Codec(mime: codecText) ?? .avc, sink: sink)
                 session.onNeedsKeyframe = { [weak control] in control?.send(["t": "keyframe"]) }
                 self.session = session
                 self.current = control
@@ -348,8 +348,9 @@ final class ControlServer: @unchecked Sendable {
 
     /// What this device cannot decode, or nil when both codecs are fine.
     private func refuseCodec(video: String, audio: String?) -> String? {
-        let videoOK = video == "video/hevc" || video == "video/avc"
-        guard videoOK else { return video }
+        guard AnnexB.Codec(mime: video) != nil, ReceiveCaps.videoDecoders().contains(video) else {
+            return video
+        }
         if let audio, !audioCodecs.contains(audio) { return audio }
         return nil
     }

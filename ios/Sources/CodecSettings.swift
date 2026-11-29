@@ -5,6 +5,7 @@ import Foundation
 
 enum VideoPreference: String, CaseIterable, Identifiable {
     case auto
+    case av1
     case hevc
     case avc
 
@@ -13,6 +14,7 @@ enum VideoPreference: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .auto: return "Auto"
+        case .av1: return "AV1"
         case .hevc: return "HEVC"
         case .avc: return "H.264"
         }
@@ -22,6 +24,7 @@ enum VideoPreference: String, CaseIterable, Identifiable {
     var codec: String? {
         switch self {
         case .auto: return nil
+        case .av1: return "video/av01"
         case .hevc: return "video/hevc"
         case .avc: return "video/avc"
         }
@@ -32,6 +35,7 @@ enum VideoPreference: String, CaseIterable, Identifiable {
         var list: [VideoPreference] = [.auto]
         for codec in DeviceCapabilities.videoDecoders {
             switch codec {
+            case "video/av01": list.append(.av1)
             case "video/hevc": list.append(.hevc)
             case "video/avc": list.append(.avc)
             default: break
