@@ -221,6 +221,14 @@ final class AutoReportsTests: XCTestCase {
 
     func ips() throws -> Data { try Data(contentsOf: fixture("crash-synthetic.ips")) }
 
+    /// A pid no process has now. A scan leaves the record of a pid still running alone (that launch has not
+    /// crashed), so a fixed pid fails wherever a process happens to have it, as on a CI machine.
+    func deadPID() -> Int32 {
+        var pid: Int32 = 99_000
+        while kill(pid, 0) == 0 || errno != ESRCH { pid -= 1 }
+        return pid
+    }
+
     /// The fixture with its body changed by `f`.
     func ips(_ f: (inout [String: Any]) -> Void) throws -> Data {
         let d = try ips()
@@ -392,7 +400,9 @@ final class AutoReportsTests: XCTestCase {
         let r = AutoReports(c)
         let t = Date()
         for n in 0..<3 { r.error("encoder", "encode failed: \(n)") }
-        XCTAssertLessThan(Date().timeIntervalSince(t), 0.2, "the failing thread goes on at once")
+        // Three requests the server answers in 2 s each: waiting for even one would take 2 s; a loaded machine may be
+        // slow to queue them, so the bound is well above that, well below one request.
+        XCTAssertLessThan(Date().timeIntervalSince(t), 1.0, "the failing thread goes on at once")
         r.sync {}
     }
 
@@ -401,11 +411,12 @@ final class AutoReportsTests: XCTestCase {
         let server = Server()
         let dir = try tempDir()
         let diag = try tempDir()
-        try ips().write(to: diag.appendingPathComponent("LuchApp-2026-01-02-030405.ips"))
+        let pid = deadPID()
+        try ips { $0["pid"] = pid }.write(to: diag.appendingPathComponent("LuchApp-2026-01-02-030405.ips"))
         try ips().write(to: diag.appendingPathComponent("xctest-2026-01-02-030405.ips")) // another app's
         try Data("{}".utf8).write(to: diag.appendingPathComponent("LuchApp.cpu_resource.diag"))
-        let record = dir.appendingPathComponent("4242-100.crash")
-        try (CrashRecord.header(version: "0.9", build: "42", pid: 4242, launched: Date()) + "signal 5 SIGTRAP\nend\n")
+        let record = dir.appendingPathComponent("\(pid)-100.crash")
+        try (CrashRecord.header(version: "0.9", build: "42", pid: pid, launched: Date()) + "signal 5 SIGTRAP\nend\n")
             .write(to: record, atomically: true, encoding: .utf8)
         let other = dir.appendingPathComponent("999999-100.crash")
         try Data().write(to: other) // a launch that did not crash
@@ -432,8 +443,9 @@ final class AutoReportsTests: XCTestCase {
     func testARecordWithoutMacOSsReportWaitsThenGoesAlone() throws {
         let server = Server()
         let dir = try tempDir()
-        let record = dir.appendingPathComponent("4243-100.crash")
-        try (CrashRecord.header(version: "0.9", build: "42", pid: 4243, launched: Date())
+        let pid = deadPID()
+        let record = dir.appendingPathComponent("\(pid)-100.crash")
+        try (CrashRecord.header(version: "0.9", build: "42", pid: pid, launched: Date())
             + "signal 11 SIGSEGV\naddress 0x8\nframe 0x100001234 0\nimage 0 11111111-2222-3333-4444-555555555555 0x100000000 0x100000 main LuchApp\nend\n")
             .write(to: record, atomically: true, encoding: .utf8)
         let r = try reporter(server, dir: dir, ips: try tempDir())
@@ -463,9 +475,10 @@ final class AutoReportsTests: XCTestCase {
     func testARecordSentAloneTellsTheSignalAndItsFrames() throws {
         let server = Server()
         let dir = try tempDir()
-        try (CrashRecord.header(version: "0.9", build: "42", pid: 4244, launched: Date())
+        let pid = deadPID()
+        try (CrashRecord.header(version: "0.9", build: "42", pid: pid, launched: Date())
             + "signal 11 SIGSEGV\naddress 0x8\nthread main\nframe 0x100001234 0\nimage 0 11111111-2222-3333-4444-555555555555 0x100000000 0x100000 main LuchApp\nend\n")
-            .write(to: dir.appendingPathComponent("4244-100.crash"), atomically: true, encoding: .utf8)
+            .write(to: dir.appendingPathComponent("\(pid)-100.crash"), atomically: true, encoding: .utf8)
         let r = try reporter(server, dir: dir, ips: nil)
         let done = expectation(description: "sent")
         r.scan(final: true) { done.fulfill() }
@@ -485,8 +498,9 @@ final class AutoReportsTests: XCTestCase {
         let dir = try tempDir()
         let diag = try tempDir()
         try ips().write(to: diag.appendingPathComponent("LuchApp-2026-01-02-030405.ips"))
-        let record = dir.appendingPathComponent("4245-100.crash")
-        try "luch-crash 1\npid 4245\nsignal 6 SIGABRT\nend\n".write(to: record, atomically: true, encoding: .utf8)
+        let pid = deadPID()
+        let record = dir.appendingPathComponent("\(pid)-100.crash")
+        try "luch-crash 1\npid \(pid)\nsignal 6 SIGABRT\nend\n".write(to: record, atomically: true, encoding: .utf8)
         let r = try reporter(server, dir: dir, ips: diag, on: { false })
         let done = expectation(description: "scanned")
         r.scan(final: true) { done.fulfill() }

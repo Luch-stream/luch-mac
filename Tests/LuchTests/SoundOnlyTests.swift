@@ -132,7 +132,8 @@ final class SoundOnlyTests: XCTestCase {
         XCTAssertEqual(count, 50)
         let took = Date().timeIntervalSince(tenth)
         XCTAssertGreaterThan(took, 0.6, "faster than real time")
-        XCTAssertLessThan(took, 3.0)
+        // The upper bound only catches a sender that stalls; a loaded machine may stretch 0.8 s a good deal.
+        XCTAssertLessThan(took, 6.0)
     }
 
     /// "Watch the TV's Heat and Battery" goes to the receiver in the start; off, the start says nothing (PROTOCOL.md 5).
