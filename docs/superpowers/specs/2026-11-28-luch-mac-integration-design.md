@@ -1,10 +1,35 @@
 # Спека: интеграция upstream macOS-кода в Luch
 
-- Дата: 2026-11-28
-- Ветка: `ios` (репозиторий `luch-mac`)
-- Upstream-эталон: `luch-linux@c3fbc4d`, каталог `macos/`
-- Протокол-эталон: `luch-android/PROTOCOL.md`, 932 строки, разделы 1–6 и 4a–4m
+- Дата: 2026-11-28; состояние сверено 2026-11-30
+- Ветка: `on-main` (репозиторий `luch-mac`)
+- База: `origin/main` этого репозитория @ `eba7ae1` (2026-11-29)
+- Протокол-эталон: `PROTOCOL.md`, 932 строки, разделы 1–6 и 4a–4m; копия — `docs/PROTOCOL.md`
 - Лицензии: обе стороны GPL-3.0, перенос законен
+
+## Статус (2026-11-30)
+
+Спека писалась 28 ноября под базу `luch-linux/macos@c3fbc4d`. 29 ноября upstream вынес macOS в `luch-mac`
+(`luch-linux@7f4b046`, «The macOS sender moves to its own repository») вместе с приёмником: `LuchReceive`,
+`LuchAudio`, `LuchReceiveUI` и `LuchViewer` уже в `origin/main` этого репозитория, и интеграция переехала сюда.
+
+Сделано:
+
+- **§4, протокол.** `Sources/LuchProto/ControlProtocol.swift` — полная типизированная модель: 51 тип сообщения,
+  ~310 полей, полей без типа нет; генерируется `Tools/gen-protocol.py` из `docs/PROTOCOL.md` и типов реализаций
+  (`Tools/key-types.json`). Живая сверка с Rust — `docs/PROTOCOL-LIVE.md`. Канал — актор `AsyncControlChannel`
+  на типизированных `Message`, каркас строки — `ControlLine` (обязательный `\n`, 64 КиБ, обрыв). Старые
+  синхронный `ControlChannel` и словарный `ControlMessage` удалены.
+- **§5, Swift 6.** Все 25 таргетов в Swift 6; оговорка про `LuchApp` — в §5.
+- **§9, тесты и правила.** `swift test` — 371 тест (2 пропущено), 0 падений; `bylaws lint --skip-tests` —
+  0 нарушений. В CI это гоняет `.github/workflows/tests.yml`.
+
+Отменено:
+
+- **§6 и фаза 3** — приёмник внутрь дерева не переносим: он там уже есть, upstream влил его сам. Работать по
+  фазе 3 не нужно.
+
+Осталось: ручные проверки из §11 (приём с `luchd`, каст на DLNA и Chromecast, группа, presenter view, latency
+lab, веб-приёмник, сопряжение, пробуждение ТВ) и открытые вопросы §13.
 
 ## 1. Цель
 
@@ -26,9 +51,13 @@
 
 ## 3. Архитектура после интеграции
 
-База — `luch-linux/macos@c3fbc4d` (130 файлов, 24 583 строки, 17 таргетов без тестового). Наши модули добавляются внутрь, а не сбоку.
+База — `origin/main` этого репозитория @ `eba7ae1`: upstream вынес сюда macOS, включая приёмник. Наши модули
+добавляются внутрь, а не сбоку.
 
-### Граф таргетов (20 без тестового)
+### Граф таргетов, как он задумывался 28 ноября (20 без тестового)
+
+К 30 ноября в пакете 25 таргетов (24 без тестового): к списку ниже добавились `LuchReceiveUI`, `LuchCrash` с
+`CLuchCrash` и `LuchCrashProbe` — исполняемый таргет для тестов аварийных отчётов.
 
 | Слой | Таргеты | Источник |
 |---|---|---|
@@ -38,15 +67,16 @@
 | Движок | `LuchEngine` | их (18 файлов, 4482): `UltraMode`, `LatencyLab`, `Group`, `Input*`, `Calibration` |
 | Устройства | `LuchFind`, `LuchTV`, `LuchCast` | их (2785 / 2257 / 1001) |
 | Продукты | `LuchPresent`, `LuchReport`, `LuchWeb`, `LuchLocal`, `LuchNowPlaying` | их |
-| Приём | **`LuchReceive`**, **`LuchAudio`** | **наши** (1118 / 211), встают над `LuchProto` и `LuchMedia` |
+| Приём | **`LuchReceive`**, **`LuchAudio`** | (1118 / 211); уже в `origin/main` |
 | Приложения | `LuchApp`, `luch`, `luchctl`, **`LuchViewer`** | их + наш viewer (288) |
 
 Зависимости наших модулей (проверено по импортам):
 
 ```
-LuchReceive → LuchProto
-LuchAudio   → LuchProto, LuchReceive, COpus
-LuchViewer  → LuchAudio, LuchReceive
+LuchReceive    → LuchProto
+LuchAudio      → LuchProto, LuchReceive, COpus
+LuchReceiveUI  → LuchProto, LuchReceive, LuchAudio
+LuchViewer     → LuchProto, LuchReceiveUI
 ```
 
 Все они укладываются в их слои без циклов: приём не знает ни про `LuchTV`, ни про `LuchCast`, ни про `LuchEngine`.
@@ -68,11 +98,14 @@ LuchViewer  → LuchAudio, LuchReceive
 
 ### Замена `LuchProto`
 
-Их пять файлов заменяют наши три целиком: `Proto.swift`, `Log.swift`, `Transport.swift`, `Sync.swift`, `MediaSeal.swift`, `LatencyPattern.swift`.
+Их файлы заменяют наши целиком: `Proto.swift`, `Log.swift`, `Sync.swift`, `MediaSeal.swift`,
+`LatencyPattern.swift` в `LuchProto` и `Transport.swift` в `LuchNet`.
 
 Наши добавки, которые сохраняются:
 
-- `Port.web = 47801` (HTTPS-страница + WebSocket веб-приёмника) и `Port.ca = 47802` (выдача CA) — константы переезжают в их `Proto.swift` рядом с `discovery = 47800`.
+- `Proto.webPort = 47801` (HTTPS-страница + WebSocket веб-приёмника) и `Proto.caPort = 47803` (выдача CA) —
+  константы стоят в их `Proto.swift` рядом с `controlPort = 47800`. Порт CA не 47802: 47802 — TLS-порт
+  приёмника по `PROTOCOL.md` 1a.
 
 ### Изменения на проводе
 
@@ -96,34 +129,40 @@ LuchViewer  → LuchAudio, LuchReceive
 
 ## 5. Swift 6 strict
 
-Цель: все 20 таргетов собираются в режиме Swift 6, в новом и перенесённом коде нет `@unchecked Sendable`.
+Сделано: все 25 таргетов пакета в Swift 6 (`swift-tools-version:6.0`; в манифесте нет ни `.v5`, ни `sender`,
+ни `defaultIsolation(MainActor)`), тестовый таргет тоже.
 
-Правила:
+Оговорка: `LuchApp` остаётся nonisolated, а его AppKit-типы — с `@unchecked Sendable` (меню и состояние
+трогаются на main). Поэтому сборка даёт предупреждения main-actor изоляции; ошибок нет, поведение не менялось.
+
+Правила, по которым шёл перевод:
 
 1. Разделяемое изменяемое состояние — актор либо тип под замком, помеченный `Sendable`.
 2. `DispatchQueue`-колбэки в сетевом и медийном путях остаются, где смена планировщика меняет тайминги; вокруг них — `Sendable`-типы, а не `@unchecked`.
 3. UI — `@MainActor` целиком (у них его нет; это новая работа, а не порт).
-4. Каждый модуль считается готовым, когда собирается без `@unchecked` и без `nonisolated(unsafe)`, кроме явно задокументированных точек (логгер, глобальные константы).
+4. Каждый модуль считается готовым, когда собирается без `@unchecked` и без `nonisolated(unsafe)`, кроме задокументированных точек: логгер, глобалы, AppKit-типы `LuchApp` и типы под замком.
 
-Порядок: `LuchProto` → `LuchNet` → `LuchMedia` → `LuchEngine` → `LuchFind`/`LuchTV`/`LuchCast` → `LuchPresent`/`LuchReport`/`LuchWeb` → `LuchApp`/`luchctl`.
+Порядок был: `LuchProto` → `LuchNet` → `LuchMedia` → `LuchEngine` → `LuchFind`/`LuchTV`/`LuchCast` → `LuchPresent`/`LuchReport`/`LuchWeb` → `LuchApp`/`luchctl`.
 
-Известный старт: `LuchProto` даёт 7 ошибок — `PacketFlags: OptionSet` без `Sendable` и глобальные `logFile`/`sink` в `Log.swift`.
+Старт был известен: `LuchProto` давал 7 ошибок — `PacketFlags: OptionSet` без `Sendable` и глобальные `logFile`/`sink` в `Log.swift`.
 
 ## 6. Приёмник
 
-`LuchReceive` (1118 строк) встаёт в их дерево над `LuchProto`, без изменений в логике приёма: mDNS-объявление `_luch._tcp`, два UDP-сокета, сборка шардов, `VideoToolbox`-декодер, `AnnexB` → AVCC.
+Фаза 3 отменена: приёмник уже в базе. `LuchReceive`, `LuchAudio`, `LuchReceiveUI` и `LuchViewer` upstream влил
+в `luch-mac` сам, переносить их из тега нечего. Приёмник живёт на своих таргетах: mDNS-объявление
+`_luch._tcp`, два UDP-сокета, сборка шардов, `VideoToolbox`-декодер, `AnnexB` → AVCC.
 
-Адаптация обязательна в трёх местах:
+Адаптации из первого варианта спеки — читать `delay` из байтов 22–23 заголовка и принимать закрытый
+`MediaSeal`-канал — в работу не входили: в коде приёмника (`Sources/LuchReceive/VideoSession.swift`) нет ни
+того, ни другого.
 
-1. **Новый заголовок**: читать `delay` (4k) и не падать на новых флагах (`timeline`, `clockReply`).
-2. **`MediaSeal`**: принимать закрытый медиа-канал; без этого поток не расшифруется.
-3. **`ReceiveCaps`**: в `hello` отвечать полями новой версии; наш `ReceiverCaps.swift` живёт у них в `LuchEngine`, поэтому конфликт имён решается в пользу их файла, а наш переименовывается в `ReceiverAnswer.swift`.
+Звук: `LuchAudio` — отдельный таргет над `LuchProto`, `LuchReceive` и `COpus` (Opus, in-band FEC,
+packet-loss concealment, `AVAudioEngine`); в `LuchMedia/Audio.swift` он не вливался.
 
-Звук: `LuchAudio` (211) и `PcmAudio` (121) вливаются в их `LuchMedia/Audio.swift`; raw-PCM-путь сохраняется как отдельный режим.
+Viewer: `LuchViewer` — отдельный продукт «Mac как приёмник» без меню-барного отправителя.
 
-Viewer: `LuchViewer` (288) становится отдельным продуктом `LuchViewer` — «Mac как приёмник» без меню-барного отправителя.
-
-Веб-приёмник: их `LuchWeb` (1132, `WebAuth`/`WebIdentity`/`WebBridge`/`WebReceiver`) заменяет наш. Наш `SecureChannel` (PBKDF2 + AES-GCM на уровне приложения, без доверия к TLS) переносится **только если** их `WebAuth` окажется слабее — критерий: аутентификация канала без опоры на TLS-сертификат. Решение фиксируется в PR, а не в этой спеке.
+Веб-приёмник: в дереве их `LuchWeb` (`WebAuth`/`WebIdentity`/`WebBridge`/`WebReceiver`); наш `SecureChannel`
+не переносился.
 
 ## 7. UI
 
@@ -147,14 +186,15 @@ Viewer: `LuchViewer` (288) становится отдельным продук�
 - `Tools/Luch.entitlements`: `audio-input` и `camera` (калибровка микрофоном, latency lab по камере).
 - Приватные API — `CVirtualDisplay` (виртуальный экран) и `LuchNowPlaying` (MediaRemote через `dlopen` в системный perl): обязаны деградировать, а не падать. Приложение обязано работать без них, фичи отключаются.
 - `NSServices` в `Info.plist` (`Show on TV with Luch`, `Present on TV with Luch` из Finder), `ShellSetup` (luchctl в PATH), login item.
-- CI — их `macos.yml` (сборка + нотаризация) переносится в наш репозиторий; сейчас CI нет.
+- CI — `.github/workflows/`: `macos.yml` (сборка, подпись, нотаризация приложения) и `tests.yml` (сборка, `swift test`, `bylaws lint` на каждый push в `main`, pull request и вручную).
 
 ## 9. Тесты и линт
 
-- Их тесты: 48 файлов, 8001 строка — прогоняются и чинятся под Swift 6.
-- Наши: 9 файлов, 432 строки — переносятся, коллизии имён решаются в пользу их набора.
-- `bylaws lint`: `Bylaws.swift` переписывается под новую раскладку — слои становятся `Proto → Net → Media → Engine → Devices → Products → Apps`, приёмник (`LuchReceive`, `LuchAudio`) — над `Media`; правило `no-ui-in-engine` удаляется, потому что AppKit в `LuchEngine` теперь официально (`NSApplication`, `NSScreen`).
-- Обязательные прогоны: `swift build`, `swift test`, `bylaws lint`.
+- Их тесты: 48 файлов, 8001 строка — прогнаны и починены под Swift 6.
+- Наши: 9 файлов, 432 строки — перенесены, коллизии имён решены в пользу их набора.
+- `bylaws lint`: `Bylaws.swift` переписан под новую раскладку — слои `Proto → Net → Media → Engine → Devices → Products → Apps`, приёмник (`LuchReceive`, `LuchAudio`) — над `Proto`; правило `no-ui-in-engine` удалено, потому что AppKit в `LuchEngine` теперь официально (`NSApplication`, `NSScreen`).
+- Обязательные прогоны: `swift build`, `swift test`, `bylaws lint`. На 2026-11-30: 371 тест (2 пропущено),
+  0 падений, `bylaws lint --skip-tests` — 0 нарушений; то же гоняет `tests.yml`.
 
 ## 10. Порядок работ
 
@@ -162,8 +202,8 @@ Viewer: `LuchViewer` (288) становится отдельным продук�
 |---|---|---|
 | 0 | Vendor import, baseline-сборка, `docs/upstream.md`, удаление мёртвой копии `Luch` | `swift build` зелёный на исходном языке |
 | 1 | Протокол: `LuchProto` их, `LuchNet` на новых полях | зеркало с `luchd` работает |
-| 2 | Swift 6: `Proto` → `Net` → `Media` → `Engine` | каждый модуль без `@unchecked` |
-| 3 | Приёмник: `LuchReceive`, `LuchAudio`, `PcmAudio`, `LuchViewer` | Mac принимает поток от `luchd` |
+| 2 | Swift 6: `Proto` → `Net` → `Media` → `Engine` | каждый модуль без `@unchecked`, кроме задокументированных точек |
+| 3 | Приёмник: `LuchReceive`, `LuchAudio`, `PcmAudio`, `LuchViewer` — **отменена**: в `origin/main` всё это уже есть | — |
 | 4 | UI: их меню-дерево + наши `Advanced`-пункты | на первом уровне нет технических настроек |
 | 5 | Тесты, `bylaws`, CI, подпись | `swift test` + `bylaws lint` зелёные |
 | 6 | Android-отправитель (вне спеки) | телефон → Mac |
@@ -172,7 +212,7 @@ Viewer: `LuchViewer` (288) становится отдельным продук�
 
 ## 11. Критерии приёмки
 
-1. `swift build` и `swift test` зелёные в режиме Swift 6, без `@unchecked Sendable` в новом и перенесённом коде.
+1. `swift build` и `swift test` зелёные в режиме Swift 6; `@unchecked Sendable` — только у осознанных точек (AppKit-типы `LuchApp`, типы под замком).
 2. `bylaws lint` — ноль нарушений или зафиксированный baseline с обоснованием.
 3. Вручную проверены: приём с `luchd`, каст на DLNA-ТВ, каст на Chromecast, группа из двух ТВ, presenter view, latency lab, веб-приёмник, сопряжение, пробуждение ТВ.
 4. На первом уровне меню — ни одной технической настройки; ошибки сформулированы одним словарём.
@@ -188,7 +228,7 @@ Viewer: `LuchViewer` (288) становится отдельным продук�
 
 ## 13. Открытые вопросы
 
-1. **Судьба `SecureChannel`** — решается по критерию из §6, в PR, не в спеке.
+1. **Судьба `SecureChannel`** — решён: `SecureChannel` не переносился, в дереве их `LuchWeb`.
 2. **`LuchNowPlaying` и `CVirtualDisplay` в первую поставку** — сейчас план: включены, но с fallback. Если решим исключить, выигрываем 1–2 дня.
 3. **Название и брендинг** — их `Luch.app` против нашей иконки/имени; в этой спеке не решается.
-4. **`LuchViewer` как отдельный продукт** — выбран по умолчанию; если он не нужен отдельным приложением, его можно не выделять, а держать внутри `LuchApp`.
+4. **`LuchViewer` как отдельный продукт** — он уже отдельный продукт в `origin/main` (`LuchViewer.app`, `Tools/make-viewer.sh`).

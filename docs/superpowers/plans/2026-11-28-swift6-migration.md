@@ -2,17 +2,35 @@
 
 > **Для агентов-исполнителей:** ОБЯЗАТЕЛЬНЫЙ СКИЛЛ: `superpowers:subagent-driven-development` (рекомендуется) или `superpowers:executing-plans` — реализуй этот план задачей за задачей. Шаги отмечены чекбоксами (`- [ ]`).
 
-**Цель:** все 14 Swift-таргетов пакета компилируются в режиме Swift 6 без `@unchecked Sendable`, кроме явно задокументированных точек (логгер и типы, чьё состояние уже под замком); полный набор тестов остаётся в том же состоянии, что baseline.
+## Статус (2026-11-30)
 
-**Архитектура:** манифест поднят до `swift-tools-version:6.0`, где Swift 6 — режим по умолчанию. Ещё не миграированные таргеты помечены общей константой `stillFive = [.swiftLanguageMode(.v5)]`; каждая задача удаляет её у своего таргета, поэтому пакет остаётся собираемым на каждом шаге. Последняя задача удаляет саму константу.
+План выполнен: `swift build`, `swift build --build-tests` и `swift test` проходят, `bylaws lint --skip-tests` —
+0 нарушений. Все 25 таргетов пакета в Swift 6, итог — ниже.
 
-**Стек:** Swift 6.4.2 / Xcode 27.2, SwiftPM (swift-tools 5.9), AppKit, VideoToolbox, ScreenCaptureKit, `bylaws` 0.7.0.
+Оговорка одна: `LuchApp` остаётся nonisolated, а его AppKit-типы — с `@unchecked Sendable` (меню и состояние
+трогаются на main). Поэтому сборка даёт предупреждения main-actor изоляции; ошибок нет, поведение не менялось.
 
-**Спека:** `docs/superpowers/specs/2026-11-28-luch-mac-integration-design.md` (§5 — политика Swift 6). Предыдущая фаза: `docs/superpowers/plans/2026-11-28-integration-phase-0-1.md`, её результат — `ios@1ad024c`.
+Async-канал из «Дополнения» тоже сделан: `ControlChannel` и словарный `ControlMessage` удалены, канал —
+актор `AsyncControlChannel` на типизированных `Message`, каркас строки — `ControlLine`.
+
+Задачи ниже оставлены как история работ, а не инструкция на сейчас.
+
+**Итог:** все 25 таргетов пакета компилируются в режиме Swift 6; `@unchecked Sendable` остался у точек, где он
+осознан: AppKit-типы `LuchApp` (меню и состояние трогаются на main) и типы, чьё изменяемое состояние уже под
+замком.
+
+**Как делалось:** манифест поднят до `swift-tools-version:6.0`, где Swift 6 — режим по умолчанию. Ещё не
+мигрированные таргеты были помечены общей константой `stillFive = [.swiftLanguageMode(.v5)]`; каждая задача
+удаляла её у своего таргета, поэтому пакет оставался собираемым на каждом шаге. Сейчас константы нет: в
+манифесте только `.v6` у приёмника, остальные таргеты берут режим пакета.
+
+**Стек:** Swift 6.4.2 / Xcode 27.2, SwiftPM (swift-tools 6.0), AppKit, VideoToolbox, ScreenCaptureKit, `bylaws` 0.7.0.
+
+**Спека:** `docs/superpowers/specs/2026-11-28-luch-mac-integration-design.md` (§5 — политика Swift 6). Предыдущая фаза: `docs/superpowers/plans/2026-11-28-integration-phase-0-1.md`; её результат перенесён на `origin/main` этого репозитория (ветка `on-main`).
 
 ## Global Constraints
 
-- Никакого `@unchecked Sendable` в новом коде. Исключения ровно два и оба с комментарием: (1) логгер `LuchProto/Log.swift`; (2) обёртки, всё изменяемое состояние которых уже под `NSLock`/`os_unfair_lock`.
+- `@unchecked Sendable` — только там, где он осознан: AppKit-типы `LuchApp` и типы, чьё изменяемое состояние уже под `NSLock`/`os_unfair_lock`. Логгер `LuchProto/Log.swift` — `nonisolated(unsafe)`.
 - Медийный путь (`LuchMedia`, `LuchEngine`): не добавлять `await`/хопы в пер-кадровые функции. Смена планировщика в этих местах меняет задержку, а цель фазы — не она.
 - Тесты: каждый таргет после перевода собирается вместе с тестами (`swift build --build-tests --disable-sandbox`) и не ломает уже переведённые модули.
 - Сборка в этой среде: всегда `--disable-sandbox` (SwiftPM запускает `sandbox-exec`, которого в песочнице нет).
@@ -379,7 +397,7 @@ git commit -m "Package: make Swift 6 the language mode of the whole package"
 
 ---
 
-## Дополнение: сеть — акторы и async; кадры — высокий приоритет, без long work
+## Дополнение: сеть — акторы и async; кадры — высокий приоритет, без long work (сделано)
 
 Решение владельца (2026-11-28, после чекпоинта `c7071e4`):
 

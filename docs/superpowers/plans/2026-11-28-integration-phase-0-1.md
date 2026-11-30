@@ -2,9 +2,27 @@
 
 > **Для агентов-исполнителей:** ОБЯЗАТЕЛЬНЫЙ СКИЛЛ: `superpowers:subagent-driven-development` (рекомендуется) или `superpowers:executing-plans` — реализуй этот план задача за задачей. Шаги отмечены чекбоксами (`- [ ]`).
 
+## Статус (2026-11-30)
+
+План писался 28 ноября под базу `luch-linux/macos@c3fbc4d`. 29 ноября upstream вынес macOS в `luch-mac`
+(`luch-linux@7f4b046`), и работа переехала на `origin/main` этого репозитория (`eba7ae1`): приёмник там уже
+лежит в дереве.
+
+- Задачи 1–4 выполнены в прежней базе и перенесены на `luch-mac`; `docs/upstream.md` описывает новую базу,
+  `docs/PROTOCOL.md` на месте.
+- Задача 5 (порты) — сделана; `caPort` = **47803**, потому что 47802 — TLS-порт приёмника (`PROTOCOL.md` 1a).
+- Задача 6 (правила) — сделана: `Bylaws.swift` описывает 7 слоёв, `bylaws lint --skip-tests` даёт 0 нарушений.
+- Задача 7 (дымовая сборка `.app`) — сделана 28 ноября; теперь приложение собирает `macos.yml`.
+- Задача 8 (мёртвая копия `Luch`) — каталога нет.
+- **Фаза 3 отменена**: возвращать приёмник из тега не нужно, `LuchReceive`, `LuchAudio`, `LuchReceiveUI` и
+  `LuchViewer` уже в `origin/main` этого репозитория.
+
+Осталось из этого плана: ничего. Задачи ниже оставлены как история работ; всё, что в них сказано про
+swift-tools 5.9, базу `c3fbc4d` и возврат приёмника на фазе 3, — состояние на 28 ноября.
+
 **Цель:** получить в `standalone` дерево upstream-macOS как базу интеграции, с зафиксированным происхождением и работающей сборкой, и вернуть на место наши веб-порты в общем `LuchProto`.
 
-**Архитектура:** upstream (17 таргетов, 24 583 строки) заменяет наши `Sources/Tests/Tools/Package.swift` целиком; наш код остаётся в git (ветка `ios`, тег `pre-integration-2026-11-28`) и возвращается по модулям на фазе 3. Протокол единый — `luch-android/PROTOCOL.md` (932 строки), копия кладётся в репозиторий.
+**Архитектура:** upstream заменяет наши `Sources/Tests/Tools/Package.swift` целиком; наш код остаётся в git (ветка `ios`, тег `pre-integration-2026-11-28`). Приёмник возвращать не пришлось: upstream влил его в `luch-mac` вместе с отправителем. Протокол единый — `PROTOCOL.md` (932 строки), копия лежит в репозитории.
 
 **Стек:** Swift 6.4.2 / Xcode 27.2, SwiftPM (swift-tools 5.9 в базе), AppKit, VideoToolbox, ScreenCaptureKit, opus (brew), `bylaws` 0.7.0.
 
@@ -15,7 +33,7 @@
 - Лицензия GPL-3.0: SPDX-заголовки не удалять и не добавлять чужим файлам свои.
 - База — ровно `luch-linux@c3fbc4d`, каталог `macos/`; SHA фиксируется в commit message и в `docs/upstream.md`.
 - Протокол — только `luch-android/PROTOCOL.md` (932 строки, `org/main`); вторая спека не создаётся.
-- Порты: `47800` — контроль/mDNS (существует у них), `47801` — HTTPS-страница веб-приёмника, `47802` — выдача CA (наши).
+- Порты: `47800` — контроль/mDNS (существует у них), `47801` — HTTPS-страница веб-приёмника, `47803` — выдача CA (наши); `47802` — TLS-порт приёмника (`PROTOCOL.md` 1a).
 - Фазы 0–1 остаются на swift-tools 5.9: Swift 6 — отдельный план (фаза 2).
 - Сборка в этой среде: `swift build --disable-sandbox` (SwiftPM запускает `sandbox-exec`, которого внутри песочницы нет).
 - Совместимость на проводе не поддерживается (решение зафиксировано в спеке §4).
@@ -25,7 +43,7 @@
 Это то, что спека подразумевает, но тесты фаз 0–1 не покрывают. Каждый пункт привязан к задаче, которая его ловит, или явно оставлен на ручную проверку.
 
 1. **Пропажа нашего кода при импорте** — если `rsync --delete` заденет `docs/` или `Bylaws.swift`, мы потеряем спеку и правила. Ловится шагом проверки после импорта в Задаче 2.
-2. **Тихая потеря `LuchReceive`/`LuchAudio`/`LuchViewer`** — они удаляются из рабочего дерева и нужны на фазе 3; доступность обязана проверяться из тега (Задача 2, шаг 4).
+2. **Тихая потеря `LuchReceive`/`LuchAudio`/`LuchViewer`** — на 28 ноября они удалялись из рабочего дерева и нужны были на фазе 3; доступность проверялась из тега (Задача 2, шаг 4). Фаза 3 отменена: приёмник уже в `origin/main`.
 3. **Тесты upstream требуют сети/устройств** — их 48 файлов могут частично падать офлайн; это фиксируется как baseline, а не «чинится» в фазе 0 (Задача 4).
 4. **Сборка без `--disable-sandbox`** — в этой среде падает с `sandbox_apply: Operation not permitted`; команда без флага выглядит как поломка дерева (Задача 1, Задача 4).
 5. **Отсутствие `opus` в brew** — `COpus` не соберётся, и ошибка будет выглядеть как проблема SwiftPM (Задача 4, шаг 1 проверяет `brew list opus`).
@@ -213,7 +231,7 @@ Run: `git add docs/upstream.md && git commit -m "Docs: record the baseline build
 
 **Interfaces:**
 - Consumes: `public enum Proto` из upstream с `controlPort: UInt16 = 47800`.
-- Produces: `Proto.webPort: UInt16 = 47801`, `Proto.caPort: UInt16 = 47802` — на них опирается веб-приёмник (наш `LuchWeb`, фаза 3).
+- Produces: `Proto.webPort: UInt16 = 47801`, `Proto.caPort: UInt16 = 47803` — на них опирается веб-приёмник (их `LuchWeb`, уже в дереве).
 
 - [ ] **Шаг 1: Написать падающий тест**
 
@@ -228,7 +246,7 @@ final class WebPortsTests: XCTestCase {
     func testWebReceiverPortsSitNextToControl() {
         XCTAssertEqual(Proto.controlPort, 47800)
         XCTAssertEqual(Proto.webPort, 47801)
-        XCTAssertEqual(Proto.caPort, 47802)
+        XCTAssertEqual(Proto.caPort, 47803)
     }
 
     func testPortsAreDistinct() {
@@ -250,10 +268,11 @@ Expected: ошибка компиляции `value of type 'Proto.Type' has no m
     /// The browser receiver: page and websocket on one HTTPS port.
     public static let webPort: UInt16 = 47801
     /// Plain HTTP, only to hand out the local CA certificate and its instructions.
-    public static let caPort: UInt16 = 47802
+    /// Not 47802: that is the protocol's TLS control port (PROTOCOL.md 1a).
+    public static let caPort: UInt16 = 47803
 ```
 
-Комментарии — дословно из нашего прежнего `Proto.swift` (они объясняют, почему порт именно такой).
+Комментарии — из нашего прежнего `Proto.swift` (они объясняют, почему порт именно такой); строку про 47802 добавили на ревью, когда выяснилось, что порт занят TLS-портом приёмника.
 
 - [ ] **Шаг 4: Прогнать тест**
 
@@ -262,7 +281,7 @@ Expected: `Executed 2 tests, with 0 failures`.
 
 - [ ] **Шаг 5: Закоммитить**
 
-Run: `git add Sources/LuchProto/Proto.swift Tests/LuchTests/WebPortsTests.swift && git commit -m "Proto: keep the web receiver ports (47801, 47802) in the shared protocol"`
+Run: `git add Sources/LuchProto/Proto.swift Tests/LuchTests/WebPortsTests.swift && git commit -m "Proto: keep the web receiver ports (47801, 47803) in the shared protocol"`
 
 ---
 
