@@ -87,6 +87,18 @@ final class ReceiveTests: XCTestCase {
         XCTAssertEqual(hw?["audio"] as? [String], ["audio/opus"])
         XCTAssertEqual(ReceiveCaps.welcome(name: "", id: "", accepting: false)["modes"] as? [String], [])
     }
+
+    /// A frame whose first datagram was lost leaves only a gap in the numbers: the receiver must see it, or the frames
+    /// after it decode against a picture it never had (the picture fell apart on a Mac in a two-screen show).
+    func testAFrameThatNeverStartedIsSeenAsLost() {
+        XCTAssertFalse(VideoSession.skipped(after: nil, 7))         // the first frame of a session
+        XCTAssertFalse(VideoSession.skipped(after: 7, 8))           // the next one
+        XCTAssertTrue(VideoSession.skipped(after: 7, 9))            // frame 8 never came
+        XCTAssertTrue(VideoSession.skipped(after: UInt32.max, 1))   // over the wrap, frame 0 missing
+        XCTAssertFalse(VideoSession.skipped(after: UInt32.max, 0))  // over the wrap, in order
+        XCTAssertFalse(VideoSession.skipped(after: 5000, 0))        // a group's new timeline starts from 0
+        XCTAssertFalse(VideoSession.skipped(after: 9, 8))           // a late datagram of an older frame
+    }
 }
 
 /// A value two threads share in a test.

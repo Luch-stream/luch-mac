@@ -38,6 +38,13 @@ public final class VideoSession: @unchecked Sendable {
     private var format: CMVideoFormatDescription?
     private var lastParameterSets: [[UInt8]] = []
     private var needKeyframe = true
+    /// When the keyframe was last asked for: one that got lost on the way is asked for again.
+    private var askedKeyframeAt: UInt64 = 0
+    /// The number of the last frame whose first datagram came. A frame whose first datagram is lost never starts: its
+    /// other datagrams are dropped as another frame's, and only the gap in the numbers tells it was there.
+    private var lastSeq: UInt32?
+    /// Set by the decoder's thread when a frame did not decode; the reader thread acts on it.
+    private var decodeFailed = false
 
     private var buffer: [UInt8] = []
     private var frameSeq: UInt32 = 0
@@ -69,6 +76,12 @@ public final class VideoSession: @unchecked Sendable {
         self.audioFD = audio.fd
         self.audioPort = audio.port
         decoder.onDecoded = { [weak self] image in self?.sink.enqueue(image) }
+        decoder.onDecodeError = { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            self.decodeFailed = true
+            self.lock.unlock()
+        }
         decoder.onDecodeTime = { [weak self] ms in
             guard let self, ms >= 0 else { return }
             self.lock.lock()
@@ -105,7 +118,7 @@ public final class VideoSession: @unchecked Sendable {
     }
 
     public func start() {
-        onNeedsKeyframe?()  // the sender should start with an IDR
+        askKeyframe()  // the sender should start with an IDR
         Thread.detachNewThread { [weak self] in self?.readLoop() }
     }
 
@@ -193,7 +206,12 @@ public final class VideoSession: @unchecked Sendable {
         let payload = bytes[Proto.headerSize..<count]
 
         if shard == 0 {
-            if !buffer.isEmpty { incomplete() }
+            if !buffer.isEmpty {
+                incomplete()
+            } else if Self.skipped(after: lastSeq, seq) {
+                lost()  // a whole frame never came, so the next ones decode against a picture we do not have
+            }
+            lastSeq = seq
             buffer = Array(payload)
             frameSeq = seq
             frameLen = length
@@ -213,15 +231,32 @@ public final class VideoSession: @unchecked Sendable {
     }
 
     private func incomplete() {
+        buffer = []
+        lost()
+    }
+
+    /// A frame is missing: what follows it cannot decode until the next keyframe, so flush and ask for one.
+    private func lost() {
         lock.lock()
         lostCount += 1
         lock.unlock()
-        buffer = []
         if !needKeyframe {
             needKeyframe = true
             sink.flush()
-            onNeedsKeyframe?()
+            askKeyframe()
         }
+    }
+
+    private func askKeyframe() {
+        askedKeyframeAt = DispatchTime.now().uptimeNanoseconds
+        onNeedsKeyframe?()
+    }
+
+    /// Whether frame `seq` skips over at least one frame after `previous` (the numbers wrap at 2^32).
+    public static func skipped(after previous: UInt32?, _ seq: UInt32) -> Bool {
+        guard let previous else { return false }
+        let ahead = seq &- previous
+        return ahead > 1 && ahead < 1 << 31
     }
 
     private func complete() {
@@ -229,11 +264,21 @@ public final class VideoSession: @unchecked Sendable {
         buffer = []
         let isIDR = frameIsIDR
         let started = frameStart
+        lock.lock()
+        let failed = decodeFailed
+        decodeFailed = false
+        lock.unlock()
+        if failed {
+            lost()
+        }
         if needKeyframe && !isIDR {
             lock.lock()
             droppedCount += 1
             lock.unlock()
-
+            // The keyframe asked for may have been lost too: ask again rather than wait for good.
+            if DispatchTime.now().uptimeNanoseconds - askedKeyframeAt > 1_000_000_000 {
+                askKeyframe()
+            }
             return
         }
         let (sample, sets) = AnnexB.avcc(data, codec: codec)

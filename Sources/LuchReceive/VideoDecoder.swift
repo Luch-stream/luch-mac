@@ -9,6 +9,8 @@ import VideoToolbox
 public final class VideoDecoder {
     public var onDecoded: ((CMSampleBuffer) -> Void)?
     public var onDecodeTime: ((Double) -> Void)?
+    /// A frame did not decode (its reference is missing, or the data is bad): the picture is broken from here on.
+    public var onDecodeError: (() -> Void)?
 
     private var session: VTDecompressionSession?
     private var format: CMVideoFormatDescription?
@@ -30,7 +32,11 @@ public final class VideoDecoder {
         let status = VTDecompressionSessionDecodeFrame(
             session, sampleBuffer: sample, flags: [], infoFlagsOut: &flags
         ) { [weak self] status, _, imageBuffer, pts, _ in
-            guard let self, status == noErr, let imageBuffer else { return }
+            guard let self else { return }
+            guard status == noErr, let imageBuffer else {
+                if status != noErr { self.onDecodeError?() }
+                return
+            }
             let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
             self.onDecodeTime?(elapsed)
             if let image = Self.imageSample(imageBuffer, pts: pts) {
@@ -39,6 +45,7 @@ public final class VideoDecoder {
         }
         if status != noErr {
             onDecodeTime?(-1)  // a failed frame still tells us the decoder is unhappy
+            onDecodeError?()
         }
     }
 
