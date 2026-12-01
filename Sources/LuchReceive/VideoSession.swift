@@ -35,8 +35,9 @@ public final class VideoSession: @unchecked Sendable {
 
     private var videoFD: Int32 = -1
     private var audioFD: Int32 = -1
-    /// The audio socket, handed to the audio session so it can read it.
-    var audioSocket: Int32 { audioFD }
+    /// The sender's address (network order): datagrams from anywhere else are dropped; 0 takes any.
+    private let peer: in_addr_t
+    private let peerText: String?
     private var running = true
 
     private let decoder = VideoDecoder()
@@ -69,9 +70,12 @@ public final class VideoSession: @unchecked Sendable {
     private var completed = 0
 
     public init(
-        width: Int, height: Int, fps: Int, codec: AnnexB.Codec, sink: VideoSink, seal: MediaSeal? = nil
+        width: Int, height: Int, fps: Int, codec: AnnexB.Codec, sink: VideoSink, seal: MediaSeal? = nil,
+        peer: String? = nil
     ) throws {
         self.seal = seal
+        self.peerText = peer
+        self.peer = peer.flatMap(AudioInput.ipv4) ?? 0
         self.width = width
         self.height = height
         self.fps = fps
@@ -137,10 +141,22 @@ public final class VideoSession: @unchecked Sendable {
             close(videoFD)
             videoFD = -1
         }
-        if audioFD >= 0 {
-            close(audioFD)
-            audioFD = -1
-        }
+        if let audio = takeAudioFD() { close(audio) }
+    }
+
+    /// The session's sound, for its sink: the socket, from the sender only, opened with the session's key. Handed
+    /// over once; the sink's `AudioInput` then closes it.
+    public func audioInput() -> AudioInput? {
+        takeAudioFD().map { AudioInput(fd: $0, seal: seal, peer: peerText) }
+    }
+
+    private func takeAudioFD() -> Int32? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard audioFD >= 0 else { return nil }
+        let fd = audioFD
+        audioFD = -1
+        return fd
     }
 
     // MARK: - sockets
@@ -192,9 +208,7 @@ public final class VideoSession: @unchecked Sendable {
     private func readLoop() {
         var datagram = [UInt8](repeating: 0, count: 64 * 1024)
         while running, videoFD >= 0 {
-            let n = datagram.withUnsafeMutableBytes { raw in
-                recv(videoFD, raw.baseAddress, raw.count, 0)
-            }
+            let n = MediaSource.receive(videoFD, &datagram, from: peer)
             if n <= 0 {
                 if !running { break }
                 continue

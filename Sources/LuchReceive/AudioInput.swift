@@ -1,0 +1,121 @@
+// A session's sound as the sinks read it (PROTOCOL.md 4): datagrams only from the address of the control connection,
+// shards joined into whole frames and cut to their length, and a sealed frame (a TLS sender's) opened before anything
+// in it counts. A frame that does not open is a lost one: the sinks see a gap in the numbers and conceal it. The Mac's
+// AudioSession and the iOS app's OpusSink and PcmSink all read through it.
+// SPDX-License-Identifier: GPL-3.0-or-later
+import Darwin
+import Foundation
+import LuchProto
+
+public struct AudioFrame: Sendable {
+    /// The header's flags (PacketFlags).
+    public let flags: UInt8
+    public let seq: UInt32
+    public let bytes: [UInt8]
+    /// A codec-config frame (an OpusHead).
+    public var isConfig: Bool { flags & PacketFlags.config.rawValue != 0 }
+}
+
+public final class AudioInput: @unchecked Sendable {
+    /// The session's audio socket; closed by `close`, once.
+    public let fd: Int32
+    private let seal: MediaSeal?
+    /// The sender's IPv4 address in network order; 0 takes any (a receiver without a control address, tests).
+    private let peer: in_addr_t
+    private let lock = NSLock()
+    private var closed = false
+    /// Frames being put together, by number: the header of a shard (the seal's associated data) and the shards.
+    private var partial: [UInt32: (header: [UInt8], shards: [UInt16: [UInt8]])] = [:]
+
+    public init(fd: Int32, seal: MediaSeal? = nil, peer: String? = nil) {
+        self.fd = fd
+        self.seal = seal
+        self.peer = peer.flatMap(Self.ipv4) ?? 0
+    }
+
+    /// The address as `sin_addr.s_addr` holds it; nil for anything but dotted IPv4.
+    static func ipv4(_ text: String) -> in_addr_t? {
+        var a = in_addr()
+        return inet_pton(AF_INET, text, &a) == 1 ? a.s_addr : nil
+    }
+
+    /// The next whole frame; nil once the socket is closed.
+    public func next() -> AudioFrame? {
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        while !isClosed {
+            let n = MediaSource.receive(fd, &buffer, from: peer)
+            if n < 0 {
+                // Interrupted (the socket being closed, too): never read again from a number that may be reused.
+                if errno == EINTR || errno == EAGAIN { continue }
+                return nil
+            }
+            if let frame = take(buffer, count: n) { return frame }
+        }
+        return nil
+    }
+
+    /// One datagram; the frame it completes, if it does.
+    func take(_ datagram: [UInt8], count n: Int) -> AudioFrame? {
+        guard n > Proto.headerSize, datagram[0] == MediaKind.audio.rawValue else { return nil }
+        let shard = datagram.be16(2)
+        let shards = Int(datagram.be16(4))
+        let seq = datagram.be32(8)
+        guard shards > 0, Int(shard) < shards else { return nil }
+        let header = Array(datagram[0..<Proto.headerSize])
+        let payload = Array(datagram[Proto.headerSize..<n])
+        var joined: [UInt8]
+        if shards == 1 {
+            joined = payload
+        } else {
+            var entry = partial[seq] ?? (header, [:])
+            entry.shards[shard] = payload
+            guard entry.shards.count == shards else {
+                partial[seq] = entry
+                if partial.count > 32 { partial.removeAll() }
+                return nil
+            }
+            partial[seq] = nil
+            joined = (0..<shards).flatMap { entry.shards[UInt16($0)] ?? [] }
+        }
+        let length = Int(header.be32(16))
+        if length > 0, joined.count > length { joined.removeLast(joined.count - length) }
+        if let seal {
+            guard let plain = seal.open(header: header, sealed: joined) else { return nil }
+            joined = plain
+        }
+        return AudioFrame(flags: header[1], seq: seq, bytes: joined)
+    }
+
+    private var isClosed: Bool { lock.withLock { closed } }
+
+    /// Ends the reading: `next` returns nil.
+    public func close() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !closed else { return }
+        closed = true
+        Darwin.close(fd)
+    }
+}
+
+/// Media datagrams from the sender only (PROTOCOL.md 4: the receiver takes media only from the address of the
+/// control connection): anything from another address is dropped before it is looked at.
+enum MediaSource {
+    /// The next datagram from `peer` (0: from anyone) into `buffer`: its length, or -1 with `errno` set.
+    static func receive(_ fd: Int32, _ buffer: inout [UInt8], from peer: in_addr_t) -> Int {
+        while true {
+            var from = sockaddr_in()
+            var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let n = buffer.withUnsafeMutableBytes { raw in
+                withUnsafeMutablePointer(to: &from) { p in
+                    p.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                        recvfrom(fd, raw.baseAddress, raw.count, 0, $0, &length)
+                    }
+                }
+            }
+            if n <= 0 { return n }
+            if peer != 0, from.sin_family == sa_family_t(AF_INET), from.sin_addr.s_addr != peer { continue }
+            return n
+        }
+    }
+}

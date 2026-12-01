@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import CoreMedia
 import CryptoKit
+import Darwin
 import Foundation
 import LuchEngine
 @testable import LuchNet
@@ -282,6 +283,95 @@ final class ReceiverPairingTests: XCTestCase {
         let until = Date().addingTimeInterval(3)
         while !plain.isClosed, Date() < until { usleep(20_000) }
         XCTAssertTrue(plain.isClosed)
+    }
+
+    // MARK: - where media may come from
+
+    /// A receiver that lets plain senders in, for the tests of what comes after the way in.
+    private func openReceiver() throws -> LuchReceive.Receiver {
+        var t = trust!
+        t.allowPlain = true
+        let r = LuchReceive.Receiver(name: "Open Mac", sink: FrameCounter(), port: 0, announce: false,
+                                     id: UUID().uuidString, trust: t)
+        try r.start()
+        return r
+    }
+
+    private func sender(_ r: LuchReceive.Receiver, id: String, name: String) throws -> ControlChannel {
+        let c = try XCTUnwrap(ControlChannel.open(ip: "127.0.0.1", port: r.port, interfaceIndex: 0))
+        c.send(["t": "hello", "v": 0, "id": id, "name": name, "app": "test"])
+        XCTAssertNotNil(offMain { c.waitForAny(["welcome"], timeout: 5) })
+        return c
+    }
+
+    private let start: [String: Any] = ["t": "start", "mode": "mirror",
+                                        "video": ["codec": "video/avc", "width": 640, "height": 360]]
+
+    /// PROTOCOL.md 4: media is taken only from the address of the control connection.
+    func testMediaFromAnotherAddressIsDropped() throws {
+        let udp = socket(AF_INET, SOCK_DGRAM, 0)
+        defer { close(udp) }
+        var a = sockaddr_in()
+        a.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        a.sin_family = sa_family_t(AF_INET)
+        a.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+        withUnsafeMutablePointer(to: &a) { p in
+            p.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                _ = Darwin.bind(udp, $0, len)
+                _ = getsockname(udp, $0, &len)
+            }
+        }
+        var timeout = timeval(tv_sec: 0, tv_usec: 300_000)
+        setsockopt(udp, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        let out = socket(AF_INET, SOCK_DGRAM, 0)
+        defer { close(out) }
+        func send() {
+            let d: [UInt8] = Array(repeating: 1, count: 40)
+            withUnsafePointer(to: &a) { p in
+                p.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    _ = sendto(out, d, d.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+        }
+        var buffer = [UInt8](repeating: 0, count: 2048)
+        send()
+        XCTAssertEqual(MediaSource.receive(udp, &buffer, from: try XCTUnwrap(AudioInput.ipv4("192.0.2.7"))), -1,
+                       "from 127.0.0.1, not the sender's address: dropped")
+        send()
+        XCTAssertEqual(MediaSource.receive(udp, &buffer, from: try XCTUnwrap(AudioInput.ipv4("127.0.0.1"))), 40)
+    }
+
+    /// Sound in shards, sealed, comes out as one frame; a forged one never does.
+    func testSealedSoundIsJoinedAndOpened() throws {
+        let key = try XCTUnwrap(MediaSeal.newKey())
+        let seal = try XCTUnwrap(MediaSeal(key: key))
+        let frame = (0..<2000).map { UInt8($0 % 251) }
+        var h = [UInt8](repeating: 0, count: Proto.headerSize)
+        h[0] = MediaKind.audio.rawValue
+        h[5] = 2  // two shards: the header the seal binds says so
+        h[8..<12] = [0, 0, 1, 2]
+        let length = UInt32(frame.count + MediaSeal.tag)
+        h[16..<20] = [UInt8(length >> 24), UInt8(length >> 16 & 0xff), UInt8(length >> 8 & 0xff), UInt8(length & 0xff)]
+        let sealed = seal.seal(header: h, frame: frame)
+        let cut = [Array(sealed[0..<Proto.shardSize]), Array(sealed[Proto.shardSize...])]
+        func datagrams(_ body: [[UInt8]]) -> [[UInt8]] {
+            body.enumerated().map { i, part in
+                var d = h
+                d[3] = UInt8(i)
+                return d + part
+            }
+        }
+        let input = AudioInput(fd: -1, seal: seal)
+        let parts = datagrams(cut)
+        XCTAssertNil(input.take(parts[1], count: parts[1].count), "the second shard first: not whole yet")
+        let whole = try XCTUnwrap(input.take(parts[0], count: parts[0].count))
+        XCTAssertEqual(whole.bytes, frame)
+        XCTAssertEqual(whole.seq, 0x0102)
+        var forged = parts[0]
+        forged[Proto.headerSize] ^= 1
+        XCTAssertNil(input.take(forged, count: forged.count))
+        XCTAssertNil(input.take(parts[1], count: parts[1].count), "a forged frame does not open")
     }
 
     // MARK: - the gate (as luch-recv's gate.rs tests it)

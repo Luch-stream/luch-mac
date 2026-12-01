@@ -8,9 +8,9 @@ import LuchProto
 import LuchReceive
 
 public final class AudioSession: AudioSink, @unchecked Sendable {
-    private let fd: Int32
-    /// The session's media key (a TLS sender's): each packet is opened with it, one that does not open is a lost one.
-    private let seal: MediaSeal?
+    /// The session's sound: from the sender only, whole frames, opened with the session's key (a frame that does not
+    /// open never comes, and its number is a gap concealed like any loss).
+    private let input: AudioInput
     private let lock = NSLock()
     private var running = true
     private var decoder: OpaquePointer?
@@ -24,9 +24,8 @@ public final class AudioSession: AudioSink, @unchecked Sendable {
     private let player = AVAudioPlayerNode()
     private var format: AVAudioFormat?
 
-    public init(fd: Int32, seal: MediaSeal? = nil) {
-        self.fd = fd
-        self.seal = seal
+    public init(input: AudioInput) {
+        self.input = input
     }
 
     public func start() {
@@ -58,7 +57,7 @@ public final class AudioSession: AudioSink, @unchecked Sendable {
 
     public func stop() {
         running = false
-        Darwin.close(fd)
+        input.close()
         player.stop()
         engine.stop()
         if let decoder {
@@ -74,54 +73,13 @@ public final class AudioSession: AudioSink, @unchecked Sendable {
     }
 
     private func readLoop() {
-        var datagram = [UInt8](repeating: 0, count: 64 * 1024)
-        var pending: [UInt8] = []
-        var expected = 0
-        var got = 0
-        var isConfig = false
-        var header: [UInt8] = []
-        while running {
-            let n = datagram.withUnsafeMutableBytes { raw in
-                recv(fd, raw.baseAddress, raw.count, 0)
-            }
-            if n <= 0 {
-                if !running { break }
-                continue
-            }
-            guard datagram[0] == MediaKind.audio.rawValue, n > Proto.headerSize else { continue }
-            let flags = PacketFlags(rawValue: datagram[1])
-            let shard = Int(datagram.be16(2))
-            let shards = max(1, Int(datagram.be16(4)))
-            let seq = datagram.be32(8)
-            let payload = datagram[Proto.headerSize..<n]
-            if shard == 0 {
-                header = Array(datagram[0..<Proto.headerSize])
-                pending = Array(payload)
-                expected = shards
-                got = 1
-                isConfig = flags.contains(.config)
-            } else if !pending.isEmpty {
-                pending.append(contentsOf: payload)
-                got += 1
+        while running, let frame = input.next() {
+            if frame.isConfig {
+                configure(head: frame.bytes)
             } else {
-                continue
-            }
-            if !pending.isEmpty, got >= expected {
-                var frame = pending
-                pending = []
-                let length = Int(header.be32(16))
-                if length > 0, frame.count > length { frame.removeLast(frame.count - length) }
-                if let seal {
-                    guard let plain = seal.open(header: header, sealed: frame) else { continue }
-                    frame = plain
-                }
-                if isConfig {
-                    configure(head: frame)
-                } else {
-                    concealGap(upTo: seq)
-                    play(packet: frame)
-                    lastSeq = seq
-                }
+                concealGap(upTo: frame.seq)
+                play(packet: frame.bytes)
+                lastSeq = frame.seq
             }
         }
     }

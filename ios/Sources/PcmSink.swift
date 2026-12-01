@@ -7,7 +7,8 @@ import LuchProto
 import LuchReceive
 
 final class PcmSink: AudioSink, @unchecked Sendable {
-    private let fd: Int32
+    /// The session's sound: from the sender only, whole frames, opened with the session's key.
+    private let input: AudioInput
     private let sampleRate = 48_000.0
     private let channels = 2
     private var engine: AVAudioEngine?
@@ -37,8 +38,8 @@ final class PcmSink: AudioSink, @unchecked Sendable {
     private var lastUnderrunAt = Date.distantPast
     private var started = false
 
-    init(fd: Int32) {
-        self.fd = fd
+    init(input: AudioInput) {
+        self.input = input
         ring.reserveCapacity(ringLimit * 2)
     }
 
@@ -96,43 +97,17 @@ final class PcmSink: AudioSink, @unchecked Sendable {
 
     func stop() {
         running = false
-        close(fd)
+        input.close()
         DispatchQueue.main.async {
             self.source.map { self.engine?.detach($0) }
             self.engine?.stop()
         }
     }
 
-    /// A PCM frame is bigger than one datagram, so the shards are joined before anything is played.
-    private var partial: [UInt32: [UInt16: [UInt8]]] = [:]
-
+    /// A PCM frame is bigger than one datagram: AudioInput joins the shards before anything is played.
     private func readLoop() {
-        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
-        while running {
-            let n = buffer.withUnsafeMutableBytes { recv(fd, $0.baseAddress, $0.count, 0) }
-            guard n > Proto.headerSize else {
-                if n <= 0 { break }
-                continue
-            }
-            let shard = UInt16(buffer[2]) << 8 | UInt16(buffer[3])
-            let shards = UInt16(buffer[4]) << 8 | UInt16(buffer[5])
-            let seq = UInt32(buffer[8]) << 24 | UInt32(buffer[9]) << 16 | UInt32(buffer[10]) << 8 | UInt32(buffer[11])
-            let payload = Array(buffer[Proto.headerSize..<n])
-            guard shards > 0 else { continue }
-            if shards == 1 {
-                append(payload)
-                continue
-            }
-            partial[seq, default: [:]][shard] = payload
-            if partial[seq]?.count == Int(shards) {
-                var frame: [UInt8] = []
-                for index in 0..<Int(shards) {
-                    if let part = partial[seq]?[UInt16(index)] { frame.append(contentsOf: part) }
-                }
-                partial[seq] = nil
-                if partial.count > 32 { partial.removeAll() }
-                append(frame)
-            }
+        while running, let frame = input.next() {
+            append(frame.bytes)
         }
     }
 

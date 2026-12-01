@@ -24,15 +24,14 @@ public final class Receiver: @unchecked Sendable {
     public let id: String
     public var accepting = true
     /// Provided by the app: it decides whether audio is played at all.
-    public var makeAudio: ((Int32) -> AudioSink?)?
+    /// Given the session's sound: from the sender only, opened with the session's key (AudioInput); a sink that is
+    /// not made leaves it to the receiver to close.
+    public var makeAudio: ((AudioInput) -> AudioSink?)?
     /// Codecs this receiver advertised in its welcome.
     public let audioCodecs: [String]
     /// The audio codec the current sender chose; nil when it sends no sound.
     /// Written by the control server when a sender starts; read by the app to pick a decoder.
     public fileprivate(set) var audioCodec: String?
-    /// The key the current session's sound is sealed with (a TLS sender's); nil for plain sound. Set before
-    /// `makeAudio` is called, for the sink to open each packet with.
-    public var audioSeal: MediaSeal? { server.seal }
     /// The codec the person chose in settings; nil keeps the hardware order.
     private let videoPreference: String?
 
@@ -174,7 +173,6 @@ final class ControlServer: @unchecked Sendable {
     private var session: VideoSession?
     private var audio: AudioSink?
     private var current: Control?
-    private var sessionSeal: MediaSeal?
     private var statsThread: Thread?
     private var idleSeconds = 0
     private var lastMessageAt = Date()
@@ -479,14 +477,14 @@ final class ControlServer: @unchecked Sendable {
             let fps = (video["fps"] as? NSNumber)?.intValue ?? 60
             endSession()
             do {
+                // The media only from the address the control connection came from (PROTOCOL.md 4).
                 let session = try VideoSession(
                     width: width, height: height, fps: fps,
-                    codec: AnnexB.Codec(mime: codecText) ?? .avc, sink: sink, seal: seal)
+                    codec: AnnexB.Codec(mime: codecText) ?? .avc, sink: sink, seal: seal, peer: control.address)
                 session.onNeedsKeyframe = { [weak control] in control?.send(["t": "keyframe"]) }
                 state.withLock {
                     self.session = session
                     self.current = control
-                    self.sessionSeal = seal
                 }
                 control.mirroredID = message["mode"] as? String
                 var ready: [String: Any] = [
@@ -496,9 +494,13 @@ final class ControlServer: @unchecked Sendable {
                 if let key { ready.merge(MediaSeal.ready(key: key)) { $1 } }
                 control.send(ready)
                 session.start()
-                if session.audioSocket >= 0, let audio = owner?.makeAudio?(session.audioSocket) {
-                    audio.start()
-                    state.withLock { self.audio = audio }
+                if let input = session.audioInput() {
+                    if let audio = owner?.makeAudio?(input) {
+                        audio.start()
+                        state.withLock { self.audio = audio }
+                    } else {
+                        input.close()
+                    }
                 }
                 startStats()
                 owner?.sessionStarted(senderName(from: control))
@@ -880,8 +882,6 @@ final class ControlServer: @unchecked Sendable {
         state.withLock { current === control }
     }
 
-    /// The current session's media key.
-    var seal: MediaSeal? { state.withLock { sessionSeal } }
 
     // MARK: - session
 
@@ -944,7 +944,6 @@ final class ControlServer: @unchecked Sendable {
             self.audio = nil
             self.session = nil
             current = nil
-            sessionSeal = nil
             return taken
         }
         audio?.stop()

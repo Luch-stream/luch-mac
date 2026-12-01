@@ -71,7 +71,7 @@ public final class MacReceiver {
         }
         let receiver = Receiver(name: name, sink: sink, trust: trust)
         // Called on the receiver's threads: nonisolated closures, which hop to the main actor themselves.
-        receiver.makeAudio = { @Sendable [weak receiver] fd in AudioSession(fd: fd, seal: receiver?.audioSeal) }
+        receiver.makeAudio = { @Sendable input in AudioSession(input: input) }
         receiver.onPaired = { @Sendable sender in log("receive: paired with \(sender)") }
         receiver.onStats = { @Sendable [weak self] stats in
             let line = String(

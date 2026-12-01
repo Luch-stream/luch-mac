@@ -72,11 +72,11 @@ final class Viewer {
         let receiver = Receiver(
             name: deviceName, sink: relay, audioCodecs: CodecSettings.audio.codecs,
             videoPreference: CodecSettings.video.codec)
-        receiver.makeAudio = { [weak self] fd in
+        receiver.makeAudio = { [weak self] input in
             // The sender names the audio codec in its start message; Opus needs the decoder path.
             let sink: AudioSink =
                 receiver.audioCodec?.contains("opus") == true
-                ? OpusSink(fd: fd) : PcmSink(fd: fd)
+                ? OpusSink(input: input) : PcmSink(input: input)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { self?.audio = sink }
             }
