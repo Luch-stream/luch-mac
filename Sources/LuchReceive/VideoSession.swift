@@ -25,6 +25,11 @@ public final class VideoSession: @unchecked Sendable {
     private let height: Int
     private let fps: Int
     private let codec: AnnexB.Codec
+    /// The session's media key (a TLS sender's, PROTOCOL.md 4): every frame is opened with it before anything in it
+    /// counts. Nil: plain media, from the plain port.
+    private let seal: MediaSeal?
+    /// The header of the frame being put together, for its seal.
+    private var frameHeader: [UInt8] = []
     /// The MIME type this session decodes, for the benchmark memory.
     public var codecMime: String { codec.mime }
 
@@ -63,7 +68,10 @@ public final class VideoSession: @unchecked Sendable {
     private var datagrams = 0
     private var completed = 0
 
-    public init(width: Int, height: Int, fps: Int, codec: AnnexB.Codec, sink: VideoSink) throws {
+    public init(
+        width: Int, height: Int, fps: Int, codec: AnnexB.Codec, sink: VideoSink, seal: MediaSeal? = nil
+    ) throws {
+        self.seal = seal
         self.width = width
         self.height = height
         self.fps = fps
@@ -212,6 +220,7 @@ public final class VideoSession: @unchecked Sendable {
                 lost()  // a whole frame never came, so the next ones decode against a picture we do not have
             }
             lastSeq = seq
+            frameHeader = Array(bytes[0..<Proto.headerSize])
             buffer = Array(payload)
             frameSeq = seq
             frameLen = length
@@ -260,8 +269,17 @@ public final class VideoSession: @unchecked Sendable {
     }
 
     private func complete() {
-        let data = buffer
+        var data = buffer
         buffer = []
+        // The frame is its shards joined and cut to its length (PROTOCOL.md 4); a sealed one opens, or it is lost.
+        if frameLen > 0, data.count > frameLen { data.removeLast(data.count - frameLen) }
+        if let seal {
+            guard let plain = seal.open(header: frameHeader, sealed: data) else {
+                lost()
+                return
+            }
+            data = plain
+        }
         let isIDR = frameIsIDR
         let started = frameStart
         lock.lock()

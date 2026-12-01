@@ -163,6 +163,7 @@ public enum ReceiveCaps {
         return [
             "t": "welcome",
             "v": 0,
+            "id": id,
             "name": name,
             "model": model(),
             "max": maxSize,

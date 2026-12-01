@@ -20,6 +20,8 @@ public enum Proto {
     public static let receiverType = "_luch._tcp"
     public static let senderType = "_luchsrc._tcp"
     public static let controlPort: UInt16 = 47800
+    /// The receiver's TLS port (v1, pairing), announced as TXT `tls` (PROTOCOL.md 1a); the first one tried.
+    public static let tlsPort: UInt16 = 47802
     public static let maxLine = 64 * 1024
     public static let headerSize = 24
     public static let shardSize = 1376

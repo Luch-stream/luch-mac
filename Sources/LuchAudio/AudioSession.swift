@@ -9,6 +9,8 @@ import LuchReceive
 
 public final class AudioSession: AudioSink, @unchecked Sendable {
     private let fd: Int32
+    /// The session's media key (a TLS sender's): each packet is opened with it, one that does not open is a lost one.
+    private let seal: MediaSeal?
     private let lock = NSLock()
     private var running = true
     private var decoder: OpaquePointer?
@@ -22,8 +24,9 @@ public final class AudioSession: AudioSink, @unchecked Sendable {
     private let player = AVAudioPlayerNode()
     private var format: AVAudioFormat?
 
-    public init(fd: Int32) {
+    public init(fd: Int32, seal: MediaSeal? = nil) {
         self.fd = fd
+        self.seal = seal
     }
 
     public func start() {
@@ -76,6 +79,7 @@ public final class AudioSession: AudioSink, @unchecked Sendable {
         var expected = 0
         var got = 0
         var isConfig = false
+        var header: [UInt8] = []
         while running {
             let n = datagram.withUnsafeMutableBytes { raw in
                 recv(fd, raw.baseAddress, raw.count, 0)
@@ -91,6 +95,7 @@ public final class AudioSession: AudioSink, @unchecked Sendable {
             let seq = datagram.be32(8)
             let payload = datagram[Proto.headerSize..<n]
             if shard == 0 {
+                header = Array(datagram[0..<Proto.headerSize])
                 pending = Array(payload)
                 expected = shards
                 got = 1
@@ -102,8 +107,14 @@ public final class AudioSession: AudioSink, @unchecked Sendable {
                 continue
             }
             if !pending.isEmpty, got >= expected {
-                let frame = pending
+                var frame = pending
                 pending = []
+                let length = Int(header.be32(16))
+                if length > 0, frame.count > length { frame.removeLast(frame.count - length) }
+                if let seal {
+                    guard let plain = seal.open(header: header, sealed: frame) else { continue }
+                    frame = plain
+                }
                 if isConfig {
                     configure(head: frame)
                 } else {
