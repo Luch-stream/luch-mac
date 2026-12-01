@@ -103,6 +103,12 @@ public final class AudioInput: @unchecked Sendable {
 enum MediaSource {
     /// The next datagram from `peer` (0: from anyone) into `buffer`: its length, or -1 with `errno` set.
     static func receive(_ fd: Int32, _ buffer: inout [UInt8], from peer: in_addr_t) -> Int {
+        var source = sockaddr_in()
+        return receive(fd, &buffer, from: peer, source: &source)
+    }
+
+    /// The same, and where the datagram came from (its address and port: the flow input goes back on).
+    static func receive(_ fd: Int32, _ buffer: inout [UInt8], from peer: in_addr_t, source: inout sockaddr_in) -> Int {
         while true {
             var from = sockaddr_in()
             var length = socklen_t(MemoryLayout<sockaddr_in>.size)
@@ -115,6 +121,7 @@ enum MediaSource {
             }
             if n <= 0 { return n }
             if peer != 0, from.sin_family == sa_family_t(AF_INET), from.sin_addr.s_addr != peer { continue }
+            source = from
             return n
         }
     }

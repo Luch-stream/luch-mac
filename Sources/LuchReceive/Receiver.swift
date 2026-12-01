@@ -41,6 +41,8 @@ public final class Receiver: @unchecked Sendable {
     public var onError: ((String) -> Void)?
     /// A sender paired with this receiver (its name).
     public var onPaired: ((String) -> Void)?
+    /// This receiver driving the sender (PROTOCOL.md 4i): the window or the screen feeds it what the person does.
+    public let input = ReceiverInput()
 
     private let sink: VideoSink
     private let server: ControlServer
@@ -52,7 +54,7 @@ public final class Receiver: @unchecked Sendable {
     public init(
         name: String, sink: VideoSink, audioCodecs: [String] = ["audio/opus"],
         videoPreference: String? = nil, port: UInt16 = Proto.controlPort, announce: Bool = true,
-        id: String? = nil, trust: ReceiverTrust? = nil
+        id: String? = nil, trust: ReceiverTrust? = nil, inputDevices: [String] = [], touchPoints: Int = 0
     ) {
         self.name = name
         self.id = id ?? ReceiveCaps.identifier()
@@ -61,7 +63,8 @@ public final class Receiver: @unchecked Sendable {
         self.sink = sink
         self.server = ControlServer(
             name: name, id: self.id, sink: sink, audioCodecs: audioCodecs,
-            videoPreference: videoPreference, port: port, announce: announce, trust: trust)
+            videoPreference: videoPreference, port: port, announce: announce, trust: trust,
+            inputDevices: inputDevices, touchPoints: touchPoints)
         server.owner = self
     }
 
@@ -119,6 +122,8 @@ final class Control: @unchecked Sendable {
     var senderName: String?
     /// The id the sender gave in its hello; a sender pairing again under it replaces its old key.
     var senderID: String?
+    /// "input" in the hello's `want`: the sender can be driven from here (PROTOCOL.md 4i).
+    var wantsInput = false
     var greeted = false
     /// Let in: paired (TLS), allowed here (plain), or any sender at all (a receiver without trust).
     var allowed = false
@@ -184,14 +189,19 @@ final class ControlServer: @unchecked Sendable {
     let trust: ReceiverTrust?
     private var tlsListener: NWListener?
     private(set) var tlsPort: UInt16 = 0
+    /// What the window or the screen captures for the sender (the welcome's `input`); empty: nothing.
+    private let inputDevices: [String]
+    private let touchPoints: Int
 
     private let audioCodecs: [String]
 
     init(
         name: String, id: String, sink: VideoSink, audioCodecs: [String],
         videoPreference: String? = nil, port: UInt16 = Proto.controlPort, announce: Bool = true,
-        trust: ReceiverTrust? = nil
+        trust: ReceiverTrust? = nil, inputDevices: [String] = [], touchPoints: Int = 0
     ) {
+        self.inputDevices = inputDevices
+        self.touchPoints = touchPoints
         self.wantedPort = port
         self.announce = announce
         self.name = name
@@ -494,6 +504,10 @@ final class ControlServer: @unchecked Sendable {
                 ]
                 if let key { ready.merge(MediaSeal.ready(key: key)) { $1 } }
                 control.send(ready)
+                owner?.input.begin(
+                    sender: senderName(from: control), wants: control.wantsInput && !inputDevices.isEmpty, seal: seal,
+                    control: { [weak control] in control?.send($0) },
+                    datagram: { [weak session] in session?.sendBack($0) })
                 session.start()
                 if let input = session.audioInput() {
                     if let audio = owner?.makeAudio?(input) {
@@ -520,6 +534,9 @@ final class ControlServer: @unchecked Sendable {
         case "bye":
             if isCurrent(control) { endSession() }
             return false
+        case "input":
+            // The grant, "no" or "off" for this session's input (PROTOCOL.md 4i); another connection's is not ours.
+            if isCurrent(control) { owner?.input.handle(message) }
         case "pong", "error", "sender_stats", "now_playing":
             break  // nothing to do with them here
         default:
@@ -569,6 +586,12 @@ final class ControlServer: @unchecked Sendable {
         // v1 over TLS; an older sender on the plain port hears v0 and where the TLS port is.
         w["v"] = secure ? 1 : 0
         if tlsPort > 0 { w["tls_port"] = Int(tlsPort) }
+        if !inputDevices.isEmpty {
+            // What the person here can drive the sender with, and that it comes sealed when the sender asks.
+            w["input"] = inputDevices
+            w["input_sealed"] = true
+            if touchPoints > 0 { w["touch_points"] = touchPoints }
+        }
         return w
     }
 
@@ -587,6 +610,7 @@ final class ControlServer: @unchecked Sendable {
             ?? control.address
         control.senderName = sender
         control.senderID = message["id"] as? String
+        control.wantsInput = (message["want"] as? [String])?.contains("input") == true
         log("viewer: hello from \(sender) app=\(message["app"] as? String ?? "?")"
             + (control.secure ? " (TLS)" : " (plain)"))
         guard let trust else {
@@ -981,6 +1005,7 @@ final class ControlServer: @unchecked Sendable {
             current = nil
             return taken
         }
+        owner?.input.end()
         audio?.stop()
         session?.stop()
         owner?.sessionEnded()
