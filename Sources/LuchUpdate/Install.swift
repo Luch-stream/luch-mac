@@ -86,7 +86,8 @@ public enum Install {
                                                         UnsafeMutablePointer<Unmanaged<CFError>?>?) -> DarwinBoolean
     private typealias OriginalPath = @convention(c) (CFURL, UnsafeMutablePointer<Unmanaged<CFError>?>?)
         -> Unmanaged<CFURL>?
-    private static let security = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_LAZY)
+    /// `nonisolated(unsafe)`: a dlopen handle, set once and only read.
+    nonisolated(unsafe) private static let security = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_LAZY)
 
     /// Whether macOS runs this bundle from a translocated copy (a downloaded app run where it was unpacked).
     public static func translocated(_ url: URL) -> Bool {

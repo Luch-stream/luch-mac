@@ -4,7 +4,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
 
-public enum UltraPriority: String, CaseIterable {
+public enum UltraPriority: String, CaseIterable, Sendable {
     /// The most pixels the TV shows and decodes, at its fastest rate for that size.
     case quality
     /// The size nearest this Mac's own panel, at the TV's fastest rate for it.

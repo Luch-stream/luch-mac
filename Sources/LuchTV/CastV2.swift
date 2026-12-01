@@ -6,6 +6,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
 import LuchCast
+import LuchProto
 
 public enum CastV2 {
     public static let nsConnection = "urn:x-cast:com.google.cast.tp.connection"
@@ -396,25 +397,24 @@ public enum CastV2 {
         }
 
         /// A media_cmd as the media namespace's request; an error when Cast has no such thing.
-        func mediaRequest(_ c: [String: Any]) -> Result<[String: Any], TVError> {
+        func mediaRequest(_ c: MediaCmdPayload) -> Result<[String: Any], TVError> {
             guard let id = mediaSession else { return .failure(TVError("nothing loaded yet")) }
-            let number = { (k: String) in (c[k] as? NSNumber)?.doubleValue }
             var v: [String: Any]
-            switch c["do"] as? String ?? "" {
+            switch c.do ?? "" {
             case "play": v = ["type": "PLAY"]
             case "pause": v = ["type": "PAUSE"]
             case "toggle": v = ["type": last.0 == "playing" ? "PAUSE" : "PLAY"]
             case "seek":
-                guard let p = number("pos") else { return .failure(TVError("seek needs pos")) }
+                guard let p = c.pos else { return .failure(TVError("seek needs pos")) }
                 v = ["type": "SEEK", "currentTime": max(0, p)]
             case "skip":
-                guard let by = number("by") else { return .failure(TVError("skip needs by")) }
+                guard let by = c.by else { return .failure(TVError("skip needs by")) }
                 v = ["type": "SEEK", "currentTime": max(0, posNow + by)]
             case "rate":
-                guard let r = number("rate") else { return .failure(TVError("rate needs rate")) }
+                guard let r = c.rate else { return .failure(TVError("rate needs rate")) }
                 v = ["type": "SET_PLAYBACK_RATE", "playbackRate": r]
             case "sub":
-                let n = (c["id"] as? String).flatMap { $0.hasPrefix("s") ? Int($0.dropFirst()) : nil }
+                let n = c.id.flatMap { $0.hasPrefix("s") ? Int($0.dropFirst()) : nil }
                 v = ["type": "EDIT_TRACKS_INFO", "activeTrackIds": n.map { [$0 + 1] } ?? []]
             case "audio": return .failure(TVError("choose sound tracks with the TV's remote"))
             case "state": v = ["type": "GET_STATUS"]
@@ -425,22 +425,23 @@ public enum CastV2 {
         }
 
         /// A Luch volume message as SET_VOLUME (level 0..1 on Cast, 0..100 for us).
-        func volumeRequest(_ v: [String: Any]) -> [String: Any] {
+        func volumeRequest(_ v: VolumePayload) -> [String: Any] {
             let level = (volume["level"] as? NSNumber)?.doubleValue ?? 0.5
             let step = (volume["stepInterval"] as? NSNumber).map(\.doubleValue).flatMap { $0 > 0 ? $0 : nil } ?? 0.05
             let vol: [String: Any]
-            if let l = (v["level"] as? NSNumber)?.doubleValue {
+            if let l = v.level {
                 vol = ["level": min(1, max(0, l / 100))]
-            } else if let s = (v["step"] as? NSNumber)?.doubleValue {
+            } else if let s = v.step {
                 vol = ["level": min(1, max(0, level + (s > 0 ? step : s < 0 ? -step : 0)))]
             } else {
-                vol = ["muted": v["muted"] as? Bool ?? false]
+                vol = ["muted": v.muted ?? false]
             }
             return ["type": "SET_VOLUME", "volume": vol]
         }
 
-        var volumeNow: [String: Any] {
-            ["level": Int(((volume["level"] as? NSNumber)?.doubleValue ?? 0) * 100 + 0.5), "muted": volume["muted"] as? Bool ?? false]
+        var volumeNow: VolumePayload {
+            VolumePayload(level: Double(Int(((volume["level"] as? NSNumber)?.doubleValue ?? 0) * 100 + 0.5)),
+                          muted: volume["muted"] as? Bool ?? false)
         }
 
         func run() {
@@ -468,11 +469,11 @@ public enum CastV2 {
                         let req: Result<(String, String, [String: Any]), TVError>
                         switch a {
                         case .leave:
-                            reply.send(.success([:]))
+                            reply.send(.success(nil))
                             return "replaced"
                         case .stop:
                             stop()
-                            reply.send(.success([:]))
+                            reply.send(.success(nil))
                             return "sender"
                         case .cmd(let c):
                             session.tell.asked()
@@ -495,7 +496,7 @@ public enum CastV2 {
                         let type = v["type"] as? String ?? ""
                         switch type {
                         case "MEDIA_STATUS":
-                            answer?.send(.success([:]))
+                            answer?.send(.success(nil))
                             if let why = status(v) { return why }
                         case "RECEIVER_STATUS":
                             if let vol = (v["status"] as? [String: Any])?["volume"] as? [String: Any] { volume = vol }

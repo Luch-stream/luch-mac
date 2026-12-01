@@ -19,7 +19,7 @@ public enum Digest {
 }
 
 /// Who signed a bundle.
-public struct Signer: Equatable {
+public struct Signer: Equatable, Sendable {
     /// The team of an Apple-issued certificate; nil when ad hoc or unsigned.
     public var team: String?
     /// A Developer ID Application certificate (the one for apps given out outside the App Store).

@@ -12,27 +12,27 @@ final class NowPlayingTests: XCTestCase {
         """
         let info = try XCTUnwrap(NowPlayingInfo(line: line))
         let m = info.message(now: Date(timeIntervalSince1970: 1002), art: "http://192.168.1.20:47810/t/cover")
-        XCTAssertEqual(m["t"] as? String, "now_playing")
-        XCTAssertEqual(m["state"] as? String, "playing")
-        XCTAssertEqual(m["title"] as? String, "Song")
-        XCTAssertEqual(m["artist"] as? String, "Artist")
-        XCTAssertEqual(m["album"] as? String, "Album")
-        XCTAssertEqual(m["app"] as? String, "Music")
-        XCTAssertEqual(m["dur"] as? Double, 215)
-        XCTAssertEqual(m["pos"] as? Double, 14.5, "two seconds on from the last known position")
-        XCTAssertEqual(m["art"] as? String, "http://192.168.1.20:47810/t/cover")
-        XCTAssertEqual(m["can"] as? [String], ["play_pause", "next", "previous"])
+        guard case let .nowPlaying(playing) = m else { return XCTFail("not a now_playing: \(m.type)") }
+        XCTAssertEqual(playing.state, "playing")
+        XCTAssertEqual(playing.title, "Song")
+        XCTAssertEqual(playing.artist, "Artist")
+        XCTAssertEqual(playing.album, "Album")
+        XCTAssertEqual(playing.app, "Music")
+        XCTAssertEqual(playing.dur, 215)
+        XCTAssertEqual(playing.pos, 14.5, "two seconds on from the last known position")
+        XCTAssertEqual(playing.art, "http://192.168.1.20:47810/t/cover")
+        XCTAssertEqual(playing.can, ["play_pause", "next", "previous"])
     }
 
     func testPausedPositionStandsAndNothingPlayingIsStopped() throws {
         let paused = try XCTUnwrap(NowPlayingInfo(line: #"{"present":true,"playing":false,"elapsed":30,"at":1000,"dur":40}"#))
-        XCTAssertEqual(paused.message(now: Date(timeIntervalSince1970: 1100))["pos"] as? Double, 30)
-        XCTAssertEqual(paused.message()["state"] as? String, "paused")
+        XCTAssertEqual(paused.message(now: Date(timeIntervalSince1970: 1100)).dictionary["pos"]?.double, 30)
+        XCTAssertEqual(paused.message().dictionary["state"]?.string, "paused")
         let late = try XCTUnwrap(NowPlayingInfo(line: #"{"present":true,"playing":true,"elapsed":30,"at":1000,"dur":40}"#))
-        XCTAssertEqual(late.message(now: Date(timeIntervalSince1970: 1100))["pos"] as? Double, 40, "never past the end")
+        XCTAssertEqual(late.message(now: Date(timeIntervalSince1970: 1100)).dictionary["pos"]?.double, 40, "never past the end")
         let none = try XCTUnwrap(NowPlayingInfo(line: #"{"present":false,"playing":false}"#))
-        XCTAssertEqual(none.message().count, 2, "only t and state")
-        XCTAssertEqual(none.message()["state"] as? String, "stopped")
+        XCTAssertEqual(none.message().dictionary.count, 2, "only t and state")
+        XCTAssertEqual(none.message().dictionary["state"]?.string, "stopped")
         XCTAssertNil(NowPlayingInfo(line: "luch: MediaRemote is not there"))
     }
 
@@ -67,7 +67,7 @@ final class NowPlayingTests: XCTestCase {
         wait(for: [seen], timeout: 10)
         XCTAssertEqual(got?.artist, "Luch")
         XCTAssertEqual(got?.dur, 215)
-        XCTAssertEqual(got?.message()["state"] as? String, "playing")
+        XCTAssertEqual(got?.message().dictionary["state"]?.string, "playing")
     }
 
     static func builtLibrary() -> String? {

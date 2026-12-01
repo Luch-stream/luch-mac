@@ -178,12 +178,13 @@ func runHardware() {
 }
 
 /// Ask a receiver what it can do and show the selection without starting a session.
-func runCaps(_ a: Args) {
+func runCaps(_ a: Args) async {
     guard let receiver = resolveReceiver(a) else { exit(1) }
     let identity = senderIdentity()
-    let connection = pairingIfAsked {
-        try Connector.shared.open(receiver, hello: ["t": "hello", "v": Int(Proto.version), "id": identity.id,
-                                                    "name": identity.name, "app": Proto.app, "want": ["mirror"]])
+    let connection = await pairingIfAsked {
+        try await Connector.shared.open(receiver, hello: HelloPayload(app: Proto.app, id: identity.id,
+                                                                      name: identity.name, v: Int(Proto.version),
+                                                                      want: ["mirror"]))
     }
     let control = connection.channel
     guard let caps = ReceiverCaps(welcome: connection.welcome) else {
@@ -201,7 +202,7 @@ func runCaps(_ a: Args) {
     let plan = CodecPlanner.plan(caps: caps, receiverID: receiver.id, options: a.options)
     print("plan: \(plan.codec.label) \(plan.width)x\(plan.height)@\(plan.fps) audio=\(plan.audio)")
     print("      \(plan.reason)")
-    control.bye()
+    await control.bye()
 }
 
 let args = parse(Array(CommandLine.arguments.dropFirst()))
@@ -211,7 +212,7 @@ case "list":
 case "hw":
     runHardware()
 case "caps":
-    runCaps(args)
+    await runCaps(args)
 case "mirror", "sound":
     var options = args.options
     options.seconds = args.seconds
@@ -225,7 +226,7 @@ case "mirror", "sound":
     log("receiver: \(receiver.name) \(receiver.address):\(receiver.port) via \(receiver.interfaceName.isEmpty ? "-" : receiver.interfaceName)")
     let engine = Engine(options: options)
     engine.terminateOnStop = true
-    pairingIfAsked { try engine.start(receiver: receiver) }
+    await pairingIfAsked { try await engine.start(receiver: receiver) }
     engine.run()
     exit(0)
 case "":

@@ -20,7 +20,7 @@ public protocol GroupSpeaker: AnyObject {
     /// Plays the group's sound this long after it was captured (D plus the correction).
     func setDelay(ms: Double)
     /// A calibration's probe, as a receiver gets it; `answer` gets its probe_done or error.
-    func probe(_ message: [String: Any], clockZero: Double, answer: @escaping ([String: Any]) -> Void)
+    func probe(_ probe: ProbePayload, clockZero: Double, answer: @escaping @Sendable (Message) -> Void)
     /// It is told a second has passed: false when it cannot go on (`why` then says what happened).
     func check(sourceHeard: Bool) -> Bool
     var why: String? { get }
@@ -111,27 +111,27 @@ public final class ThisMac: GroupSpeaker {
         return false
     }
 
-    public func probe(_ m: [String: Any], clockZero: Double, answer: @escaping ([String: Any]) -> Void) {
-        let id = m["id"] ?? ""
-        func refuse(_ code: String, _ detail: String) {
-            answer(["t": "error", "for": "probe", "id": id, "code": code, "detail": detail])
+    public func probe(_ m: ProbePayload, clockZero: Double, answer: @escaping @Sendable (Message) -> Void) {
+        let id = m.id ?? ""
+        @Sendable func refuse(_ code: String, _ detail: String) {
+            answer(.error(ErrorPayload(code: code, detail: detail, for: "probe", id: id)))
         }
         guard let device = output.device else { return refuse("not_playing", "this Mac's output is not open") }
-        let n = (m["n"] as? NSNumber)?.intValue ?? 0
-        let ms = (m["ms"] as? NSNumber)?.intValue ?? 0
-        let gap = (m["gap_ms"] as? NSNumber)?.intValue ?? 0
-        guard let at = (m["at"] as? NSNumber)?.int64Value, (1...16).contains(n), (10...2000).contains(ms), gap >= 0 else {
+        let n = m.n ?? 0
+        let ms = Int(m.ms ?? 0)
+        let gap = m.gap_ms ?? 0
+        guard let at = m.at.map(Int64.init), (1...16).contains(n), (10...2000).contains(ms), gap >= 0 else {
             return refuse("bad_request", "a probe of 1 to 16 sweeps")
         }
-        let gain = min(0.5, max(0, (m["gain"] as? NSNumber)?.doubleValue ?? 0.3))
-        let f0 = (m["f0"] as? NSNumber)?.doubleValue ?? AcousticProbe.f0
-        let f1 = (m["f1"] as? NSNumber)?.doubleValue ?? AcousticProbe.f1
+        let gain = min(0.5, max(0, m.gain ?? 0.3))
+        let f0 = m.f0.map(Double.init) ?? AcousticProbe.f0
+        let f1 = m.f1.map(Double.init) ?? AcousticProbe.f1
         let sweep = AcousticProbe.sweep(rate: Int(device.rate.rounded()), f0: f0, f1: f1, ms: Double(ms), gain: gain)
         let starts = (0..<n).map { clockZero + Double(at + Int64($0 * (ms + gap)) * 1000) / 1e6 }
         output.play(sweep: sweep, startsHost: starts) { played in
             guard let played else { return refuse("late", "the probe came too late for this Mac's sound") }
-            answer(["t": "probe_done", "id": id, "src": "timestamp",
-                    "played": played.map { Int64((($0 - clockZero) * 1e6).rounded()) }])
+            answer(.probeDone(ProbeDonePayload(id: id, played: played.map { Int((($0 - clockZero) * 1e6).rounded()) },
+                                               src: "timestamp")))
         }
     }
 

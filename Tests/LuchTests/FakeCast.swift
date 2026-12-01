@@ -71,7 +71,9 @@ final class FakeTV {
     }
 }
 
-final class FakeCast {
+/// `@unchecked Sendable`: a fake the listener's queue reaches; `tvState` is read and written only through `lock`,
+/// and `port` is set before the listener hands out any connection.
+final class FakeCast: @unchecked Sendable {
     private(set) var port: UInt16 = 0
     private let lock = NSLock()
     private let tvState: FakeTV

@@ -13,8 +13,9 @@ import Foundation
 public final class BrowserGateway {
     /// How much the extension may send ahead: it starts with two of these and gets one more for each passed on.
     public static let window = 4 * 1024 * 1024
-    /// How long the browser has to answer a request with its head.
-    public static var headTimeout: TimeInterval = 30
+    /// How long the browser has to answer a request with its head. `nonisolated(unsafe)`: only a test changes it,
+    /// before any request.
+    nonisolated(unsafe) public static var headTimeout: TimeInterval = 30
 
     /// Sends one message to the extension (a native messaging frame).
     private let send: ([String: Any]) -> Void

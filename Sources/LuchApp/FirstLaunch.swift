@@ -11,8 +11,9 @@ import LuchUpdate
 import ServiceManagement
 
 enum FirstLaunch {
-    /// Whether this is the very first launch (main.swift).
-    static var first = false
+    /// Whether this is the very first launch (main.swift). `nonisolated(unsafe)`: set once in main.swift, before the app
+    /// runs, and only read after.
+    nonisolated(unsafe) static var first = false
 
     /// Left by a first launch that moved itself, for the copy in Applications to welcome the person.
     private static var pending: URL { Home.support.appendingPathComponent("welcome-pending") }
@@ -139,7 +140,7 @@ enum FirstLaunch {
     }
 
     /// Before the first request for Accessibility for the TV remote's media keys (MediaKeys.explain).
-    static func explainMediaKeys(_ go: @escaping () -> Void) {
+    static func explainMediaKeys(_ go: @escaping @Sendable () -> Void) {
         DispatchQueue.main.async {
             let words = "The TV remote's play, pause and skip keys can control the player on this Mac. For that macOS "
                 + "must allow Luch to control this computer: in the next window click Open System Settings and turn on Luch."

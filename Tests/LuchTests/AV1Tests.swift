@@ -172,7 +172,7 @@ final class AV1Tests: XCTestCase {
     func testTheSenderAnswersAnAV1ReceiverWithHEVC() throws {
         let entry: [String: Any] = ["decoder": "d", "max": "3840x2160", "1080p60": true, "low_latency": true]
         let caps = try XCTUnwrap(
-            ReceiverCaps(welcome: [
+            ReceiverCaps(welcome: message([
                 "t": "welcome", "name": "pc", "model": "m", "max": "3840x2160", "modes": ["mirror"],
                 "decoders": ["video/av01", "video/hevc", "video/avc"],
                 "hw": ["video": ["video/av01": entry, "video/hevc": entry, "video/avc": entry]],
@@ -180,7 +180,7 @@ final class AV1Tests: XCTestCase {
                     "prefer": "video/av01", "video/av01": ["ms": 2.0], "video/hevc": ["ms": 2.2],
                     "video/avc": ["ms": 2.1],
                 ],
-            ]))
+            ])))
         XCTAssertEqual(caps.cap(.hevc)?.benchMs, 2.2)
         XCTAssertEqual(caps.video["video/av01"]?.benchMs, 2.0)
         XCTAssertTrue(caps.describe().contains("video/av01"))
@@ -197,11 +197,11 @@ final class AV1Tests: XCTestCase {
     /// The Android TV emulator: its bench timed a software HEVC decoder, its hardware list has only H.264.
     func testAPreferWithoutAHardwareDecoderSaysSo() throws {
         let caps = try XCTUnwrap(
-            ReceiverCaps(welcome: [
+            ReceiverCaps(welcome: message([
                 "t": "welcome", "name": "emulator", "modes": ["mirror"], "decoders": ["video/avc"],
                 "hw": ["video": ["video/avc": ["decoder": "c2.goldfish.h264.decoder", "max": "4096x4096"]]],
                 "bench": ["prefer": "video/hevc", "video/avc": ["ms": 4.0]],
-            ]))
+            ])))
         var options = MirrorOptions()
         options.codec = .auto
         let plan = CodecPlanner.plan(caps: caps, receiverID: nil, options: options)

@@ -52,10 +52,10 @@ public struct InputGate {
     }
 
     /// The `input` message for an answer.
-    public static func message(_ a: InputAnswer, token: UInt64, area: (Int, Int)) -> [String: Any] {
-        guard a != .no else { return ["t": "input", "grant": "no"] }
-        return ["t": "input", "grant": a.rawValue, "token": String(format: "%016llx", token),
-                "accept": InputInjector.accepts, "area": [area.0, area.1]]
+    public static func message(_ a: InputAnswer, token: UInt64, area: (Int, Int)) -> Message {
+        guard a != .no else { return .input(InputPayload(grant: "no")) }
+        return .input(InputPayload(accept: InputInjector.accepts, area: [Double(area.0), Double(area.1)],
+                                   grant: a.rawValue, token: String(format: "%016llx", token)))
     }
 }
 
@@ -129,11 +129,11 @@ public final class InputLink {
 }
 
 /// Whether macOS lets this app post events, and its request for that; a fake in the tests.
-public struct InputPermission {
-    public var allowed: () -> Bool
-    public var request: () -> Void
+public struct InputPermission: Sendable {
+    public let allowed: @Sendable () -> Bool
+    public let request: @Sendable () -> Void
 
-    public init(allowed: @escaping () -> Bool, request: @escaping () -> Void) {
+    public init(allowed: @escaping @Sendable () -> Bool, request: @escaping @Sendable () -> Void) {
         self.allowed = allowed
         self.request = request
     }
@@ -145,11 +145,11 @@ public struct InputPermission {
 /// The input part of an Engine's session: the gate across the screen's switches, a link per picture.
 public final class InputControl {
     /// Asks the person "May <receiver> control this Mac?" and calls back once, on any thread.
-    public typealias Ask = (_ receiver: String, _ devices: [String], _ reply: @escaping (InputAnswer) -> Void) -> Void
+    public typealias Ask = (_ receiver: String, _ devices: [String], _ reply: @escaping @Sendable (InputAnswer) -> Void) -> Void
 
     private let always: Bool
     private let ask: Ask
-    private let remember: (InputAnswer) -> Void
+    private let remember: @Sendable (InputAnswer) -> Void
     private let permission: InputPermission
     /// How long to wait for the switch in Settings once macOS has asked for it.
     private let permissionWait: TimeInterval
@@ -159,13 +159,13 @@ public final class InputControl {
     private var gate = InputGate(canInject: true)
     private var link: InputLink?
     private var area: (Int, Int) = (0, 0)
-    private var send: ([String: Any]) -> Void = { _ in }
+    private var send: (Message) -> Void = { _ in }
     private var receiverName = "The TV"
     /// The receiver said "input" in its welcome.
     private var receiverCan = false
 
     /// `always`: the person said so for this receiver before. `remember` keeps an "always".
-    public init(always: Bool, ask: @escaping Ask, remember: @escaping (InputAnswer) -> Void,
+    public init(always: Bool, ask: @escaping Ask, remember: @escaping @Sendable (InputAnswer) -> Void,
                 permission: InputPermission = .system, permissionWait: TimeInterval = 60,
                 post: @escaping (MacInput) -> Void = InputPoster.post,
                 location: @escaping () -> CGPoint = InputPoster.location) {
@@ -184,9 +184,9 @@ public final class InputControl {
     public var granted: Bool { q.sync { gate.granted } }
 
     /// The receiver's welcome: whether it captures any input at all.
-    public func welcome(_ msg: [String: Any], name: String) {
+    public func welcome(_ msg: WelcomePayload, name: String) {
         q.sync {
-            receiverCan = !((msg["input"] as? [Any]) ?? []).isEmpty
+            receiverCan = !(msg.input ?? []).isEmpty
             receiverName = name
         }
     }
@@ -194,7 +194,7 @@ public final class InputControl {
     /// A picture started (`ready`): input comes back on its video flow. The grant of this session (a new token
     /// for the new flow), or an "always" from before, goes out at once.
     public func started(video: UdpSender, geometry: @escaping () -> InputGeometry,
-                        send: @escaping ([String: Any]) -> Void) {
+                        send: @escaping (Message) -> Void) {
         q.sync {
             link?.stop()
             self.send = send
@@ -220,19 +220,18 @@ public final class InputControl {
     }
 
     /// The receiver's control messages; true for the ones that are input's.
-    public func handle(_ msg: [String: Any]) -> Bool {
-        guard msg["t"] as? String == "input_request" else { return false }
+    public func handle(_ msg: Message) -> Bool {
+        guard case let .inputRequest(request) = msg else { return false }
         q.async { [self] in
             guard let l = link else {
-                send(["t": "input", "grant": "no"])
+                send(.input(InputPayload(grant: "no")))
                 return
             }
             switch gate.request() {
             case let .reply(a): send(InputGate.message(a, token: l.token, area: area))
             case .wait: break
             case .ask:
-                let devices = (msg["devices"] as? [String]) ?? []
-                ask(receiverName, devices) { [weak self] a in self?.answered(a) }
+                ask(receiverName, request.devices ?? []) { [weak self] a in self?.answered(a) }
             }
         }
         return true
@@ -244,7 +243,7 @@ public final class InputControl {
             guard gate.granted else { return }
             gate.answer(.no)
             link?.granted = false
-            send(["t": "input", "grant": "off"])
+            send(.input(InputPayload(grant: "off")))
         }
     }
 

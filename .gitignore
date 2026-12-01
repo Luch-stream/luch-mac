@@ -1,6 +1,8 @@
 .build/
+.tmp/
 .spm-cache/
 .mc/
 .swiftpm/
 *.log
 .DS_Store
+.superpowers/

@@ -143,7 +143,7 @@ final class FakeSpeaker: GroupSpeaker {
     var failing: String?
     var heardSource: [Bool] = []
     var stopped = false
-    var onProbe: (([String: Any], Double, Double) -> [String: Any])?
+    var onProbe: ((ProbePayload, Double, Double) -> Message)?
     private let lock = NSLock()
     private var delays: [Double] = []
 
@@ -161,9 +161,9 @@ final class FakeSpeaker: GroupSpeaker {
         lock.unlock()
     }
 
-    func probe(_ message: [String: Any], clockZero: Double, answer: @escaping ([String: Any]) -> Void) {
+    func probe(_ probe: ProbePayload, clockZero: Double, answer: @escaping @Sendable (Message) -> Void) {
         guard let onProbe else { return }
-        let reply = onProbe(message, clockZero, delay ?? 0)
+        let reply = onProbe(probe, clockZero, delay ?? 0)
         DispatchQueue.global().async { answer(reply) }
     }
 
@@ -216,8 +216,8 @@ final class ThisMacGroupTests: XCTestCase {
         let den = FakeSyncReceiver(name: "Den", needMs: 20)
         let g = GroupSession(members: [GroupMember(kitchen.receiver, role: .audio), GroupMember(den.receiver, role: .audio)],
                              mode: .watching, soundOnly: true, options: options(), store: store)
-        try g.start()
-        defer { g.stop(reason: "test") }
+        try runBlocking { try await g.start() }
+        defer { try? runBlocking { await g.stop(reason: "test") } }
         // A correction kept for another output does not apply to this one.
         store.setOffset(75, key: Sync.offsetKey(ThisMac.macID, route: "Headphones"))
         store.setOffset(-8, key: Sync.offsetKey(ThisMac.macID, route: "BuiltInSpeakerDevice"))
@@ -230,13 +230,14 @@ final class ThisMacGroupTests: XCTestCase {
         XCTAssertEqual(g.members.count, 2, "not a receiver: the members are the TVs")
 
         // The stats tell how it plays; its correction, at once, as a receiver's.
-        XCTAssertTrue(eventually { ((g.stats["group"] as? [String: Any])?["this_mac"] as? [String: Any]) != nil })
-        let shown = (g.stats["group"] as? [String: Any])?["this_mac"] as? [String: Any] ?? [:]
-        XCTAssertEqual(shown["offset_ms"] as? Double, -8)
-        XCTAssertEqual(shown["playing"] as? Bool, true)
-        XCTAssertTrue(g.setOffset(20, for: ThisMac.macID))
+        XCTAssertTrue(eventually { g.stats.group.thisMac != nil })
+        let shown = g.stats.group.thisMac ?? [:]
+        XCTAssertEqual(shown["offset_ms"]?.double, -8)
+        XCTAssertEqual(shown["playing"], .bool(true))
+        XCTAssertTrue(try runBlocking { await g.setOffset(20, for: ThisMac.macID) })
         XCTAssertEqual(mac.delay, 170)
-        XCTAssertFalse(g.send(["t": "latency", "on": true], to: ThisMac.macID), "only probes are for it")
+        XCTAssertFalse(try runBlocking { await g.send(.latency(LatencyPayload(on: true)), to: ThisMac.macID) },
+                       "only probes are for it")
 
         // Another output: its own correction.
         mac.route = "Headphones"
@@ -248,7 +249,7 @@ final class ThisMacGroupTests: XCTestCase {
         XCTAssertTrue(g.detach() === mac)
         XCTAssertTrue(mac.stopped)
         XCTAssertEqual(g.sounding.map(\.id), ["kitchen", "den"])
-        XCTAssertFalse(g.setOffset(0, for: ThisMac.macID))
+        XCTAssertFalse(try runBlocking { await g.setOffset(0, for: ThisMac.macID) })
     }
 
     func testItsNeedRaisesDForEveryoneUnlessItsOutputIsTooSlowToWaitFor() throws {
@@ -256,8 +257,8 @@ final class ThisMacGroupTests: XCTestCase {
         let den = FakeSyncReceiver(name: "Den", needMs: 20)
         let g = GroupSession(members: [GroupMember(kitchen.receiver, role: .audio), GroupMember(den.receiver, role: .audio)],
                              mode: .watching, soundOnly: true, options: options(), store: store)
-        try g.start()
-        defer { g.stop(reason: "test") }
+        try runBlocking { try await g.start() }
+        defer { try? runBlocking { await g.stop(reason: "test") } }
         // Bluetooth headphones: 230 ms of their own. D rises for all, 10 ms above it.
         let mac = FakeSpeaker(needMs: 230)
         g.attach(mac)
@@ -279,8 +280,8 @@ final class ThisMacGroupTests: XCTestCase {
         let den = FakeSyncReceiver(name: "Den", needMs: 20)
         let g = GroupSession(members: [GroupMember(kitchen.receiver, role: .audio), GroupMember(den.receiver, role: .audio)],
                              mode: .watching, soundOnly: true, options: options(), store: store)
-        try g.start()
-        defer { g.stop(reason: "test") }
+        try runBlocking { try await g.start() }
+        defer { try? runBlocking { await g.stop(reason: "test") } }
         let ended = expectation(description: "ended")
         var why = ""
         g.onSpeakerEnded = { why = $0; ended.fulfill() }
@@ -303,10 +304,10 @@ final class ThisMacGroupTests: XCTestCase {
         let den = FakeSyncReceiver(name: "Den", needMs: 20)
         let g = GroupSession(members: [GroupMember(kitchen.receiver, role: .audio), GroupMember(den.receiver, role: .audio)],
                              mode: .watching, soundOnly: true, options: options(), store: store)
-        try g.start()
+        try runBlocking { try await g.start() }
         let mac = FakeSpeaker(needMs: 30)
         g.attach(mac)
-        g.stop(reason: "test")
+        try runBlocking { await g.stop(reason: "test") }
         XCTAssertTrue(mac.stopped)
         XCTAssertNil(g.attached)
         // One that comes after the end is not kept playing.
@@ -321,35 +322,35 @@ final class ThisMacGroupTests: XCTestCase {
         let den = FakeSyncReceiver(name: "Den", needMs: 20)
         let g = GroupSession(members: [GroupMember(kitchen.receiver, role: .audio), GroupMember(den.receiver, role: .audio)],
                              mode: .watching, soundOnly: true, options: options(), store: store)
-        try g.start()
-        defer { g.stop(reason: "test") }
+        try runBlocking { try await g.start() }
+        defer { try? runBlocking { await g.stop(reason: "test") } }
         let mac = FakeSpeaker(needMs: 30)
         mac.onProbe = { m, _, d in
-            ["t": "probe_done", "id": m["id"] ?? "", "played": [(m["at"] as? Int64 ?? 0) + Int64(d * 1000)], "src": "timestamp"]
+            .probeDone(ProbeDonePayload(id: m.id, played: [(m.at ?? 0) + Int(d * 1000)], src: "timestamp"))
         }
         g.attach(mac)
         let got = expectation(description: "answer")
-        var answer: (String, [String: Any])?
-        g.onMessage = { id, m in answer = (id, m); got.fulfill() }
-        XCTAssertTrue(g.send(["t": "probe", "id": "p1", "at": Int64(5_000_000)], to: ThisMac.macID))
+        let answer = Handoff<(String, Message)>()
+        g.onMessage = { id, m in answer.set((id, m)); got.fulfill() }
+        XCTAssertTrue(try runBlocking { await g.send(.probe(ProbePayload(at: 5_000_000, id: "p1")), to: ThisMac.macID) })
         wait(for: [got], timeout: 2)
-        XCTAssertEqual(answer?.0, ThisMac.macID)
-        XCTAssertEqual(answer?.1["t"] as? String, "probe_done")
-        XCTAssertEqual(answer?.1["id"] as? String, "p1")
+        XCTAssertEqual(answer.value?.0, ThisMac.macID)
+        guard case let .probeDone(done)? = answer.value?.1 else { return XCTFail("not a probe_done: \(String(describing: answer.value?.1))") }
+        XCTAssertEqual(done.id, "p1")
     }
 
     func testThisMacRefusesAProbeWhileItsOutputIsClosed() {
         let mac = ThisMac()
         let got = expectation(description: "refused")
-        var reply: [String: Any] = [:]
-        mac.probe(["t": "probe", "id": "x", "at": 1, "n": 4, "ms": 200, "gap_ms": 500], clockZero: 0) {
-            reply = $0
+        let reply = Handoff<Message>()
+        mac.probe(ProbePayload(at: 1, gap_ms: 500, id: "x", ms: 200, n: 4), clockZero: 0) {
+            reply.set($0)
             got.fulfill()
         }
         wait(for: [got], timeout: 2)
-        XCTAssertEqual(reply["t"] as? String, "error")
-        XCTAssertEqual(reply["for"] as? String, "probe")
-        XCTAssertEqual(reply["code"] as? String, "not_playing")
+        guard case let .error(e)? = reply.value else { return XCTFail("not an error: \(String(describing: reply.value))") }
+        XCTAssertEqual(e.for, "probe")
+        XCTAssertEqual(e.code, "not_playing")
         XCTAssertEqual(mac.route, "unknown")
         XCTAssertNil(mac.needMs)
     }

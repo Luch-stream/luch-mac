@@ -9,7 +9,8 @@ import Foundation
 import MachO
 
 public enum CrashCatcher {
-    private static var previousHandler: (@convention(c) (NSException) -> Void)?
+    /// Set once by `install` before any crash can happen; never written again.
+    nonisolated(unsafe) private static var previousHandler: (@convention(c) (NSException) -> Void)?
 
     /// Installs the handlers writing to `file`; `exitCode` other than 0 ends the process with it after writing (the
     /// tests: then macOS writes no report of its own).

@@ -8,7 +8,9 @@ import LuchFind
 import LuchProto
 import LuchNet
 
-final class Finding {
+/// `@unchecked Sendable`: its menu state is touched on the main thread; background work hops back with
+/// `DispatchQueue.main.async`.
+final class Finding: @unchecked Sendable {
     /// Answered on the local socket's thread: several wait for the network, Bluetooth or the person.
     static let commands = Set(["find", "find_status", "discovered", "add", "refresh", "sender_id", "known",
                                         "wake", "learn_wake", "set_wake", "info"]).union(DirectUI.commands)

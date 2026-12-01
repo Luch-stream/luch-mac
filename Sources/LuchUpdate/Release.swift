@@ -5,7 +5,7 @@ import Foundation
 
 /// A version as the tags write it: `v0.5.1`, `0.5`, `1.0.0-beta` (what follows `-` or `+` is not compared).
 /// `0.5` and `0.5.0` are the same version.
-public struct AppVersion: Comparable, Hashable, CustomStringConvertible {
+public struct AppVersion: Comparable, Hashable, CustomStringConvertible, Sendable {
     public let parts: [Int]
 
     public init?(_ text: String) {
@@ -38,13 +38,13 @@ public struct AppVersion: Comparable, Hashable, CustomStringConvertible {
     }
 }
 
-public struct UpdateError: Error, LocalizedError, Equatable {
+public struct UpdateError: Error, LocalizedError, Equatable, Sendable {
     public let text: String
     public init(_ text: String) { self.text = text }
     public var errorDescription: String? { text }
 }
 
-public struct Release: Equatable {
+public struct Release: Equatable, Sendable {
     public var version: AppVersion
     public var tag: String
     /// The release's page, for "What's New".

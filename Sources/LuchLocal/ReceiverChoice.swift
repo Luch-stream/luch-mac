@@ -4,7 +4,7 @@
 import Foundation
 import LuchProto
 
-public struct ReceiverEntry: Equatable {
+public struct ReceiverEntry: Equatable, Sendable {
     public var id: String
     public var name: String
     public init(id: String, name: String) {

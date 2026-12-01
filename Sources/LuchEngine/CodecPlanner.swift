@@ -78,7 +78,8 @@ public struct CodecScore {
 }
 
 /// Decode times measured during real sessions, per receiver and per codec.
-public final class CodecMemory {
+/// `@unchecked Sendable`: the only stored property is `UserDefaults`, documented thread-safe.
+public final class CodecMemory: @unchecked Sendable {
     public static let shared = CodecMemory()
     private let defaults = UserDefaults.standard
 
@@ -101,7 +102,8 @@ public final class CodecMemory {
 }
 
 public enum CodecPlanner {
-    private static var supportCache: [String: Bool] = [:]
+    /// Guarded by `cacheLock` in `macSupports`.
+    nonisolated(unsafe) private static var supportCache: [String: Bool] = [:]
     private static let cacheLock = NSLock()
 
     public static func macSupports(_ codec: VideoCodec, width: Int, height: Int) -> Bool {

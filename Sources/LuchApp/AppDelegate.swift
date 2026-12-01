@@ -14,9 +14,18 @@ import LuchTV
 import LuchWeb
 import ServiceManagement
 
-final class Preferences {
+/// `@unchecked Sendable`: the only stored property is `UserDefaults`, documented thread-safe.
+final class Preferences: @unchecked Sendable {
     static let shared = Preferences()
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
+    /// The sound frame sizes the menu offers, ms, and the one used until another is chosen.
+    static let audioFrameMsChoices = [5, 10, 20]
+    static let defaultAudioFrameMs = 20
+
+    /// `defaults` is a parameter for tests, which keep to a suite of their own; the app uses `.standard`.
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
 
     /// How a receiver gets this Mac's screen; as it is until chosen.
     func screenMode(for id: String) -> ScreenMode {
@@ -36,6 +45,16 @@ final class Preferences {
     var audioBitrate: Int {
         get { (defaults.object(forKey: "audioBitrate") as? NSNumber)?.intValue ?? Proto.audioBps }
         set { defaults.set(newValue, forKey: "audioBitrate") }
+    }
+
+    /// The Opus frame the sender asks for, ms. 20 measured best on a real Android receiver: 5 and 10 ms
+    /// crackled because its AudioTrack buffer (~4 frames) underruns on Wi-Fi jitter. Anything else stored is 20.
+    var audioFrameMs: Int {
+        get {
+            let stored = defaults.integer(forKey: "audioFrameMs")
+            return Self.audioFrameMsChoices.contains(stored) ? stored : Self.defaultAudioFrameMs
+        }
+        set { defaults.set(newValue, forKey: "audioFrameMs") }
     }
 
     var audio: Bool {
@@ -91,7 +110,9 @@ final class Preferences {
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+/// `@unchecked Sendable`: an AppKit object whose state is touched on the main thread; the background closures it
+/// starts hop back with `DispatchQueue.main.async` before touching the menu or a window.
+final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
     private var statusItem: NSStatusItem!
     let menu = NSMenu()
     private let discovery = Discovery()
@@ -143,7 +164,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.button?.toolTip = "Luch"
         statusItem.menu = menu
         menu.delegate = self
-        setUpShowFiles(statusItem.button)
+        MainActor.assumeIsolated { setUpShowFiles(statusItem.button) } // launch is on the main thread
         // Where Luch is, with the ray in the menu bar already, and before macOS asks for the local network.
         if FirstLaunch.first { FirstLaunch.welcome() }
 
@@ -186,7 +207,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        engine?.stop(reason: "quit")
+        // Quitting: the stop is waited for, so the receiver learns of it before the process goes.
+        if let engine { try? runBlocking { await engine.stop(reason: "quit") } }
         MainActor.assumeIsolated { receiving.stop() }
         _ = try? finding.direct.direct.off() // back to the Wi-Fi network a direct connection left
     }
@@ -221,9 +243,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if Self.reportCommands.contains(request["cmd"] as? String ?? "") { return self.handleReport(request) }
             if AppUpdates.commands.contains(request["cmd"] as? String ?? "") { return self.updates.handle(request) }
             if Self.autoReportCommands.contains(request["cmd"] as? String ?? "") {
-                var answer: [String: Any] = [:]
-                DispatchQueue.main.sync { answer = self.handleAutoReports(request) }
-                return answer
+                return onMain(request) { self.handleAutoReports($0) }
             }
             // What waits for a receiver's answer runs here, on the socket's thread, not on the main one.
             if WebReceiver.commands.contains(request["cmd"] as? String ?? "") { return webReceiver.handle(request) }
@@ -241,10 +261,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 DispatchQueue.main.sync { listed = self.receivers }
                 return self.finding.handle(request, receivers: listed)
             }
-            var response: [String: Any] = [:]
             // The socket thread must not touch AppKit state directly.
-            DispatchQueue.main.sync { response = self.handleLocal(request) }
-            return response
+            return onMain(request) { self.handleLocal($0) }
         }
         do {
             try server.start()
@@ -254,6 +272,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Runs `work` on the main thread and waits for its answer. A request and an answer are JSON dictionaries, which are
+    /// not Sendable: each is handed over through `Handoff` (one write, read under its lock), not shared.
+    private func onMain(_ request: [String: Any],
+                        _ work: @escaping @Sendable @MainActor ([String: Any]) -> [String: Any]) -> [String: Any] {
+        let asked = Handoff<[String: Any]>()
+        let answered = Handoff<[String: Any]>()
+        asked.set(request)
+        DispatchQueue.main.sync {
+            if let request = asked.value { answered.set(work(request)) }
+        }
+        return answered.value ?? ["error": "no answer"]
+    }
+
+    /// Main-actor bound: its one caller is the local server's hop to the main thread, and it builds menu state.
+    @MainActor
     private func handleLocal(_ request: [String: Any]) -> [String: Any] {
         switch request["cmd"] as? String ?? "" {
         case "ping":
@@ -335,7 +368,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case "displays", "windows":
             return sources(request["cmd"] as? String ?? "")
         case "receive":
-            return MainActor.assumeIsolated { handleReceive(request) }
+            return handleReceive(request)
         default:
             return ["error": "unknown command"]
         }
@@ -529,6 +562,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         settings.addItem(choices("Sound Bitrate", sound, chosen: String(Preferences.shared.audioBitrate),
                                  #selector(setAudioBitrate(_:))))
+        let frames = [
+            ("5", "5 ms · least delay"),
+            ("10", "10 ms"),
+            ("20", "20 ms · steadiest"),
+        ]
+        settings.addItem(choices("Sound Frame Size", frames, chosen: String(Preferences.shared.audioFrameMs),
+                                 #selector(setAudioFrameMs(_:))))
         if let engine, engine.options.audio || engine.options.soundOnly {
             let tone = NSMenuItem.run("Play a Test Tone", symbol: "speaker.wave.2") { engine.soundTest() }
             tone.toolTip = "A short beep through the TV, to hear how late the sound is"
@@ -613,7 +653,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             state = "Switching…"
             rebuildMenu()
             DispatchQueue.global(qos: .userInitiated).async {
-                old.stop(reason: "switch")
+                try? runBlocking { await old.stop(reason: "switch") }
                 Thread.sleep(forTimeInterval: 0.8)
                 DispatchQueue.main.async { [weak self] in
                     self?.beginMirror(receiver, soundOnly: soundOnly, extend: extend, ultra: ultra, window: window,
@@ -675,7 +715,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         options.preset = presetOverride ?? (QualityPreset.parse(Preferences.shared.preset) ?? .balanced)
         options.warmth = Preferences.shared.warmth
         options.watchDevice = Preferences.shared.watchDevice
-        if let frameMs = frameMsOverride { options.audioFrameMs = frameMs }
+        options.audioFrameMs = frameMsOverride ?? Preferences.shared.audioFrameMs
         options.profile = profileOverride
         options.soundOnly = soundOnly
         options.extend = extend
@@ -714,7 +754,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             do {
-                try engine.start(receiver: receiver)
+                try runBlocking { try await engine.start(receiver: receiver) }
                 self?.together.sessionStarted(receiver.id)
                 self?.finding.finder.remember(receiver)
                 let codec = engine.plan?.codec.label ?? ""
@@ -766,7 +806,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statsLine = ""
         rebuildMenu()
         DispatchQueue.global(qos: .userInitiated).async {
-            engine.stop(reason: "menu")
+            try? runBlocking { await engine.stop(reason: "menu") }
             DispatchQueue.main.async { [weak self] in
                 self?.state = "Idle"
                 self?.rebuildMenu()
@@ -816,6 +856,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let bps = (sender.representedObject as? String).flatMap(Int.init) else { return }
         log("app: menu sound bitrate -> \(bps)")
         Preferences.shared.audioBitrate = bps
+        restartIfStreaming()
+    }
+
+    @objc private func setAudioFrameMs(_ sender: NSMenuItem) {
+        guard let ms = (sender.representedObject as? String).flatMap(Int.init) else { return }
+        log("app: menu sound frame -> \(ms) ms")
+        // The menu's choice wins over `luchctl --frame-ms` from here on, as the codec menu does for --codec.
+        frameMsOverride = nil
+        Preferences.shared.audioFrameMs = ms
         restartIfStreaming()
     }
 
@@ -932,12 +981,12 @@ extension AppDelegate {
         let state = s.state
         switch kind {
         case "media":
-            let title = (state["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Video"
-            let playing = state["state"] as? String == "playing"
+            let title = state?.extra["title"]?.string.flatMap { $0.isEmpty ? nil : $0 } ?? "Video"
+            let playing = state?.state == "playing"
             var line = title
-            if let pos = (state["pos"] as? NSNumber)?.doubleValue {
+            if let pos = state?.pos {
                 line += " · " + Self.clock(pos)
-                if let dur = (state["dur"] as? NSNumber)?.doubleValue { line += " / " + Self.clock(dur) }
+                if let dur = state?.dur { line += " / " + Self.clock(dur) }
             }
             m.addItem(.label(line))
             m.addItem(.run(playing ? "Pause" : "Play", symbol: playing ? "pause.fill" : "play.fill") { [weak self] in
@@ -951,7 +1000,7 @@ extension AppDelegate {
             })
             let speed = NSMenuItem(title: "Speed", action: nil, keyEquivalent: "")
             let speeds = NSMenu()
-            let now = (state["rate"] as? NSNumber)?.doubleValue ?? 1
+            let now = state?.rate ?? 1
             for rate in [0.75, 1, 1.25, 1.5, 2] {
                 let item = NSMenuItem.run(rate == 1 ? "Normal" : String(format: "%g×", rate)) { [weak self] in
                     self?.send(["cmd": "media_cmd", "media": ["do": "rate", "rate": rate]], to: r)
@@ -984,8 +1033,8 @@ extension AppDelegate {
         parent.image = NSImage(systemSymbolName: "speaker.wave.2", accessibilityDescription: nil)
         let menu = NSMenu()
         let v = caster.existing(r.id)?.currentVolume
-        let level = (v?["level"] as? NSNumber)?.intValue
-        let muted = (v?["muted"] as? NSNumber)?.boolValue ?? false
+        let level = v?.level.map { Int($0.rounded()) }
+        let muted = v?.muted ?? false
         if let level { parent.title = muted ? "Volume · muted" : "Volume · \(level)%" }
 
         let row = NSView(frame: NSRect(x: 0, y: 0, width: 220, height: 26))
@@ -1020,14 +1069,20 @@ extension AppDelegate {
 
     /// Off the main thread (it waits for the TV); a refusal is shown, not swallowed.
     func send(_ request: [String: Any], to r: Receiver) {
+        // A retry after pairing sends the same request again: it is handed over (a dictionary is not Sendable).
+        let asked = Handoff<[String: Any]>()
+        asked.set(request)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let self else { return }
+            guard let self, let request = asked.value else { return }
             let response = self.caster.run(request, on: r)
+            let error = response["error"] as? String
             DispatchQueue.main.async {
-                if let error = response["error"] as? String, error.contains("asks for pairing") {
+                if let error, error.contains("asks for pairing") {
                     // The window for the code comes with the pairing; this is done again once paired.
-                    self.pairPrompt.after(r.id) { self.send(request, to: r) }
-                } else if let error = response["error"] as? String, let words = Plain.problem(error) {
+                    self.pairPrompt.after(r.id) {
+                        if let request = asked.value { self.send(request, to: r) }
+                    }
+                } else if let error, let words = Plain.problem(error) {
                     let alert = NSAlert()
                     alert.messageText = r.name
                     alert.informativeText = words
@@ -1107,7 +1162,10 @@ extension AppDelegate {
         let display = mode == .asIs && window == nil ? displayID(for: r) : nil
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             do {
-                try engine.switchScreen(extend: mode == .extend, ultra: mode.ultra, window: window, displayID: display)
+                try runBlocking {
+                    try await engine.switchScreen(extend: mode == .extend, ultra: mode.ultra, window: window,
+                                                  displayID: display)
+                }
                 let codec = engine.plan?.codec.label ?? ""
                 let at = engine.ultraMode.map { " at its \($0)" } ?? ""
                 DispatchQueue.main.async {
@@ -1120,7 +1178,7 @@ extension AppDelegate {
                     self?.state = Plain.problem(error.localizedDescription).map { "\(r.name): \($0)" } ?? "Idle"
                     self?.rebuildMenu()
                 }
-                engine.stop(reason: "switch failed")
+                try? runBlocking { await engine.stop(reason: "switch failed") }
             }
         }
     }

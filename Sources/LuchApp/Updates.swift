@@ -11,7 +11,9 @@ import LuchUpdate
 import ServiceManagement
 import UserNotifications
 
-final class AppUpdates {
+/// `@unchecked Sendable`: its state is touched on the main thread; the updater's work runs on a global queue and
+/// hops back with `DispatchQueue.main`.
+final class AppUpdates: @unchecked Sendable {
     static let commands: Set<String> = ["update"]
 
     /// Nil when the app runs outside its bundle (`swift run`) or has no version to compare.
@@ -279,8 +281,9 @@ final class AppUpdates {
         var state = updater.state
         switch request["do"] as? String {
         case "check":
-            state = updater.check()
-            DispatchQueue.main.async { [weak self] in self?.checked(state, manual: false) }
+            let checked = updater.check()
+            state = checked
+            DispatchQueue.main.async { [weak self] in self?.checked(checked, manual: false) }
         case "install":
             if release == nil { state = updater.check() }
             guard let r = release else { return answer(state, updater) }

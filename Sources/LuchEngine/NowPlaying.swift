@@ -6,7 +6,7 @@
 import Foundation
 import LuchProto
 
-public struct NowPlayingInfo: Equatable {
+public struct NowPlayingInfo: Equatable, Sendable {
     public var present = false
     public var playing = false
     public var title: String?
@@ -24,13 +24,14 @@ public struct NowPlayingInfo: Equatable {
 
     public init() {}
 
-    /// One line of the helper; nil for anything else.
+    /// One line of the helper; nil for anything else. The helper writes one JSON object a line, so the line is read
+    /// as one: fields it does not know are kept out of the way, the ones it does are taken as they are typed.
     public init?(line: String) {
-        guard let o = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] else { return nil }
-        func text(_ k: String) -> String? { (o[k] as? String).flatMap { $0.isEmpty ? nil : $0 } }
-        func number(_ k: String) -> Double? { (o[k] as? NSNumber)?.doubleValue }
-        present = (o["present"] as? NSNumber)?.boolValue ?? false
-        playing = (o["playing"] as? NSNumber)?.boolValue ?? false
+        guard let o = try? JSONDecoder().decode([String: JSONValue].self, from: Data(line.utf8)) else { return nil }
+        func text(_ k: String) -> String? { o[k]?.string.flatMap { $0.isEmpty ? nil : $0 } }
+        func number(_ k: String) -> Double? { o[k]?.double }
+        present = o["present"]?.bool ?? false
+        playing = o["playing"]?.bool ?? false
         title = text("title")
         artist = text("artist")
         album = text("album")
@@ -52,24 +53,25 @@ public struct NowPlayingInfo: Equatable {
     }
 
     /// The protocol message; `art` is the cover's link on this Mac, when there is one.
-    public func message(now: Date = Date(), art link: String? = nil) -> [String: Any] {
-        var m: [String: Any] = ["t": "now_playing", "state": !present ? "stopped" : playing ? "playing" : "paused"]
-        guard present else { return m }
-        if let title { m["title"] = title }
-        if let artist { m["artist"] = artist }
-        if let album { m["album"] = album }
-        if let app { m["app"] = app }
-        if let dur, dur > 0 { m["dur"] = (dur * 10).rounded() / 10 }
-        if let pos = position(now: now) { m["pos"] = pos }
-        if let link { m["art"] = link }
+    public func message(now: Date = Date(), art link: String? = nil) -> Message {
+        var m = NowPlayingPayload(state: !present ? "stopped" : playing ? "playing" : "paused")
+        guard present else { return .nowPlaying(m) }
+        m.title = title
+        m.artist = artist
+        m.album = album
+        m.app = app
+        if let dur, dur > 0 { m.dur = (dur * 10).rounded() / 10 }
+        m.pos = position(now: now)
+        m.art = link
         // What the media keys reach (MediaKeys): no seeking to a point.
-        m["can"] = ["play_pause", "next", "previous"]
-        return m
+        m.can = ["play_pause", "next", "previous"]
+        return .nowPlaying(m)
     }
 }
 
 /// Runs the helper for as long as it is needed and reports each change.
-public final class NowPlayingWatcher {
+/// `@unchecked Sendable`: the mutable state is under `lock`, and `onChange` is set before `start()`.
+public final class NowPlayingWatcher: @unchecked Sendable {
     public var onChange: ((NowPlayingInfo) -> Void)?
     private var process: Process?
     private var input: Pipe?

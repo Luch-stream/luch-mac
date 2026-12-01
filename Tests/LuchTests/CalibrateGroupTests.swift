@@ -142,13 +142,13 @@ final class CalibrateGroupTests: XCTestCase {
                                        GroupMember(hall.receiver, role: .audio)],
                              mode: .watching, soundOnly: true, options: options(), store: store)
         group = g
-        try g.start()
-        defer { g.stop(reason: "test") }
+        try runBlocking { try await g.start() }
+        defer { try? runBlocking { await g.stop(reason: "test") } }
         // D from the first reports, as a calibration finds it in a group that plays.
         XCTAssertTrue(waitUntil { g.delay.audio == 150 && den.received("offset").first != nil })
 
         let before = CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()))
-        let out = try Calibrator(group: g, mic: room, store: store, signal: ProbeSignal(n: 2)).run()
+        let out = try runBlocking { try await Calibrator(group: g, mic: room, store: self.store, signal: ProbeSignal(n: 2)).run() }
         XCTAssertTrue(room.opened)
 
         // The probes: each member its own turn, the first past now + D + 1 s, on the group's pts clock.
@@ -201,11 +201,11 @@ final class CalibrateGroupTests: XCTestCase {
                                        GroupMember(hall.receiver, role: .audio)],
                              mode: .watching, soundOnly: true, options: options(), store: store)
         group = g
-        try g.start()
-        defer { g.stop(reason: "test") }
+        try runBlocking { try await g.start() }
+        defer { try? runBlocking { await g.stop(reason: "test") } }
         XCTAssertTrue(waitUntil { g.delay.audio == 150 && den.received("offset").first != nil })
 
-        let out = try Calibrator(group: g, mic: room, store: store, signal: ProbeSignal(n: 2)).run()
+        let out = try runBlocking { try await Calibrator(group: g, mic: room, store: self.store, signal: ProbeSignal(n: 2)).run() }
         XCTAssertEqual(out.map(\.measured), [true, false, true])
         XCTAssertEqual(out[1].why, "it plays no sound here, or calibration is off in its settings")
         XCTAssertEqual(out[1].offsetMs, 0, "nothing stored for it: it keeps what it plays with")
@@ -226,22 +226,23 @@ final class CalibrateGroupTests: XCTestCase {
         plays(den, hidden: 45, room: room) { group }
         let mac = FakeSpeaker(needMs: 30)
         mac.onProbe = { m, zero, d in
-            let at = (m["at"] as? NSNumber)?.int64Value ?? 0
-            let (n, ms, gap) = (m["n"] as? Int ?? 0, m["ms"] as? Int ?? 0, m["gap_ms"] as? Int ?? 0)
-            let gain = (m["gain"] as? NSNumber)?.doubleValue ?? 0
-            let played = (0..<n).map { at + Int64($0 * (ms + gap)) * 1000 + Int64((d * 1000).rounded()) }
+            let at = m.at ?? 0
+            let (n, ms, gap) = (m.n ?? 0, Int(m.ms ?? 0), m.gap_ms ?? 0)
+            let gain = m.gain ?? 0
+            let played = (0..<n).map { at + $0 * (ms + gap) * 1000 + Int((d * 1000).rounded()) }
             for p in played { room.sound(atHost: zero + Double(p) / 1e6 + 0.002, gain: gain) }
-            return ["t": "probe_done", "id": m["id"] ?? "", "played": played, "src": "timestamp"]
+            return .probeDone(ProbeDonePayload(id: m.id, played: played, src: "timestamp"))
         }
         let g = GroupSession(members: [GroupMember(kitchen.receiver, role: .audio), GroupMember(den.receiver, role: .audio)],
                              mode: .watching, soundOnly: true, options: options(), store: store)
         group = g
-        try g.start()
-        defer { g.stop(reason: "test") }
+        try runBlocking { try await g.start() }
+        defer { try? runBlocking { await g.stop(reason: "test") } }
         g.attach(mac)
         XCTAssertTrue(waitUntil { g.delay.audio == 150 && mac.delay == 150 })
 
-        let out = try Calibrator(group: g, mic: room, store: store, signal: ProbeSignal(n: 2)).run()
+        let calibrator = Calibrator(group: g, mic: room, store: store, signal: ProbeSignal(n: 2))
+        let out = try runBlocking { try await calibrator.run() }
         XCTAssertEqual(out.map(\.id), ["kitchen", "den", ThisMac.macID])
         XCTAssertEqual(out.map(\.measured), [true, true, true], out.map(\.why).joined(separator: "; "))
         let offsets = Dictionary(uniqueKeysWithValues: out.map { ($0.id, $0.offsetMs) })
@@ -259,9 +260,9 @@ final class CalibrateGroupTests: XCTestCase {
         let room = FakeRoom(rate: 48000)
         let g = GroupSession(members: [GroupMember(tv.receiver, role: .video), GroupMember(speaker.receiver, role: .audio)],
                              mode: .interactive, soundOnly: false, options: options(), store: store)
-        try g.start()
-        defer { g.stop(reason: "test") }
-        XCTAssertThrowsError(try Calibrator(group: g, mic: room, store: store).run()) { e in
+        try runBlocking { try await g.start() }
+        defer { try? runBlocking { await g.stop(reason: "test") } }
+        XCTAssertThrowsError(try runBlocking { try await Calibrator(group: g, mic: room, store: self.store).run() }) { e in
             XCTAssertEqual(e.localizedDescription, "calibration needs two or more receivers playing sound in the group")
         }
         XCTAssertFalse(room.opened, "the microphone is not opened for nothing")

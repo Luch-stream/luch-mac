@@ -6,7 +6,9 @@ import Foundation
 private let logStart = Date()
 
 /// When set, every line is also appended here (a bundled .app launched with `open` has no terminal).
-public var logFile: String? {
+/// `nonisolated(unsafe)`: the setter and every reader of `sink` hold `sinkLock`; the getter is a
+/// best-effort read of an optional string, which Swift 6 cannot prove.
+nonisolated(unsafe) public var logFile: String? {
     didSet {
         sinkLock.lock()
         sink = logFile.map { RotatingLog(path: $0) }
@@ -18,7 +20,8 @@ public var logFile: String? {
 public func setLogFile(_ path: String?) { logFile = path }
 
 private let sinkLock = NSLock()
-private var sink: RotatingLog?
+/// Guarded by `sinkLock` everywhere it is read or written.
+nonisolated(unsafe) private var sink: RotatingLog?
 
 /// The app's log: `~/Library/Logs/Luch/luch.log`, where Console.app lists it under Log Reports.
 public func defaultLogFile() -> String {
@@ -97,7 +100,8 @@ public final class RotatingLog {
         return String(decoding: cut, as: UTF8.self)
     }
 
-    private static let stamper: DateFormatter = {
+    /// NSDateFormatter is thread-safe for formatting since macOS 10.9.
+    nonisolated(unsafe) private static let stamper: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"

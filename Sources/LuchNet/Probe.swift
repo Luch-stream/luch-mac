@@ -53,7 +53,7 @@ public func answers(_ address: String, _ port: UInt16) -> Bool {
 }
 
 /// Who asks in a probe.
-public struct ProbeIdentity {
+public struct ProbeIdentity: Sendable {
     public var id: String
     public var name: String
     public init(id: String, name: String) {

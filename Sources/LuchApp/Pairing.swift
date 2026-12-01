@@ -17,7 +17,8 @@ enum PairingCommands {
             return ["ok": true, "state": Connector.shared.pairing(id)]
         case "pair":
             do {
-                return ["ok": true, "name": try Connector.shared.pair(id, code: request["code"] as? String ?? "")]
+                let code = request["code"] as? String ?? ""
+                return ["ok": true, "name": try runBlocking { try await Connector.shared.pair(id, code: code) }]
             } catch {
                 return ["error": error.localizedDescription]
             }
@@ -49,15 +50,17 @@ enum PairingCommands {
 
 /// The code a TV shows, typed here: a small window that follows the pairing (allow on the TV, then the code), and
 /// the action that found the TV asking, done again once paired (as GNOME does with luchd's PairChanged).
-final class PairPrompt: NSObject {
+/// `@unchecked Sendable`: an AppKit window whose state is touched on the main thread only; its controls are made
+/// with `MainActor.assumeIsolated` because the class itself is not isolated.
+final class PairPrompt: NSObject, @unchecked Sendable {
     private var panel: NSPanel?
     /// The receiver the window is about, and its name.
     private var pairing: String?
     private var pairingName = ""
-    private let title = NSTextField(labelWithString: "")
-    private let message = NSTextField(wrappingLabelWithString: "")
-    private let field = NSTextField(string: "")
-    private let pairButton = NSButton(title: "Pair", target: nil, action: nil)
+    private let title = MainActor.assumeIsolated { NSTextField(labelWithString: "") }
+    private let message = MainActor.assumeIsolated { NSTextField(wrappingLabelWithString: "") }
+    private let field = MainActor.assumeIsolated { NSTextField(string: "") }
+    private let pairButton = MainActor.assumeIsolated { NSButton(title: "Pair", target: nil, action: nil) }
     /// id -> what to do again once paired.
     private var afterPairing: [String: () -> Void] = [:]
     /// ids whose code was just typed here: their outcome is told by the window itself.
@@ -67,7 +70,11 @@ final class PairPrompt: NSObject {
 
     func start() {
         Connector.shared.onPairChanged = { [weak self] id, state in
-            DispatchQueue.main.async { self?.changed(id, state) }
+            // The three words the window says, not the receiver's whole state: a dictionary is not Sendable.
+            let name = state["name"] as? String
+            let step = state["step"] as? String
+            let reason = state["reason"] as? String
+            DispatchQueue.main.async { self?.changed(id, name: name, step: step, reason: reason) }
         }
     }
 
@@ -76,9 +83,9 @@ final class PairPrompt: NSObject {
         afterPairing[id] = action
     }
 
-    private func changed(_ id: String, _ state: [String: Any]) {
-        let name = state["name"] as? String ?? id
-        switch state["step"] as? String {
+    private func changed(_ id: String, name stateName: String?, step: String?, reason: String?) {
+        let name = stateName ?? id
+        switch step {
         case "allow":
             show(id, name: name, text: "\(name): allow the connection on the TV, then type the code it shows here.",
                  code: false)
@@ -89,7 +96,7 @@ final class PairPrompt: NSObject {
         case "failed":
             if !typing.contains(id) {
                 afterPairing[id] = nil
-                show(id, name: name, text: state["reason"] as? String ?? "That did not work", code: false)
+                show(id, name: name, text: reason ?? "That did not work", code: false)
             }
         default:
             break
@@ -142,7 +149,7 @@ final class PairPrompt: NSObject {
         cancel.frame = NSRect(x: 156, y: 12, width: 90, height: 30)
         cancel.bezelStyle = .rounded
         cancel.keyEquivalent = "\u{1b}"
-        [title, message, field, pairButton, cancel].forEach(v.addSubview)
+        for view in [title, message, field, pairButton, cancel] { v.addSubview(view) }
         p.center()
         panel = p
         return p
@@ -158,7 +165,7 @@ final class PairPrompt: NSObject {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let failure: String?
             do {
-                try Connector.shared.pair(id, code: code)
+                try runBlocking { try await Connector.shared.pair(id, code: code) }
                 failure = nil
             } catch {
                 failure = error.localizedDescription
@@ -232,7 +239,9 @@ final class PairPrompt: NSObject {
 
 /// A notification for a receiver's new report; clicking it opens the issue to file, filled in. Also where a click on the
 /// update's notification lands.
-final class ReportNotices: NSObject, UNUserNotificationCenterDelegate {
+/// `@unchecked Sendable`: a notification delegate whose state is touched on the main thread and in the
+/// notification callbacks it receives.
+final class ReportNotices: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
     static let shared = ReportNotices()
     /// A click on "Luch 0.5.1 is available" (Updates.swift).
     var onUpdate: (() -> Void)?

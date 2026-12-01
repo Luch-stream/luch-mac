@@ -6,7 +6,7 @@
 import Foundation
 
 /// What the person chose and what was last seen, in `update.json` (Home.support), so a test instance keeps its own.
-public struct UpdateSettings: Codable, Equatable {
+public struct UpdateSettings: Codable, Equatable, Sendable {
     /// "Check for Updates Automatically": at launch and once a day.
     public var automatic = true
     public var lastCheck: Date?
@@ -39,10 +39,11 @@ public struct UpdateSettings: Codable, Equatable {
     }
 }
 
-public final class Updater {
+/// `@unchecked Sendable`: `state` is read and written under `lock`; `onChange` is set once, before the first check.
+public final class Updater: @unchecked Sendable {
     public static let gitHub = URL(string: "https://api.github.com/repos/Luch-stream/luch-mac/releases/latest")!
 
-    public enum State: Equatable {
+    public enum State: Equatable, Sendable {
         case idle
         case checking
         /// The newest there is, or no release at all yet (nil).
@@ -54,7 +55,7 @@ public final class Updater {
         case failed(String)
     }
 
-    public struct Config {
+    public struct Config: Sendable {
         public var feed: URL
         public var current: AppVersion
         /// The bundle id the update must have.

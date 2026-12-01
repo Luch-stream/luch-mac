@@ -13,7 +13,7 @@ public enum ProblemReport {
     /// This Mac's log taken, and asked of each receiver.
     public static let logKB = 1024
 
-    public struct Input {
+    public struct Input: Sendable {
         public var what: String
         /// "Hide addresses and names".
         public var hide: Bool
@@ -51,7 +51,7 @@ public enum ProblemReport {
         }
     }
 
-    public struct Result {
+    public struct Result: Sendable {
         public let file: URL
         /// A few lines for a chat: what happened, versions, devices.
         public let description: String
@@ -64,7 +64,7 @@ public enum ProblemReport {
     }
 
     /// The file's texts and what it is about, for "Send to the Developers".
-    public struct Facts {
+    public struct Facts: Sendable {
         public var what: String
         /// (name in the zip, text), about.txt first.
         public var texts: [(String, String)]
@@ -79,7 +79,7 @@ public enum ProblemReport {
     }
 
     /// This Mac: what it is and the names that tell whose it is.
-    public struct Machine {
+    public struct Machine: Sendable {
         public var os: String
         public var model: String
         public var names: [String]
@@ -104,16 +104,16 @@ public enum ProblemReport {
     }
 
     /// What one receiver gave.
-    struct Part {
+    struct Part: Sendable {
         let receiver: Receiver
-        var welcome: [String: Any]?
+        var welcome: WelcomePayload?
         var log: String?
         var note: String
     }
 
     /// Collects, writes and zips the report; the receivers are asked all at once, `ReceiverLogs.timeout` each.
-    public static func make(_ input: Input) throws -> Result {
-        let parts = collect(input)
+    public static func make(_ input: Input) async throws -> Result {
+        let parts = await collect(input)
         let red = Redactor()
         if input.hide {
             parts.forEach { red.keep(model: $0.receiver.model) }
@@ -122,7 +122,7 @@ public enum ProblemReport {
             red.hide(input.machine.home, as: "~")
             input.machine.user.forEach { red.hide($0, as: "User") }
             for p in parts {
-                red.receiver([p.receiver.name] + [p.welcome?["name"] as? String].compactMap { $0 })
+                red.receiver([p.receiver.name] + [p.welcome?.name].compactMap { $0 })
             }
             input.otherNames.forEach { red.receiver([$0]) }
         }
@@ -169,22 +169,23 @@ public enum ProblemReport {
 
     // MARK: - receivers
 
-    static func collect(_ input: Input) -> [Part] {
+    static func collect(_ input: Input) async -> [Part] {
         let rs = input.receivers
-        var parts = [Part?](repeating: nil, count: rs.count)
-        let lock = NSLock()
-        DispatchQueue.concurrentPerform(iterations: rs.count) { i in
-            let p = ask(rs[i], input)
-            lock.lock()
-            parts[i] = p
-            lock.unlock()
+        // Every receiver is asked at once, and the answers keep the list's order.
+        let asked = await withTaskGroup(of: (Int, Part).self) { group in
+            for (i, r) in rs.enumerated() {
+                group.addTask { (i, await ask(r, input)) }
+            }
+            var out: [(Int, Part)] = []
+            for await hit in group { out.append(hit) }
+            return out.sorted { $0.0 < $1.0 }.map(\.1)
         }
-        return parts.compactMap { $0 }
+        return asked
     }
 
     /// One receiver's welcome and log, or why not. Only a paired receiver is asked: an unpaired one would show a
     /// code (or Allow) on its TV, which a report must never do.
-    static func ask(_ r: Receiver, _ input: Input) -> Part {
+    static func ask(_ r: Receiver, _ input: Input) async -> Part {
         var part = Part(receiver: r, note: "")
         guard r.tlsPort > 0, input.connector.isPaired(r.id) else {
             part.note = "not paired with this Mac: its log is not asked for (that would ask on the TV)"
@@ -192,10 +193,10 @@ public enum ProblemReport {
         }
         let c: Connection
         do {
-            c = try input.connector.open(r, hello: ["t": "hello", "v": Int(Proto.version), "id": input.me.id,
-                                                    "name": input.me.name, "app": Proto.app,
-                                                    "want": [ReceiverLogs.mode, "reports"]],
-                                         mayPair: false)
+            c = try await input.connector.open(r, hello: HelloPayload(app: Proto.app, id: input.me.id,
+                                                                     name: input.me.name, v: Int(Proto.version),
+                                                                     want: [ReceiverLogs.mode, "reports"]),
+                                               mayPair: false)
         } catch ConnectError.pairingNeeded {
             part.note = "asks for pairing again (it forgot this Mac): its log is not asked for"
             return part
@@ -203,14 +204,27 @@ public enum ProblemReport {
             part.note = "did not answer: \(error.localizedDescription)"
             return part
         }
-        defer { c.channel.bye() }
-        part.welcome = c.welcome
-        guard (c.welcome["modes"] as? [String])?.contains(ReceiverLogs.mode) == true else {
+        let ctl = c.channel
+        let answered = await welcomeAndLog(c.welcome, ctl, r)
+        await ctl.bye()
+        return answered
+    }
+
+    /// What the receiver said in its welcome, and its log when it hands one over. The channel stays open: `ask` says
+    /// `bye` after.
+    private static func welcomeAndLog(_ first: Message, _ ctl: AsyncControlChannel, _ r: Receiver) async -> Part {
+        var part = Part(receiver: r, note: "")
+        guard case let .welcome(welcome) = first else {
+            part.note = "did not answer: not a welcome"
+            return part
+        }
+        part.welcome = welcome
+        guard (welcome.modes ?? []).contains(ReceiverLogs.mode) else {
             part.note = "its Luch cannot hand over its log yet (update it)"
             return part
         }
         do {
-            let l = try ReceiverLogs.fetch(c.channel, maxKB: logKB)
+            let l = try await ReceiverLogs.fetch(ctl, maxKB: logKB)
             part.log = l
             part.note = "log taken (\(max(1, l.utf8.count / 1024)) KB)"
         } catch {
@@ -245,11 +259,12 @@ public enum ProblemReport {
     }
 
     /// What a welcome says about the receiver: what it is and can do (its app list and volume are left out).
-    static func welcomeLines(_ w: [String: Any]) -> String {
-        var s = "   Android SDK \(json(w["sdk"])), decoders \(json(w["decoders"])), max \(json(w["max"]))\n"
-        s += "   modes \(json(w["modes"]))\n"
-        for key in ["hw", "bench", "limits", "sync", "input"] where w[key] != nil && !(w[key] is NSNull) {
-            s += "   \(key): \(json(w[key]))\n"
+    static func welcomeLines(_ w: WelcomePayload) -> String {
+        let fields = w.dictionary
+        var s = "   Android SDK \(json(fields["sdk"])), decoders \(json(fields["decoders"])), max \(json(fields["max"]))\n"
+        s += "   modes \(json(fields["modes"]))\n"
+        for key in ["hw", "bench", "limits", "sync", "input"] where fields[key] != nil && fields[key] != .null {
+            s += "   \(key): \(json(fields[key]))\n"
         }
         return s
     }
@@ -271,7 +286,7 @@ public enum ProblemReport {
         s += "What happened: \(what.isEmpty ? "-" : String(what.prefix(500)))\n"
         s += "This computer: \(input.app), \(input.machine.os), \(input.machine.model)\n"
         for p in parts {
-            let sdk = (p.welcome?["sdk"] as? NSNumber).map { ", Android SDK \($0)" } ?? ""
+            let sdk = p.welcome?.dictionary["sdk"]?.int.map { ", Android SDK \($0)" } ?? ""
             s += "\(p.receiver.name): \(p.receiver.model.isEmpty ? "?" : p.receiver.model)\(sdk), \(p.note)\n"
         }
         return s
@@ -289,13 +304,14 @@ public enum ProblemReport {
         }
     }
 
-    private static func json(_ v: Any?) -> String {
-        guard let v, !(v is NSNull) else { return "?" }
-        if let s = v as? String { return s }
-        if let d = try? JSONSerialization.data(withJSONObject: v, options: [.sortedKeys, .fragmentsAllowed, .withoutEscapingSlashes]) {
-            return String(decoding: d, as: UTF8.self)
-        }
-        return "\(v)"
+    /// A value of the welcome as JSON, for about.txt: a string as it is, anything else in JSON.
+    private static func json(_ v: JSONValue?) -> String {
+        guard let v, v != .null else { return "?" }
+        if let s = v.string { return s }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        guard let d = try? encoder.encode(v) else { return "?" }
+        return String(decoding: d, as: UTF8.self)
     }
 
     // MARK: - the file
@@ -335,7 +351,7 @@ public enum ProblemReport {
     }
 }
 
-public struct ReportError: Error, LocalizedError {
+public struct ReportError: Error, LocalizedError, Sendable {
     public let errorDescription: String?
     public init(_ why: String) { errorDescription = why }
 }

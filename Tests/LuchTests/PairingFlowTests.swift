@@ -27,7 +27,7 @@ final class PairingFlowTests: XCTestCase {
                  interfaceIndex: 0, port: 1, service: "tv", tlsPort: tv.port)
     }
 
-    let hello: [String: Any] = ["t": "hello", "v": 0, "id": "mac-1", "name": "Mac", "app": "test", "want": ["mirror", "reports"]]
+    let hello = HelloPayload(app: "test", id: "mac-1", name: "Mac", v: 0, want: ["mirror", "reports"])
 
     /// Waits for pairing to reach `step` (or fail).
     func waitFor(_ step: String) -> [String: Any] {
@@ -41,7 +41,7 @@ final class PairingFlowTests: XCTestCase {
     }
 
     func testTheCodeIsAskedForOnceThenThePinLetsIn() throws {
-        XCTAssertThrowsError(try connector.open(receiver, hello: hello)) { e in
+        XCTAssertThrowsError(try runBlocking { try await self.connector.open(self.receiver, hello: self.hello) }) { e in
             guard case let ConnectError.pairingNeeded(id, _, allowFirst) = e else { return XCTFail("\(e)") }
             XCTAssertEqual(id, "tv-1")
             XCTAssertFalse(allowFirst)
@@ -51,26 +51,27 @@ final class PairingFlowTests: XCTestCase {
         XCTAssertEqual(tv.messages.first?["v"] as? Int, 1)
         XCTAssertEqual(tv.messages.first?["pair"] as? Bool, true, "no pin yet: the hello asks to pair")
         XCTAssertEqual(connector.pairing("tv-1")["step"] as? String, "code")
-        XCTAssertThrowsError(try connector.open(receiver, hello: hello), "a code is waiting: nothing else connects")
+        XCTAssertThrowsError(try runBlocking { try await self.connector.open(self.receiver, hello: self.hello) }, "a code is waiting: nothing else connects")
 
-        XCTAssertEqual(try connector.pair("tv-1", code: "123 456"), "Living room TV")
+        XCTAssertEqual(try runBlocking { try await self.connector.pair("tv-1", code: "123 456") }, "Living room TV")
         XCTAssertEqual(Pins.fingerprint("tv-1", dir: dir), tv.certificate.fp, "the receiver's certificate is pinned")
         XCTAssertTrue(tv.isPaired(me.fp), "and the receiver pinned this Mac's")
         XCTAssertEqual(waitFor("paired")["step"] as? String, "paired")
         XCTAssertEqual(connector.paired().first?["name"] as? String, "Living room TV")
 
-        let c = try connector.open(receiver, hello: hello)
+        let c = try runBlocking { try await self.connector.open(self.receiver, hello: self.hello) }
         XCTAssertTrue(c.secure)
-        XCTAssertEqual(c.welcome["v"] as? Int, 1)
+        guard case let .welcome(welcome) = c.welcome else { return XCTFail("not a welcome: \(c.welcome.type)") }
+        XCTAssertEqual(welcome.v, 1)
         XCTAssertNil(tv.messages.last(where: { $0["t"] as? String == "hello" })?["pair"], "pinned: no pairing asked for")
-        c.channel.bye()
+        try? runBlocking { await c.channel.bye() }
     }
 
     /// A QR code's or the TV's sound's token goes into the next hello, once (PROTOCOL.md 1e).
     func testTheTokenGoesIntoOneHello() throws {
         var tokens = ["tv-1": "0badf00d"]
         connector.takeToken = { tokens.removeValue(forKey: $0) }
-        XCTAssertThrowsError(try connector.open(receiver, hello: hello))
+        XCTAssertThrowsError(try runBlocking { try await self.connector.open(self.receiver, hello: self.hello) })
         XCTAssertEqual(tv.messages.first?["token"] as? String, "0badf00d")
         XCTAssertTrue(tokens.isEmpty, "used up")
     }
@@ -83,35 +84,35 @@ final class PairingFlowTests: XCTestCase {
     }
 
     func testAWrongCodeIsRefusedAndNothingPinned() throws {
-        XCTAssertThrowsError(try connector.open(receiver, hello: hello))
-        XCTAssertThrowsError(try connector.pair("tv-1", code: "000000")) { e in
+        XCTAssertThrowsError(try runBlocking { try await self.connector.open(self.receiver, hello: self.hello) })
+        XCTAssertThrowsError(try runBlocking { try await self.connector.pair("tv-1", code: "000000") }) { e in
             XCTAssertEqual(e.localizedDescription, "wrong code: try again, Living room TV shows a new one")
         }
         XCTAssertNil(Pins.fingerprint("tv-1", dir: dir))
         XCTAssertEqual(waitFor("failed")["step"] as? String, "failed")
-        XCTAssertThrowsError(try connector.pair("tv-1", code: "123456")) { e in
+        XCTAssertThrowsError(try runBlocking { try await self.connector.pair("tv-1", code: "123456") }) { e in
             XCTAssertTrue(e.localizedDescription.contains("connect to it first"))
         }
     }
 
     func testTheTVMayAskItsViewersFirst() throws {
         tv.askFirst = true
-        XCTAssertThrowsError(try connector.open(receiver, hello: hello)) { e in
+        XCTAssertThrowsError(try runBlocking { try await self.connector.open(self.receiver, hello: self.hello) }) { e in
             guard case let ConnectError.pairingNeeded(_, _, allowFirst) = e else { return XCTFail("\(e)") }
             XCTAssertTrue(allowFirst)
             XCTAssertTrue(e.localizedDescription.contains("allow it on the TV, then enter the code it shows"))
         }
-        XCTAssertThrowsError(try connector.pair("tv-1", code: "123456")) { e in
+        XCTAssertThrowsError(try runBlocking { try await self.connector.pair("tv-1", code: "123456") }) { e in
             XCTAssertEqual(e.localizedDescription, "no code on the TV yet: allow the connection there first")
         }
         XCTAssertEqual(waitFor("code")["step"] as? String, "code")
-        try connector.pair("tv-1", code: "123456")
+        try runBlocking { try await self.connector.pair("tv-1", code: "123456") }
         XCTAssertNotNil(Pins.fingerprint("tv-1", dir: dir))
     }
 
     func testAnotherCertificateUnderAPairedIDIsRefused() throws {
         try Pins.pin("tv-1", fp: [UInt8](repeating: 1, count: 32), name: "Living room TV", dir: dir)
-        XCTAssertThrowsError(try connector.open(receiver, hello: hello)) { e in
+        XCTAssertThrowsError(try runBlocking { try await self.connector.open(self.receiver, hello: self.hello) }) { e in
             XCTAssertTrue(e.localizedDescription.contains("not the certificate this receiver was paired with"))
             XCTAssertTrue(e.localizedDescription.contains("`luchctl forget tv-1`"))
         }
@@ -121,7 +122,7 @@ final class PairingFlowTests: XCTestCase {
         try Pins.pin("tv-1", fp: tv.certificate.fp, name: "Living room TV", dir: dir)
         var r = receiver
         r.tlsPort = 0
-        XCTAssertThrowsError(try connector.open(r, hello: hello)) { e in
+        XCTAssertThrowsError(try runBlocking { try await self.connector.open(r, hello: self.hello) }) { e in
             XCTAssertTrue(e.localizedDescription.contains("was paired but now offers no encryption"))
         }
     }
@@ -130,8 +131,8 @@ final class PairingFlowTests: XCTestCase {
     func testReportsAreKeptAndTaken() throws {
         let id = "3f0c2a8e-9d1b-4c7e-8a55-0b6f2d9e1c47"
         tv.reports = [["id": id, "kind": "crash", "time": 1, "count": 1, "what": "IllegalStateException"]]
-        XCTAssertThrowsError(try connector.open(receiver, hello: hello), "the code first")
-        try connector.pair("tv-1", code: "123456")
+        XCTAssertThrowsError(try runBlocking { try await self.connector.open(self.receiver, hello: self.hello) }, "the code first")
+        try runBlocking { try await self.connector.pair("tv-1", code: "123456") }
         let told = expectation(description: "a new report is told about")
         Reports.onNew = { r, name in
             XCTAssertEqual(r["receiver_model"] as? String, "Acme Box")
@@ -139,13 +140,13 @@ final class PairingFlowTests: XCTestCase {
             told.fulfill()
         }
         defer { Reports.onNew = nil }
-        let c = try connector.open(receiver, hello: hello)
+        let c = try runBlocking { try await self.connector.open(self.receiver, hello: self.hello) }
         wait(for: [told], timeout: 5)
         let until = Date().addingTimeInterval(3)
         while Date() < until, !tv.messages.contains(where: { $0["t"] as? String == "reports_taken" }) { usleep(50_000) }
         XCTAssertEqual(tv.messages.last(where: { $0["t"] as? String == "reports_taken" })?["ids"] as? [String], [id])
         XCTAssertEqual(Reports.list(base: dir).count, 1)
-        c.channel.bye()
+        try? runBlocking { await c.channel.bye() }
     }
 
     /// A session with a paired receiver: its media key from `ready`, every datagram sealed (sound only here, the
@@ -177,8 +178,8 @@ final class PairingFlowTests: XCTestCase {
         options.soundOnly = true
         options.synthetic = true
         let engine = Engine(options: options)
-        try engine.start(receiver: receiver)
-        defer { engine.stop(reason: "test") }
+        try runBlocking { try await engine.start(receiver: self.receiver) }
+        defer { try? runBlocking { await engine.stop(reason: "test") } }
 
         var b = [UInt8](repeating: 0, count: 2048)
         let n = recv(udp, &b, b.count, 0)

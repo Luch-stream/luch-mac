@@ -20,14 +20,18 @@ extension Preferences {
 }
 
 /// The app's one AutoReports, nil in a build that sends reports nowhere.
-private(set) var autoReports: AutoReports?
+/// `nonisolated(unsafe)`: the main thread only — made once at launch, read by the menu, the local API (which hops to
+/// main) and AppKit's exception report, which is on the main thread.
+nonisolated(unsafe) private(set) var autoReports: AutoReports?
 
 /// This Mac's and its user's names, read at launch (SystemConfiguration's, which never waits for the network as
 /// Host.current() may).
-private var ownNames: [String] = []
+/// `nonisolated(unsafe)`, as are `knownNames` and `namesRead`: written once at launch and in `updateHiddenNames`,
+/// which the menu calls on the main thread.
+nonisolated(unsafe) private var ownNames: [String] = []
 /// The receivers paired and met before, read at most once a minute.
-private var knownNames: [String] = []
-private var namesRead = Date.distantPast
+nonisolated(unsafe) private var knownNames: [String] = []
+nonisolated(unsafe) private var namesRead = Date.distantPast
 
 extension AppDelegate {
     static let autoReportCommands: Set<String> = ["auto_reports"]

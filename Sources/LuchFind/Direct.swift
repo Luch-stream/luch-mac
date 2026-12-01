@@ -218,8 +218,9 @@ public final class Direct {
         -> (answer: DirectAnswer, id: String, name: String, done: () -> Void) {
         var id = fullID(h.card.id) ?? h.card.id
         var tv = tv
-        let hello: [String: Any] = ["t": "hello", "v": Int(Proto.version), "id": me.id, "name": me.name,
-                                    "app": Proto.app, "want": ["direct"], "via": "ble"]
+        var hello = HelloPayload(app: Proto.app, id: me.id, name: me.name, v: Int(Proto.version), want: ["direct"])
+        // Over the air, and not a probe: the receiver is asked on the TV for it (PROTOCOL.md 1e).
+        hello.extra["via"] = .string("ble")
         for attempt in 0..<2 {
             set("bluetooth", "connecting to \(tv) over Bluetooth")
             let channel = try channels.open(h, timeout: 20)
@@ -238,7 +239,9 @@ public final class Direct {
                              interfaceIndex: 0, port: 0, service: "ble", tlsPort: bridge.port)
             let conn: Connection
             do {
-                conn = try connector.open(r, hello: hello, timeout: Direct.connectTimeout)
+                let connector = self.connector
+                let asked = hello
+                conn = try runBlocking { try await connector.open(r, hello: asked, timeout: Direct.connectTimeout) }
             } catch ConnectError.pairingNeeded(let pairID, _, _) where attempt == 0 {
                 // The code goes through the app's window or `luchctl pair`; the pairing runs on this channel.
                 set("pairing", "\(tv) asks for pairing: enter the code it shows", id: pairID)
@@ -250,22 +253,29 @@ public final class Direct {
                 throw error
             }
             let ctl = conn.channel
+            guard case let .welcome(welcome) = conn.welcome else {
+                close()
+                throw FindError("\(tv) answered something else than a welcome")
+            }
             // Paired before its whole id was known: the pin goes where later connections look.
-            if let whole = conn.welcome["id"] as? String, !whole.isEmpty, whole != id {
+            if let whole = welcome.id, !whole.isEmpty, whole != id {
                 do { try connector.repin(from: id, to: whole) } catch { log("direct: keeping the pairing: \(error.localizedDescription)") }
                 id = whole
             }
-            tv = conn.welcome["name"] as? String ?? tv
+            tv = welcome.name ?? tv
             set("asking", "asking \(tv): allow it on the TV")
-            let offered = (conn.welcome["modes"] as? [String])?.contains("direct") ?? true
+            let offered = welcome.modes?.contains("direct") ?? true
             do {
-                let answer = try DirectAnswer.ask(ctl, tv: tv, offered: offered, timeout: Direct.allowWait)
+                let asked = tv
+                let answer = try runBlocking {
+                    try await DirectAnswer.ask(ctl, tv: asked, offered: offered, timeout: Direct.allowWait)
+                }
                 return (answer, id, tv, {
-                    ctl.bye()
+                    try? runBlocking { await ctl.bye() }
                     close()
                 })
             } catch {
-                ctl.bye()
+                try? runBlocking { await ctl.bye() }
                 close()
                 throw error
             }

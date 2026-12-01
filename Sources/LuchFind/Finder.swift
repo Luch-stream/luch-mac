@@ -460,7 +460,8 @@ public final class Finder {
         if let adv = (r["ble"] as? String).flatMap(parseHex) {
             do {
                 let relays = list().filter { $0.id != id }
-                let by = try WakeRelay.ask(relays, data: adv, holdMs: Finder.holdMs, me: me)
+                let me = self.me
+                let by = try runBlocking { try await WakeRelay.ask(relays, data: adv, holdMs: Finder.holdMs, me: me) }
                 log("wake: \(by) sent the remote's signal")
                 tried.append("ble")
             } catch {

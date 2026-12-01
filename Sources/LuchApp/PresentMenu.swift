@@ -5,11 +5,12 @@ import AppKit
 import LuchEngine
 import LuchNet
 import LuchPresent
+import LuchProto
 import UniformTypeIdentifiers
 
 extension AppDelegate {
     /// `engine(id)`: the mirroring session to that receiver, if this Mac mirrors to it (asked on the main thread).
-    func setUpPresenting(engine: @escaping (String) -> Engine?) {
+    func setUpPresenting(engine: @escaping @Sendable (String) -> Engine?) {
         caster.presenter.onChange = { [weak self] in self?.caster.onChange?() }
         // Banners back on if a crash left them off, and back on when the app quits mid-session.
         DispatchQueue.global(qos: .utility).async { _ = Quiet.shared }
@@ -18,7 +19,7 @@ extension AppDelegate {
         caster.presenter.mirrorSend = { id, m in
             let e = Thread.isMainThread ? engine(id) : DispatchQueue.main.sync { engine(id) }
             guard let e, e.streaming, !e.options.soundOnly else { return false }
-            _ = e.send(m)
+            _ = try? runBlocking { await e.send(m) }
             return true
         }
     }
@@ -57,15 +58,18 @@ extension AppDelegate {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
             let response = self.caster.run(["cmd": "present", "file": file.path], on: r)
+            // Only the two answers cross to the main thread: the response itself is not Sendable.
+            let viewURL = (response["url"] as? String).flatMap(URL.init(string:))
+            let error = response["error"] as? String
             DispatchQueue.main.async {
-                if let url = (response["url"] as? String).flatMap(URL.init(string:)) {
-                    NSWorkspace.shared.open(url)
+                if let viewURL {
+                    NSWorkspace.shared.open(viewURL)
                 } else {
-                    ShownFailure.report("present", (response["error"] as? String ?? "could not present")
+                    ShownFailure.report("present", (error ?? "could not present")
                         .replacingOccurrences(of: file.lastPathComponent, with: "<file>"))
                     let alert = NSAlert()
                     alert.messageText = r.name
-                    alert.informativeText = response["error"] as? String ?? "could not present \(file.lastPathComponent)"
+                    alert.informativeText = error ?? "could not present \(file.lastPathComponent)"
                     NSApp.activate(ignoringOtherApps: true)
                     alert.runModal()
                 }

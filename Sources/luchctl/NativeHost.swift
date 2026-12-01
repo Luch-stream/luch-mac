@@ -107,7 +107,8 @@ enum NativeHost {
         }
     }
 
-    private static var browserGateway: BrowserGateway?
+    /// Guarded by `watchLock`.
+    nonisolated(unsafe) private static var browserGateway: BrowserGateway?
 
     /// The gateway for casts through the browser, started with the first of them.
     static func gateway() throws -> BrowserGateway {
@@ -121,7 +122,8 @@ enum NativeHost {
     }
 
     /// Receivers something was cast to: their state is followed (the local socket answers, it does not call back).
-    private static var watched: Set<String> = []
+    /// Guarded by `watchLock`.
+    nonisolated(unsafe) private static var watched: Set<String> = []
     private static let watchLock = NSLock()
 
     static func run() -> Never {

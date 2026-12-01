@@ -13,7 +13,31 @@ public enum Reports {
     private static let lock = NSLock()
 
     /// New reports came from the receiver named: the newest of them (the app shows it). Called on any thread.
-    public static var onNew: ((_ report: [String: Any], _ receiver: String) -> Void)?
+    /// Read and written under `lock`; the network thread reads it once per report.
+    public static var onNew: ((_ report: [String: Any], _ receiver: String) -> Void)? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return onNewHandler
+        }
+        set {
+            lock.lock()
+            onNewHandler = newValue
+            // A report seen before the app listened waits for the handler; hand it over now, in the order it came.
+            let waiting = newValue == nil ? [] : waitingReports
+            if newValue != nil { waitingReports.removeAll() }
+            lock.unlock()
+            guard let newValue else { return }
+            for w in waiting { newValue(w.report, w.receiver) }
+        }
+    }
+
+    nonisolated(unsafe) private static var onNewHandler: ((_ report: [String: Any], _ receiver: String) -> Void)?
+
+    /// How many reports wait for a listener; beyond this the oldest are dropped.
+    static let waitingLimit = 16
+    /// Reports seen while there was no listener yet, oldest first, one per report id (guarded by `lock`).
+    nonisolated(unsafe) private static var waitingReports: [(report: [String: Any], receiver: String)] = []
 
     public static func directory(_ base: URL = supportDirectory()) -> URL {
         let d = base.appendingPathComponent("reports", isDirectory: true)
@@ -111,15 +135,59 @@ public enum Reports {
         }.joined()
     }
 
+    /// Tells the listener about a report, or keeps it until there is one: the app sets `onNew` after it connects,
+    /// and a report seen before that is not lost. Called on any thread; the listener runs outside `lock`.
+    static func tell(_ report: [String: Any], from receiver: String) {
+        lock.lock()
+        let handler = onNewHandler
+        if handler == nil {
+            // One entry per report id, the newest data winning; the queue keeps the last `waitingLimit` only.
+            if let id = report["id"] as? String, !id.isEmpty {
+                waitingReports.removeAll { $0.report["id"] as? String == id }
+            }
+            waitingReports.append((report, receiver))
+            if waitingReports.count > waitingLimit {
+                waitingReports.removeFirst(waitingReports.count - waitingLimit)
+            }
+        }
+        lock.unlock()
+        handler?(report, receiver)
+    }
+
     /// A control channel's `reports` message: kept, answered, and the newest new one told about.
-    static func take(_ msg: [String: Any], from receiver: Receiver, on ctl: ControlChannel, base: URL) {
-        let items = msg["items"] as? [[String: Any]] ?? []
-        let (ids, new) = store(model: receiver.model, items: items, base: base)
-        if !ids.isEmpty { ctl.send(["t": "reports_taken", "ids": ids]) }
+    static func take(_ msg: Message, from receiver: Receiver, on ctl: AsyncControlChannel, base: URL) async {
+        guard case let .reports(payload) = msg else { return }
+        let (ids, new) = store(model: receiver.model, items: payload.items ?? [], base: base)
+        if !ids.isEmpty { await ctl.send(.reportsTaken(ReportsTakenPayload(ids: ids))) }
         guard new > 0 else { return }
         log("\(receiver.name): \(new) new report(s), see `luchctl reports`")
         if let last = list(base: base).last(where: { ids.contains($0["id"] as? String ?? "") }) {
-            onNew?(last, receiver.name)
+            tell(last, from: receiver.name)
         }
+    }
+
+    /// Keeps the reports of a typed `reports` message (the model's own fields, and `receiver_model` as the
+    /// receiver's); the same file and the same answer as `store(model:items:)`.
+    public static func store(model: String, items: [ReportItem],
+                             base: URL = supportDirectory()) -> (ids: [String], new: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        let d = directory(base)
+        var ids: [String] = []
+        var new = 0
+        for item in items {
+            guard let id = item.id, validID(id) else { continue }
+            let path = d.appendingPathComponent(id + ".json")
+            if !FileManager.default.fileExists(atPath: path.path) {
+                var kept = item
+                kept.extra["receiver_model"] = .string(model)
+                guard let data = try? JSONEncoder().encode(kept), (try? data.write(to: path)) != nil else {
+                    continue // not kept: let the receiver offer it again
+                }
+                new += 1
+            }
+            ids.append(id)
+        }
+        return (ids, new)
     }
 }

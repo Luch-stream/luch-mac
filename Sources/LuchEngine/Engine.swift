@@ -152,7 +152,7 @@ public struct MirrorOptions {
     }
 }
 
-public struct SessionStats {
+public struct SessionStats: Sendable {
     public var fps: Double
     public var mbps: Double
     public var hostMs: Double
@@ -235,7 +235,10 @@ final class Flag {
     func take() -> Bool { lock.lock(); defer { lock.unlock() }; let v = value; value = false; return v }
 }
 
-public final class Engine {
+/// `@unchecked Sendable`: a session object used from several queues — capture callbacks, the
+/// control channel, timers. The state that crosses those queues is either locked or confined to one
+/// queue; an actor would put `await` into the per-frame path, which the plan forbids.
+public final class Engine: @unchecked Sendable {
     public private(set) var options: MirrorOptions
     /// CLI exits the process on stop; the menu-bar app will keep running instead.
     public var terminateOnStop = false
@@ -258,7 +261,9 @@ public final class Engine {
     /// The receiver's input may drive this Mac once the person allows it (PROTOCOL.md 4i); nil: never asked.
     public var input: InputControl?
 
-    private var control: ControlChannel?
+    private var control: AsyncControlChannel?
+    /// The channel's events, one task for the session.
+    private var events: Task<Void, Never>?
     private var videoTx: UdpSender?
     private var audioTx: UdpSender?
     private var encoder: VideoEncoder?
@@ -275,7 +280,7 @@ public final class Engine {
     private var lastAU: (data: Data, flags: PacketFlags, hostLat: UInt16)?
     private var lastSentAt = Date.distantPast
     private var basePTS: CMTime?
-    private var receiverStats: [String: Any] = [:]
+    private var receiverStats = StatsPayload()
     /// Device fields are event-driven on the receiver: they arrive only when something changes.
     private var deviceBattery: Int?
     private var deviceCharging: Bool?
@@ -309,39 +314,44 @@ public final class Engine {
 
     // MARK: - lifecycle
 
-    public func start(receiver r: Receiver) throws {
+    public func start(receiver r: Receiver) async throws {
         self.receiver = r
         warmth = options.warmth
         let identity = senderIdentity()
         // TLS and pairing when the receiver offers them (Connector); fails with "asks for pairing" while a code waits.
         let want = ["mirror", "reports"] + (input == nil ? [] : [InputControl.want])
-        let connection = try Connector.shared.open(r, hello: ["t": "hello", "v": Int(Proto.version), "id": identity.id,
-                                                              "name": identity.name, "app": Proto.app, "want": want])
+        let connection = try await Connector.shared.open(r, hello: HelloPayload(app: Proto.app, id: identity.id,
+                                                                              name: identity.name,
+                                                                              v: Int(Proto.version), want: want))
         let ctl = connection.channel
         control = ctl
-        ctl.onEvent = { [weak self] msg in self?.handle(msg) }
-        let welcome = connection.welcome
-        guard let caps = ReceiverCaps(welcome: welcome) else { throw EngineError.noWelcome }
+        // The session's events: one task for the channel, started before anything else is sent on it.
+        let stream = await ctl.eventStream()
+        events = Task { [weak self] in
+            for await event in stream { await self?.handle(event) }
+        }
+        guard case let .welcome(welcome) = connection.welcome else { throw EngineError.noWelcome }
+        guard let caps = ReceiverCaps(welcome: connection.welcome) else { throw EngineError.noWelcome }
         log(caps.describe())
         input?.welcome(welcome, name: caps.name)
         self.caps = caps
         if options.soundOnly {
-            try startSound(ctl, caps: caps, receiver: r)
+            try await startSound(ctl, caps: caps, receiver: r)
             return
         }
-        try begin(ctl, caps: caps, receiver: r)
+        try await begin(ctl, caps: caps, receiver: r)
     }
 
     /// Changes how this Mac's screen is shown (as it is, at the TV's mode, or extended) while the session runs:
     /// a new start on the same connection, which the receiver takes as the same sender's, so nobody is asked to
     /// Allow again and the TV keeps its screen up.
     public func switchScreen(extend: Bool, ultra: UltraPriority?, window: CGWindowID? = nil,
-                             displayID: CGDirectDisplayID? = nil) throws {
+                             displayID: CGDirectDisplayID? = nil) async throws {
         guard running, !stopping, !options.soundOnly, let ctl = control, let caps, let r = receiver else {
             throw EngineError.noReady
         }
         log("switching the screen: \(ultra.map { "at the TV's mode, " + $0.rawValue } ?? (extend ? "extended" : window != nil ? "one window" : "as it is"))")
-        tearDownMedia()
+        await tearDownMedia()
         options.extend = extend
         options.ultra = ultra
         options.window = window
@@ -349,25 +359,22 @@ public final class Engine {
         // Stopped meanwhile (the menu, while a turned phone's screen was being made again): nothing more is made,
         // and what was is taken down, this Mac's screen back to its own.
         guard !stopping else { return }
-        defer {
-            if stopping { tearDownMedia() }
+        do {
+            try await begin(ctl, caps: caps, receiver: r)
+        } catch {
+            if stopping { await tearDownMedia() }
+            throw error
         }
-        try begin(ctl, caps: caps, receiver: r)
+        if stopping { await tearDownMedia() }
     }
 
     /// Everything of one picture's pipeline, the connection left open.
-    private func tearDownMedia() {
+    private func tearDownMedia() async {
         input?.ended()
         stopTimers()
         watcher?.stop()
         watcher = nil
-        let done = DispatchSemaphore(value: 0)
-        let capture = self.capture
-        Task {
-            await capture?.stop()
-            done.signal()
-        }
-        _ = done.wait(timeout: .now() + 2)
+        await capture?.stop()
         self.capture = nil
         encoder = nil
         videoTx = nil
@@ -384,14 +391,14 @@ public final class Engine {
     }
 
     /// The picture: the plan, the screen to capture, the start, then capture, encoder and sockets.
-    private func begin(_ ctl: ControlChannel, caps: ReceiverCaps, receiver r: Receiver) throws {
+    private func begin(_ ctl: AsyncControlChannel, caps: ReceiverCaps, receiver r: Receiver) async throws {
         var planned = options
         // A screen of the TV's own takes the TV's shape: nothing to crop or fit. A window is fitted into it.
         if planned.extend || planned.window != nil { planned.sizeMode = .client }
-        turnLock.lock()
-        let standing = upright
-        madeUpright = standing
-        turnLock.unlock()
+        let standing = locked(turnLock) { () -> Bool in
+            madeUpright = upright
+            return upright
+        }
         // A phone's or tablet's screen of its own is made for its density, whatever the priority: the panel's modes
         // would give a desktop at a third of the size of the phone's own apps.
         let handheld = options.extend || options.ultra != nil ? UltraMode.handheld(caps: caps, portrait: standing) : nil
@@ -450,28 +457,25 @@ public final class Engine {
             }
         }
 
-        var start: [String: Any] = ["t": "start", "mode": "mirror",
-                                    "video": ["codec": plan.codec.rawValue, "width": plan.width,
-                                              "height": plan.height, "fps": plan.fps]]
+        var start = StartPayload(mode: "mirror")
         // No "operating_rate": on a Horizon 20 Pro (MediaTek) it made the picture ~100 ms later than luchd's,
         // which does not send it (measured with the latency lab: 10-11 refreshes against 4).
-        if options.operatingRate, var video = start["video"] as? [String: Any] {
-            video["operating_rate"] = true
-            start["video"] = video
-        }
+        start.video = StartVideoPayload(codec: plan.codec.rawValue, width: plan.width, height: plan.height,
+                                        fps: plan.fps, operating_rate: options.operatingRate ? true : nil)
         // Raw PCM for a receiver without an Opus decoder, in frames of at most 5 ms (one datagram each).
         let pcm = caps.audioCodec == OpusAudio.pcmCodec
         let frameMs = pcm ? min(options.audioFrameMs, 5) : options.audioFrameMs
         if plan.audio, let audio = options.audioMode.startBlock(limits: caps.limits, frameMs: frameMs,
                                                                 codec: caps.audioCodec ?? OpusAudio.opusCodec) {
-            start["audio"] = audio
+            start.audio = audio
         }
-        Proto.watchDevice(&start, options.watchDevice)
-        let ready = try startWhenAllowed(ctl, start)
-        guard let videoPort = (ready["video_port"] as? NSNumber)?.uint16Value, videoPort > 0 else {
+        // Sent only when asked for: the receiver keeps a badge fresh for it (PROTOCOL.md 5).
+        if options.watchDevice { start.watch_device = true }
+        let ready = try await startWhenAllowed(ctl, .start(start))
+        guard let videoPort = ready.video_port.map({ UInt16(truncatingIfNeeded: $0) }), videoPort > 0 else {
             throw EngineError.noReady
         }
-        log("ready: video port \(videoPort), audio port \(ready["audio_port"] ?? 0)")
+        log("ready: video port \(videoPort), audio port \(ready.audio_port ?? 0)")
 
         // Over TLS the receiver gives this session's media key: every frame is sealed with it (PROTOCOL.md 4).
         let seal = try MediaSeal.key(ready: ready).flatMap { MediaSeal(key: $0) }
@@ -480,7 +484,7 @@ public final class Engine {
             throw EngineError.socket
         }
         videoTx = vtx
-        if plan.audio, let audioPort = (ready["audio_port"] as? NSNumber)?.uint16Value, audioPort > 0 {
+        if plan.audio, let audioPort = ready.audio_port.map({ UInt16(truncatingIfNeeded: $0) }), audioPort > 0 {
             audioTx = UdpSender.open(kind: .audio, ip: r.address, port: audioPort,
                                      interfaceIndex: r.interfaceIndex, dscp: 48, seal: seal)
         } else if plan.audio {
@@ -502,23 +506,24 @@ public final class Engine {
 
         running = true
         streaming = true
-        try startMedia()
+        try await startMedia()
         let frame = CGSize(width: plan.width, height: plan.height)
         input?.started(video: vtx, geometry: { [weak self] in InputGeometry.of(self?.capture?.shown, frame: frame) },
-                       send: { ctl.send($0) })
+                       send: { message in Task { await ctl.send(message) } })
         startTimers()
         watchNowPlaying()
         log("streaming; Ctrl-C to stop")
     }
 
     /// Sound only: an `audio` block and no `video`; the receiver shows what plays instead of a picture.
-    private func startSound(_ ctl: ControlChannel, caps: ReceiverCaps, receiver r: Receiver) throws {
+    private func startSound(_ ctl: AsyncControlChannel, caps: ReceiverCaps, receiver r: Receiver) async throws {
         guard caps.modes.contains("audio"), caps.hasOpus else { throw EngineError.noSoundOnly }
-        var start: [String: Any] = ["t": "start", "mode": "audio",
-            "audio": ["codec": "audio/opus", "rate": 48_000, "channels": 2, "frame_ms": options.audioFrameMs]]
-        Proto.watchDevice(&start, options.watchDevice)
-        let ready = try startWhenAllowed(ctl, start)
-        guard let port = (ready["audio_port"] as? NSNumber)?.uint16Value, port > 0 else {
+        var start = StartPayload(audio: StartAudioPayload(codec: "audio/opus", rate: 48_000, channels: 2,
+                                                          frame_ms: options.audioFrameMs),
+                                 mode: "audio")
+        if options.watchDevice { start.watch_device = true }
+        let ready = try await startWhenAllowed(ctl, .start(start))
+        guard let port = ready.audio_port.map({ UInt16(truncatingIfNeeded: $0) }), port > 0 else {
             throw EngineError.noReady
         }
         log("ready: sound only, audio port \(port)")
@@ -535,7 +540,7 @@ public final class Engine {
         wireAudio()
         running = true
         streaming = true
-        try startMedia()
+        try await startMedia()
         startTimers()
         watchNowPlaying()
         log("playing sound on \(caps.name); Ctrl-C to stop")
@@ -547,15 +552,16 @@ public final class Engine {
     /// Sends `start` until the receiver takes it. A receiver that asks its person about this sender answers
     /// not_allowed until they press Allow, and says nothing when they do, so the start is sent again every 1.5 s for
     /// a minute; Deny closes the connection.
-    private func startWhenAllowed(_ ctl: ControlChannel, _ start: [String: Any]) throws -> [String: Any] {
+    private func startWhenAllowed(_ ctl: AsyncControlChannel, _ start: Message) async throws -> ReadyPayload {
         let until = Date().addingTimeInterval(60)
         var told = false
         while Date() < until {
-            ctl.send(start)
-            guard let r = ctl.waitForAny(["ready", "error"], timeout: 5) else { throw EngineError.noReady }
-            if r["t"] as? String == "ready" { return r }
-            let detail = r["detail"] as? String ?? r["code"] as? String ?? "refused"
-            guard r["code"] as? String == "not_allowed", !detail.contains("refused") else {
+            await ctl.send(start)
+            guard let r = await ctl.waitFor(["ready", "error"], timeout: 5) else { throw EngineError.noReady }
+            if case let .ready(ready) = r { return ready }
+            guard case let .error(e) = r else { throw EngineError.noReady }
+            let detail = e.detail ?? e.code ?? "refused"
+            guard e.code == "not_allowed", !detail.contains("refused") else {
                 throw EngineError.refused(detail)
             }
             if !told {
@@ -563,8 +569,8 @@ public final class Engine {
                 log("waiting for Allow on the TV")
                 onWaitingForAllow?()
             }
-            Thread.sleep(forTimeInterval: 1.5)
-            if ctl.isClosed { throw EngineError.refused("refused on the TV") }
+            try? await Task.sleep(for: .seconds(1.5))
+            if await ctl.isClosed { throw EngineError.refused("refused on the TV") }
         }
         throw EngineError.refused("nobody pressed Allow on the TV")
     }
@@ -576,34 +582,28 @@ public final class Engine {
         signal(SIGPIPE, SIG_IGN)
         signal(SIGINT, SIG_IGN)
         let sigint = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
-        sigint.setEventHandler { [weak self] in self?.stop(reason: "SIGINT") }
+        sigint.setEventHandler { [weak self] in Task { await self?.stop(reason: "SIGINT") } }
         sigint.resume()
         if options.seconds > 0 {
             DispatchQueue.main.asyncAfter(deadline: .now() + options.seconds) { [weak self] in
-                self?.stop(reason: "timer \(self?.options.seconds ?? 0) s")
+                Task { await self?.stop(reason: "timer \(self?.options.seconds ?? 0) s") }
             }
         }
         RunLoop.main.run()
         sigint.cancel()
     }
 
-    public func stop(reason: String) {
+    public func stop(reason: String) async {
         guard running, !stopping else { return }
         stopping = true
         log("finishing: \(reason)")
-        control?.send(["t": "stop"])
-        control?.bye()
+        await control?.send(.stop(StopPayload()))
+        await control?.bye()
         input?.ended()
         stopTimers()
         watcher?.stop()
         watcher = nil
-        let done = DispatchSemaphore(value: 0)
-        let capture = self.capture
-        Task {
-            await capture?.stop()
-            done.signal()
-        }
-        _ = done.wait(timeout: .now() + 2)
+        await capture?.stop()
         // Only once nothing captures it: this Mac's screen first, then the windows on the TV's go back to it.
         displayMirror = nil
         virtualScreen = nil
@@ -618,9 +618,9 @@ public final class Engine {
     /// A control message to the receiver of the running session: the latency lab's flag, an offset, and pointer, ink
     /// and blank (PROTOCOL.md 4h), which only the sender of what is shown may draw.
     @discardableResult
-    public func send(_ message: [String: Any]) -> Bool {
+    public func send(_ message: Message) async -> Bool {
         guard running, !stopping, let control else { return false }
-        return control.send(message)
+        return await control.send(message)
     }
 
     // MARK: - wiring
@@ -656,7 +656,7 @@ public final class Engine {
         }
     }
 
-    private func startMedia() throws {
+    private func startMedia() async throws {
         if options.synthetic && options.soundOnly {
             // Silence at the real pace: the whole path runs and nothing is heard.
             let ms = options.audioFrameMs
@@ -709,44 +709,35 @@ public final class Engine {
             self.audio?.push(sampleBuffer)
         }
         capture.onStop = { [weak self] why in
-            self?.stop(reason: "capture: \(why)")
+            Task { await self?.stop(reason: "capture: \(why)") }
         }
 
-        let started = DispatchSemaphore(value: 0)
-        var failure: Error?
         let audio = (options.soundOnly || (plan?.audio ?? options.audio)) && audioTx != nil
         // ScreenCaptureKit hands out sound only from a screen stream; for sound only it is a tiny one, unused.
         let size = options.soundOnly ? (w: 64, h: 36, fps: 1)
             : (w: plan?.width ?? options.width, h: plan?.height ?? options.height, fps: plan?.fps ?? options.fps)
-        Task {
-            do {
-                try await capture.start(displayIndex: options.display,
-                                        displayID: self.virtualScreen?.displayID ?? options.displayID,
-                                        windowID: options.window, width: size.w, height: size.h,
-                                        fps: size.fps, audio: audio, fit: options.fit)
-            } catch {
-                failure = error
-            }
-            started.signal()
-        }
-        started.wait()
-        if let failure {
-            log("capture failed: \(failure.localizedDescription)")
+        do {
+            try await capture.start(displayIndex: options.display,
+                                    displayID: self.virtualScreen?.displayID ?? options.displayID,
+                                    windowID: options.window, width: size.w, height: size.h,
+                                    fps: size.fps, audio: audio, fit: options.fit)
+        } catch {
+            log("capture failed: \(error.localizedDescription)")
             self.capture = nil
-            control?.send(["t": "stop"])
-            throw failure
+            await control?.send(.stop(StopPayload()))
+            throw error
         }
     }
 
     private func watchNowPlaying() {
         guard options.nowPlaying else { return }
         let w = NowPlayingWatcher()
-        w.onChange = { [weak self] info in self?.tell(info) }
+        w.onChange = { [weak self] info in Task { await self?.tell(info) } }
         if w.start() { watcher = w }
     }
 
     /// Sends what plays; a new cover is shared once and its link reused while it stays.
-    private func tell(_ info: NowPlayingInfo) {
+    private func tell(_ info: NowPlayingInfo) async {
         guard running, let control, let receiver else { return }
         var link: String?
         if let art = info.art {
@@ -755,34 +746,48 @@ public final class Engine {
             }
             link = artLink?.link
         }
-        control.send(info.message(art: link))
+        await control.send(info.message(art: link))
     }
 
     // MARK: - events
 
-    private func handle(_ msg: [String: Any]) {
+    private func handle(_ event: ControlEvent) async {
+        switch event {
+        case let .message(msg):
+            await handle(msg)
+        case .reports:
+            // Taken by the connector, as they come (Reports.take).
+            break
+        case .closed:
+            // As before: a closed channel is not a stop of its own — the missing stats end the session.
+            break
+        }
+    }
+
+    private func handle(_ msg: Message) async {
         if input?.handle(msg) == true { return }
-        switch msg["t"] as? String ?? "" {
-        case "keyframe":
+        switch msg {
+        case .keyframe:
             log("<- keyframe request")
             wantIDR.set()
-        case "stats":
-            receiverStats = msg
-            if let battery = (msg["battery"] as? NSNumber)?.intValue { deviceBattery = battery }
-            if let charging = msg["charging"] as? NSNumber { deviceCharging = charging.boolValue }
-            if let thermal = msg["thermal"] as? String { deviceThermal = thermal }
-            if let headroom = (msg["thermal_headroom"] as? NSNumber)?.doubleValue { deviceHeadroom = headroom }
-        case "display":
-            turned(msg)
-        case "media_key":
+        case let .stats(stats):
+            receiverStats = stats
+            if let battery = stats.battery { deviceBattery = battery }
+            if let charging = stats.charging { deviceCharging = charging }
+            if let thermal = stats.thermal { deviceThermal = thermal }
+            if let headroom = stats.thermal_headroom { deviceHeadroom = headroom }
+        case let .unknown(unknown) where unknown.fields["t"]?.string == "display":
+            // Not in the protocol's message table yet (PROTOCOL.md 4a mentions only the welcome's `hw.display`).
+            await turned(unknown.fields["current"]?.string)
+        case let .mediaKey(key):
             // The TV's remote, for the player on this Mac (PROTOCOL.md 4d).
-            MediaKeys.post(msg["key"] as? String ?? "")
-        case "error":
-            log("<- error: \(msg)")
-            Failures.report("receiver", "\(msg["code"] as? String ?? "error"): \(msg["detail"] as? String ?? msg["message"] as? String ?? "")")
-        case "stop", "bye":
-            log("<- \(msg["t"] as? String ?? "")")
-            stop(reason: "receiver stopped")
+            MediaKeys.post(key.key ?? "")
+        case let .error(e):
+            log("<- error: \(e.code ?? "error"): \(e.detail ?? "")")
+            Failures.report("receiver", "\(e.code ?? "error"): \(e.detail ?? "")")
+        case .stop, .bye:
+            log("<- \(msg.type)")
+            await stop(reason: "receiver stopped")
         default:
             break
         }
@@ -790,27 +795,28 @@ public final class Engine {
 
     /// The receiver's picture turned with it (PROTOCOL.md 4a, `display`). A screen of its own (ultra-low latency,
     /// extended) is made again the same way up, once the phone has stopped turning; the desktop as it is just fits.
-    private func turned(_ msg: [String: Any]) {
-        let size = (msg["current"] as? String)?.split(separator: "@").first?.split(separator: "x").compactMap { Int($0) } ?? []
+    private func turned(_ current: String?) async {
+        let size = current?.split(separator: "@").first?.split(separator: "x").compactMap { Int($0) } ?? []
         guard size.count == 2, size[0] > 0, size[1] > 0 else { return }
         let now = size[1] > size[0]
-        turnLock.lock()
-        upright = now
-        turnGeneration += 1
-        let generation = turnGeneration
-        let differs = now != madeUpright
-        turnLock.unlock()
+        let (generation, differs) = locked(turnLock) { () -> (Int, Bool) in
+            upright = now
+            turnGeneration += 1
+            return (turnGeneration, now != madeUpright)
+        }
         log("<- display \(size[0])x\(size[1])\(differs && (options.extend || options.ultra != nil) ? ": the screen turns" : "")")
         guard differs, options.extend || options.ultra != nil else { return }
-        turnQueue.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+        // A phone turning sends several of these: the screen is made again once it has stopped.
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1.0))
             guard let self else { return }
-            self.turnLock.lock()
-            let still = generation == self.turnGeneration && self.upright != self.madeUpright
-            self.turnLock.unlock()
+            let still = locked(self.turnLock) {
+                generation == self.turnGeneration && self.upright != self.madeUpright
+            }
             guard still, self.running, !self.stopping else { return }
             do {
-                try self.switchScreen(extend: self.options.extend, ultra: self.options.ultra,
-                                      window: self.options.window, displayID: self.options.displayID)
+                try await self.switchScreen(extend: self.options.extend, ultra: self.options.ultra,
+                                            window: self.options.window, displayID: self.options.displayID)
             } catch {
                 log("turning the screen: \(error.localizedDescription)")
             }
@@ -822,7 +828,7 @@ public final class Engine {
     private func startTimers() {
         let stats = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "luch.stats"))
         stats.schedule(deadline: .now() + 1, repeating: 1)
-        stats.setEventHandler { [weak self] in self?.reportStats() }
+        stats.setEventHandler { [weak self] in Task { await self?.reportStats() } }
         stats.resume()
         statsTimer = stats
 
@@ -839,10 +845,11 @@ public final class Engine {
         syntheticTimer?.cancel(); syntheticTimer = nil
     }
 
-    private func reportStats() {
+    private func reportStats() async {
+        let rtt = await control?.rttMs ?? 0
         guard let tx = videoTx else {
             if options.soundOnly {
-                log(String(format: "stats: sound only, %llu pkt, rtt %.1f ms", audioFrames, control?.rttMs ?? 0))
+                log(String(format: "stats: sound only, %llu pkt, rtt %.1f ms", audioFrames, rtt))
             }
             return
         }
@@ -857,9 +864,9 @@ public final class Engine {
         lastLatency = snap.latencySum
         let hostMs = df > 0 ? Double(dl) / Double(df) / 10.0 : 0
         let mbps = Double(db) * 8 / 1e6
-        let decodeMs = (receiverStats["decode_ms"] as? NSNumber)?.doubleValue
+        let decodeMs = receiverStats.decode_ms
         var line = String(format: "stats: %.0f fps, %.1f Mbit/s, host %.1f ms, rtt %.1f ms",
-                          Double(df), mbps, hostMs, control?.rttMs ?? 0)
+                          Double(df), mbps, hostMs, rtt)
         if let decodeMs {
             line += String(format: ", receiver decode %.1f ms", decodeMs)
             // Remember it: a real session outranks the receiver's own benchmark next time.
@@ -879,17 +886,18 @@ public final class Engine {
         }
         log(line)
         let snapshot = SessionStats(fps: Double(df), mbps: mbps, hostMs: hostMs,
-                                    rttMs: control?.rttMs ?? 0, decodeMs: decodeMs,
+                                    rttMs: rtt, decodeMs: decodeMs,
                                     audioPackets: audioFrames,
-                                    estMs: hostMs + (control?.rttMs ?? 0) / 2 + (decodeMs ?? 0),
+                                    estMs: hostMs + rtt / 2 + (decodeMs ?? 0),
                                     battery: deviceBattery, charging: deviceCharging,
                                     thermal: deviceThermal, thermalHeadroom: deviceHeadroom)
         lastStats = snapshot
         onStats?(snapshot)
-        control?.send(["t": "sender_stats", "rtt_ms": ((control?.rttMs ?? 0) * 10).rounded() / 10,
-                       "host_ms": (hostMs * 10).rounded() / 10, "fps": df, "mbps": (mbps * 10).rounded() / 10,
-                       "encoder": encoder?.codec == .hevc ? "hevc_videotoolbox" : "h264_videotoolbox",
-                       "res": "\(plan?.width ?? options.width)x\(plan?.height ?? options.height)"])
+        await control?.send(.senderStats(SenderStatsPayload(
+            encoder: encoder?.codec == .hevc ? "hevc_videotoolbox" : "h264_videotoolbox",
+            fps: Int(df), host_ms: (hostMs * 10).rounded() / 10, mbps: (mbps * 10).rounded() / 10,
+            res: "\(plan?.width ?? options.width)x\(plan?.height ?? options.height)",
+            rtt_ms: (rtt * 10).rounded() / 10)))
     }
 
     /// ScreenCaptureKit is change-driven: on a still desktop it delivers ~1 fps, and if it goes fully

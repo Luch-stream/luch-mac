@@ -62,16 +62,17 @@ final class LatencyLabTests: XCTestCase {
     }
 
     func testTheQrCodeSaysHowTheStreamIsSetUp() {
-        let stats: [String: Any] = ["sender": ["rtt_ms": 3.7, "host_ms": 5.62, "mbps": 21.4, "encoder": "hevc_videotoolbox",
-                                               "res": "1920x1080"], "est_ms": 13.5]
-        XCTAssertEqual(LatencyLab.senderMeta(stats: stats, mode: "asis", hz: 59.94, missed: 2),
+        let sender = SenderStatsPayload(encoder: "hevc_videotoolbox", host_ms: 5.62, mbps: 21.4, res: "1920x1080",
+                                        rtt_ms: 3.7)
+        XCTAssertEqual(LatencyLab.senderMeta(sender: sender, estMs: 13.5, mode: "asis", hz: 59.94, missed: 2),
                        "LUCH1;S;v=\(Proto.app);m=asis;c=hevc;b=21.4;r=1920x1080;p=3.7;h=5.6;e=13.5;hz=59.94;x=2")
         // Not mirroring yet: what is known, nothing made up.
-        XCTAssertEqual(LatencyLab.senderMeta(stats: [:], mode: "", hz: nil, missed: nil), "LUCH1;S;v=\(Proto.app)")
+        XCTAssertEqual(LatencyLab.senderMeta(sender: SenderStatsPayload(), estMs: nil, mode: "", hz: nil, missed: nil),
+                       "LUCH1;S;v=\(Proto.app)")
         let page = LatencyLab.pageData("LUCH1;S;v=1")
-        XCTAssertEqual((page["qr"] as? [String])?.count, QrCode("LUCH1;S;v=1")?.size)
-        XCTAssertEqual((page["layout"] as? [String: Any])?["bits"] as? Int, 12)
-        XCTAssertEqual((page["layout"] as? [String: Any])?["origin"] as? [Double], [0.03 + 0.15 * 0.38, 0.03 + 0.15 * 0.38])
+        XCTAssertEqual(page.qr.count, QrCode("LUCH1;S;v=1")?.size)
+        XCTAssertEqual(page.layout.bits, 12)
+        XCTAssertEqual(page.layout.origin, [0.03 + 0.15 * 0.38, 0.03 + 0.15 * 0.38])
     }
 
     func testThePageIsLuchdsOwn() throws {
@@ -80,7 +81,7 @@ final class LatencyLabTests: XCTestCase {
     }
 
     func testServesThePageAndItsDataOnLoopbackOnly() throws {
-        let lab = try LatencyLab(id: "tv") { (["sender": ["res": "1280x720"]], "asis") }
+        let lab = try LatencyLab(id: "tv") { (SenderStatsPayload(res: "1280x720"), nil, "asis") }
         defer { lab.close() }
         XCTAssertTrue(lab.url.hasPrefix("http://127.0.0.1:"))
         func get(_ path: String) throws -> (Int, Data) {

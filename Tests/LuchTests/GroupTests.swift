@@ -188,8 +188,8 @@ final class GroupTests: XCTestCase {
         let den = FakeSyncReceiver(name: "Den", needMs: 120, route: "hdmi_arc")
         let g = GroupSession(members: [GroupMember(kitchen.receiver, role: .both), GroupMember(den.receiver, role: .audio)],
                              mode: .watching, soundOnly: true, options: options(), store: store)
-        try g.start()
-        defer { g.stop(reason: "test") }
+        try runBlocking { try await g.start() }
+        defer { try? runBlocking { await g.stop(reason: "test") } }
 
         // Each member's start: sound only, its part of one group.
         let starts = [kitchen, den].map { $0.received("start").first ?? [:] }
@@ -230,12 +230,12 @@ final class GroupTests: XCTestCase {
         XCTAssertTrue(eventually { den.received("offset").first?["ms"] as? Double == 40 })
         XCTAssertEqual(kitchen.received("offset").first?["ms"] as? Double, 0)
         XCTAssertFalse(den.received("sender_stats").isEmpty)
-        let members = (g.stats["group"] as? [String: Any])?["members"] as? [[String: Any]] ?? []
-        XCTAssertEqual(members.map { $0["need_ms"] as? Double }, [200, 120])
-        XCTAssertEqual(members.last?["offset_ms"] as? Double, 40)
+        let members = g.stats.group.members
+        XCTAssertEqual(members.map(\.needMs), [200, 120])
+        XCTAssertEqual(members.last?.offsetMs, 40)
 
         // `luchctl offset`: at once and kept for that route.
-        XCTAssertTrue(g.setOffset(-12, for: "den"))
+        XCTAssertTrue(try runBlocking { await g.setOffset(-12, for: "den") })
         XCTAssertTrue(eventually { den.received("offset").last?["ms"] as? Double == -12 })
 
         // A member leaving leaves the others playing.
@@ -247,7 +247,7 @@ final class GroupTests: XCTestCase {
         XCTAssertEqual(den.media(kind: 2).count, before, "nothing more to who left")
         XCTAssertGreaterThan(kitchen.media(kind: 2).count, kitchenBefore)
 
-        g.stop(reason: "test")
+        try? runBlocking { await g.stop(reason: "test") }
         XCTAssertTrue(eventually { !kitchen.received("stop").isEmpty })
     }
 
@@ -256,8 +256,8 @@ final class GroupTests: XCTestCase {
         let speaker = FakeSyncReceiver(name: "Kitchen", needMs: 70)
         let g = GroupSession(members: [GroupMember(tv.receiver, role: .video), GroupMember(speaker.receiver, role: .audio)],
                              mode: .interactive, soundOnly: false, options: options(), store: store)
-        try g.start()
-        defer { g.stop(reason: "test") }
+        try runBlocking { try await g.start() }
+        defer { try? runBlocking { await g.stop(reason: "test") } }
         XCTAssertEqual(tv.received("start").first?["mode"] as? String, "mirror")
         XCTAssertNil(tv.received("start").first?["audio"], "role video: no sound")
         XCTAssertEqual(speaker.received("start").first?["mode"] as? String, "audio")
@@ -275,7 +275,7 @@ final class GroupTests: XCTestCase {
         let old = FakeSyncReceiver(name: "Bedroom", needMs: 15, sync: false)
         let g = GroupSession(members: [GroupMember(tv.receiver, role: .both), GroupMember(old.receiver, role: .audio)],
                              mode: .watching, soundOnly: true, options: options(), store: store)
-        XCTAssertThrowsError(try g.start()) { error in
+        XCTAssertThrowsError(try runBlocking { try await g.start() }) { error in
             XCTAssertEqual(error.localizedDescription, "Bedroom cannot play in step yet: update it")
         }
         XCTAssertTrue(tv.received("start").isEmpty)
@@ -289,15 +289,15 @@ final class GroupTests: XCTestCase {
                              mode: .watching, soundOnly: false, options: options(), store: store)
         var ended: String?
         g.onStopped = { ended = $0 }
-        try g.start()
-        defer { g.stop(reason: "test") }
+        try runBlocking { try await g.start() }
+        defer { try? runBlocking { await g.stop(reason: "test") } }
         XCTAssertTrue(eventually { kitchen.media(kind: 2).last.map { $0.be16(22) } == 1500 }, "D at the floor")
         XCTAssertTrue(eventually { kitchen.media(kind: 1).count > 10 }, "the picture plays")
 
         // One more TV, slower than the others: it starts at a keyframe and the OpusHead, at the group's D…
         let bedroom = FakeSyncReceiver(name: "Bedroom", needMs: 300)
         XCTAssertEqual(g.defaultJoinRole, .both)
-        try g.add(GroupMember(bedroom.receiver, role: .both))
+        try runBlocking { try await g.add(GroupMember(bedroom.receiver, role: .both)) }
         let start = bedroom.received("start").first ?? [:]
         let group = start["group"] as? [String: Any] ?? [:]
         let first = (kitchen.received("start").first?["group"] as? [String: Any]) ?? [:]
@@ -316,23 +316,22 @@ final class GroupTests: XCTestCase {
         XCTAssertEqual(g.receiverIDs, ["kitchen", "den", "bedroom"])
 
         // Removing one leaves the others untouched; the first one too.
-        XCTAssertEqual(g.remove("den"), false)
+        XCTAssertEqual(try runBlocking { await g.remove("den") }, false)
         XCTAssertTrue(eventually { !den.received("stop").isEmpty })
         Thread.sleep(forTimeInterval: 0.3)
         let denHad = den.media(kind: 2).count
-        XCTAssertEqual(g.remove("kitchen"), false)
+        XCTAssertEqual(try runBlocking { await g.remove("kitchen") }, false)
         let bedroomHad = bedroom.media(kind: 1).count
         Thread.sleep(forTimeInterval: 0.4)
         XCTAssertEqual(den.media(kind: 2).count, denHad, "nothing more to who left")
         XCTAssertGreaterThan(bedroom.media(kind: 1).count, bedroomHad, "the one left plays on")
         XCTAssertNil(ended)
-        XCTAssertNil(g.remove("den"), "not in the group any more")
-        let members = (g.stats["group"] as? [String: Any])?["members"] as? [[String: Any]]
-        XCTAssertTrue(eventually { ((g.stats["group"] as? [String: Any])?["members"] as? [[String: Any]])?.count == 1 },
-                      "\(members ?? [])")
+        XCTAssertNil(try runBlocking { await g.remove("den") }, "not in the group any more")
+        let members = g.stats.group.members
+        XCTAssertTrue(eventually { g.stats.group.members.count == 1 }, "\(members)")
 
         // The last one out ends the group.
-        XCTAssertEqual(g.remove("bedroom"), true)
+        XCTAssertEqual(try runBlocking { await g.remove("bedroom") }, true)
         XCTAssertNotNil(ended)
         XCTAssertTrue(eventually { !bedroom.received("stop").isEmpty })
     }
@@ -342,17 +341,17 @@ final class GroupTests: XCTestCase {
         let den = FakeSyncReceiver(name: "Den", needMs: 100)
         let g = GroupSession(members: [GroupMember(kitchen.receiver, role: .audio), GroupMember(den.receiver, role: .audio)],
                              mode: .watching, soundOnly: true, options: options(), store: store)
-        try g.start()
-        defer { g.stop(reason: "test") }
+        try runBlocking { try await g.start() }
+        defer { try? runBlocking { await g.stop(reason: "test") } }
         let bedroom = FakeSyncReceiver(name: "Bedroom", needMs: 100)
         XCTAssertEqual(g.defaultJoinRole, .audio)
-        XCTAssertThrowsError(try g.add(GroupMember(bedroom.receiver, role: .both))) { error in
+        XCTAssertThrowsError(try runBlocking { try await g.add(GroupMember(bedroom.receiver, role: .both)) }) { error in
             XCTAssertTrue(error.localizedDescription.contains("speaker"), error.localizedDescription)
         }
-        XCTAssertThrowsError(try g.add(GroupMember(kitchen.receiver, role: .audio))) { error in
+        XCTAssertThrowsError(try runBlocking { try await g.add(GroupMember(kitchen.receiver, role: .audio)) }) { error in
             XCTAssertEqual(Plain.kind(error.localizedDescription), "playingHere")
         }
-        try g.add(GroupMember(bedroom.receiver, role: .audio))
+        try runBlocking { try await g.add(GroupMember(bedroom.receiver, role: .audio)) }
         XCTAssertEqual(bedroom.received("start").first?["mode"] as? String, "audio")
         XCTAssertTrue(eventually { !bedroom.media(kind: 2).isEmpty })
         XCTAssertTrue(bedroom.media(kind: 1).isEmpty)

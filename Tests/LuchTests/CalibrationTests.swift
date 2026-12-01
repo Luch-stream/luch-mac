@@ -315,15 +315,15 @@ final class CalibrationTests: XCTestCase {
         XCTAssertEqual(9_450_000 - last, 1_000_000)
 
         let m = s.message(id: "p1", at: at, gain: 0.3)
-        XCTAssertEqual(m["t"] as? String, "probe")
-        XCTAssertEqual(m["signal"] as? String, "sweep")
-        XCTAssertEqual(m["at"] as? Int64, at)
-        XCTAssertEqual(m["f0"] as? Int, 2000)
-        XCTAssertEqual(m["f1"] as? Int, 6000)
-        XCTAssertEqual(m["ms"] as? Int, 200)
-        XCTAssertEqual(m["n"] as? Int, 4)
-        XCTAssertEqual(m["gap_ms"] as? Int, 500)
-        XCTAssertEqual(m["gain"] as? Double, 0.3)
+        guard case let .probe(probe) = m else { return XCTFail("not a probe: \(m.type)") }
+        XCTAssertEqual(probe.signal, "sweep")
+        XCTAssertEqual(probe.at, Int(at))
+        XCTAssertEqual(probe.f0, 2000)
+        XCTAssertEqual(probe.f1, 6000)
+        XCTAssertEqual(probe.ms, 200)
+        XCTAssertEqual(probe.n, 4)
+        XCTAssertEqual(probe.gap_ms, 500)
+        XCTAssertEqual(probe.gain, 0.3)
         XCTAssertEqual(Calibration.firstAt(nowUS: 0, dMs: -5), 1_000_000, "no D yet: a second")
     }
 

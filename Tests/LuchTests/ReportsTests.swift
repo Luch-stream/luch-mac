@@ -34,6 +34,43 @@ final class ReportsTests: XCTestCase {
         XCTAssertTrue(url.contains("%E2%80%A6")) // the "…" marking the cut
     }
 
+    /// A report that comes before the app's listener exists (it sets `onNew` once it has connected) waits for it
+    /// instead of being lost: the store kept it, but `reports_taken` has already gone, so nothing would tell again.
+    func testAReportSeenBeforeTheListenerIsToldWhenItArrives() {
+        dropWaitingReports()
+        let r = report()
+        Reports.tell(r, from: "Living room TV") // no listener yet: kept
+        var told: [String: Any]?
+        var toldBy: String?
+        let got = expectation(description: "the waiting report is told")
+        Reports.onNew = { report, name in
+            told = report
+            toldBy = name
+            got.fulfill()
+        }
+        defer { Reports.onNew = nil }
+        wait(for: [got], timeout: 2)
+        XCTAssertEqual(told?["id"] as? String, r["id"] as? String)
+        XCTAssertEqual(toldBy, "Living room TV")
+    }
+
+    /// Waiting reports stay bounded and are told once each, in the order they came.
+    func testWaitingReportsAreTheNewestSixteenToldOnceEach() {
+        dropWaitingReports()
+        for i in 0..<20 { Reports.tell(["id": "id-\(i)", "kind": "error", "time": i], from: "receiver \(i)") }
+        Reports.tell(["id": "id-19", "kind": "error", "time": 19], from: "receiver 19 again")
+        var ids: [String] = []
+        Reports.onNew = { report, _ in ids.append(report["id"] as? String ?? "") }
+        Reports.onNew = nil
+        XCTAssertEqual(ids, (4...19).map { "id-\($0)" }, "the last 16, each once, oldest first")
+    }
+
+    /// Everything an earlier test left waiting is dropped, so each test starts with no listener and no queue.
+    private func dropWaitingReports() {
+        Reports.onNew = { _, _ in }
+        Reports.onNew = nil
+    }
+
     func testSummaryReadsLikeASentence() {
         XCTAssertEqual(Reports.summary(report()),
                        "Acme Box error: no decoder for video/hevc, 2 times (Luch 0.4, Android 5.1)")

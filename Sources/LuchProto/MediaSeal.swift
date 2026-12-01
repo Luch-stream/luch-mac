@@ -35,12 +35,12 @@ public struct MediaSeal {
     }
 
     /// The media key a receiver gives in `ready` over TLS; nil from an older receiver (plain media).
-    public static func key(ready: [String: Any]) throws -> [UInt8]? {
-        guard let crypt = ready["crypt"] as? String else { return nil }
+    public static func key(ready: ReadyPayload) throws -> [UInt8]? {
+        guard let crypt = ready.crypt else { return nil }
         guard crypt == "aes-128-gcm" else {
             throw MediaSealError("the receiver wants media sealed with \(crypt), unknown here")
         }
-        guard let b64 = ready["key"] as? String, let k = Data(base64Encoded: b64), k.count == 16 else {
+        guard let b64 = ready.key, let k = Data(base64Encoded: b64), k.count == 16 else {
             throw MediaSealError("bad media key in ready")
         }
         return [UInt8](k)

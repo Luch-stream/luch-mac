@@ -109,7 +109,7 @@ public enum ReportSender {
     }
 
     /// A report sent: the number to tell, and why the zip did not go when it did not.
-    public struct Sent {
+    public struct Sent: Sendable {
         public let number: String
         public let eventID: String
         public let attachError: String?

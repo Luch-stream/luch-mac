@@ -23,7 +23,7 @@ public final class Show {
     let notes: [String]
     let ink: Bool
     /// A message for the receiver, on the channel that showed the document (only its sender may draw on it).
-    let send: ([String: Any]) -> Void
+    let send: (Message) -> Void
 
     private let lock = NSLock()
     private var page: Int
@@ -41,7 +41,7 @@ public final class Show {
     let cache: URL
 
     public init(receiver: String, receiverName: String, name: String, pdf: URL, notes: [String], ink: Bool,
-                page: Int, pages: Int, hold: AnyObject? = nil, send: @escaping ([String: Any]) -> Void) {
+                page: Int, pages: Int, hold: AnyObject? = nil, send: @escaping (Message) -> Void) {
         self.receiver = receiver
         self.receiverName = receiverName
         self.name = name
@@ -78,21 +78,20 @@ public final class Show {
     }
 
     /// Follows what the receiver says; the presenter pages follow it too.
-    public func heard(_ m: [String: Any]) {
-        let num = { (k: String) in (m[k] as? NSNumber)?.intValue }
+    public func heard(_ m: Message) {
         lock.lock()
-        switch m["t"] as? String ?? "" {
-        case "doc_page":
-            guard let p = num("page") else { lock.unlock(); return }
+        switch m {
+        case let .docPage(turned):
+            guard let p = turned.page else { lock.unlock(); return }
             page = p
             blank = false
-        case "doc_ready":
-            guard let n = num("pages") else { lock.unlock(); return }
+        case let .docReady(ready):
+            guard let n = ready.pages else { lock.unlock(); return }
             pages = n
-        case "blank":
-            guard let on = m["on"] as? Bool else { lock.unlock(); return }
+        case let .blank(blanked):
+            guard let on = blanked.on else { lock.unlock(); return }
             blank = on
-        case "stop":
+        case .stop:
             lock.unlock()
             end()
             return
@@ -335,7 +334,7 @@ public final class PresentServer {
         while let text = ws.receive() {
             guard let v = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any],
                   let m = Annotate.sanitize(v), !show.isOver else { continue }
-            if m["t"] as? String == "pointer" { pointer.offer(m) } else { show.send(m) }
+            if case .pointer = m { pointer.offer(m) } else { show.send(m) }
         }
     }
 }
@@ -345,15 +344,15 @@ final class PointerGate {
     private var c = Coalescer()
     private let queue = DispatchQueue(label: "luch.present.pointer")
     private var waiting = false
-    private let send: ([String: Any]) -> Void
+    private let send: (Message) -> Void
 
-    init(send: @escaping ([String: Any]) -> Void) {
+    init(send: @escaping (Message) -> Void) {
         self.send = send
     }
 
     private static func now() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
 
-    func offer(_ m: [String: Any]) {
+    func offer(_ m: Message) {
         queue.async { [self] in
             if let out = c.offer(PointerGate.now(), m) { send(out) } else { schedule() }
         }

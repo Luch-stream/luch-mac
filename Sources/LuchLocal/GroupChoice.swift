@@ -88,9 +88,14 @@ public struct GroupChoice {
 public enum GroupWords {
     /// How far behind this screen the TVs play.
     public static func delay(_ g: [String: Any]) -> String {
-        let dv = (g["d_video_ms"] as? NSNumber)?.doubleValue ?? 0
-        let da = (g["d_audio_ms"] as? NSNumber)?.doubleValue ?? 0
-        if g["mode"] as? String != "interactive" {
+        delay(mode: g["mode"] as? String ?? "",
+              videoMs: (g["d_video_ms"] as? NSNumber)?.doubleValue ?? 0,
+              audioMs: (g["d_audio_ms"] as? NSNumber)?.doubleValue ?? 0)
+    }
+
+    /// The same, from the numbers a session keeps.
+    public static func delay(mode: String, videoMs dv: Double, audioMs da: Double) -> String {
+        if mode != "interactive" {
             if da <= 0 { return "Matching the TVs to each other…" }
             return "All in step, \((da / 10).rounded() / 100) s behind this screen"
         }

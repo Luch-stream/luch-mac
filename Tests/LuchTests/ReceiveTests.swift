@@ -64,10 +64,10 @@ final class ReceiveTests: XCTestCase {
         let started = expectation(description: "the engine starts")
         let failure = Locked<Error?>(nil)
         DispatchQueue.global().async {
-            do { try engine.start(receiver: target) } catch { failure.value = error }
+            do { try runBlocking { try await engine.start(receiver: target) } } catch { failure.value = error }
             started.fulfill()
         }
-        defer { engine.stop(reason: "test") }
+        defer { try? runBlocking { await engine.stop(reason: "test") } }
         wait(for: [started, session], timeout: 15)
         XCTAssertNil(failure.value)
         XCTAssertNotNil(senderName.value)

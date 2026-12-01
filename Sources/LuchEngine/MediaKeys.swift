@@ -5,10 +5,11 @@
 import AppKit
 
 public enum MediaKeys {
-    private static var asked = false
+    /// `nonisolated(unsafe)`: a one-way latch for the Accessibility prompt; a race only asks twice.
+    nonisolated(unsafe) private static var asked = false
     /// Says what the access is for before macOS asks, and calls its argument to ask (the app's sentence); without it
-    /// macOS asks at once.
-    public static var explain: ((_ ask: @escaping () -> Void) -> Void)?
+    /// macOS asks at once. Set once at launch, before anything reads it.
+    nonisolated(unsafe) public static var explain: ((_ ask: @escaping @Sendable () -> Void) -> Void)?
     /// NX_KEYTYPE_* of IOKit's ev_keymap.h.
     public static func code(_ key: String) -> Int32? {
         switch key {

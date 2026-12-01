@@ -24,7 +24,7 @@ final class Caster {
         if receivers.count == 1 { return receivers[0] }
         // Unnamed with several around: the one something is being shown on, when that is only one.
         lock.lock()
-        let showing = receivers.filter { sessions[$0.id]?.isOpen == true || $0.id == mirroring || tvs.session($0.id) != nil }
+        let showing = receivers.filter { sessions[$0.id].map { !$0.isOver } == true || $0.id == mirroring || tvs.session($0.id) != nil }
         lock.unlock()
         return showing.count == 1 ? showing[0] : nil
     }
@@ -34,12 +34,12 @@ final class Caster {
 
     func session(_ r: Receiver) throws -> CastSession {
         lock.lock()
-        if let s = sessions[r.id], s.isOpen {
+        if let s = sessions[r.id], !s.isOver {
             lock.unlock()
             return s
         }
         lock.unlock()
-        let s = try CastSession.open(r)
+        let s = try runBlocking { try await CastSession.open(r) }
         onOpen?(r)
         s.onShowing = { [weak self] in self?.onChange?() }
         s.onMessage = { [weak self] m in self?.presenter.heard(r.id, m) }
@@ -59,20 +59,20 @@ final class Caster {
     func mediaTypes(_ id: String) -> [String]? {
         lock.lock()
         defer { lock.unlock() }
-        return sessions[id]?.welcome["media_types"] as? [String]
+        return sessions[id]?.welcome.extra["media_types"]?.array?.compactMap(\.string)
     }
 
     /// The open session with a receiver, if there is one; none is made.
     func existing(_ id: String) -> CastSession? {
         lock.lock()
         defer { lock.unlock() }
-        return sessions[id].flatMap { $0.isOpen ? $0 : nil }
+        return sessions[id].flatMap { $0.isOver ? nil : $0 }
     }
 
     /// Whether a receiver or another TV shows something of this Mac's now (a file it serves, a document, a link).
     var showing: Bool {
         lock.lock()
-        let luch = sessions.values.contains { $0.isOpen && $0.showing != nil }
+        let luch = sessions.values.contains { !$0.isOver && $0.showing != nil }
         lock.unlock()
         return luch || tvs.playing
     }
@@ -119,38 +119,52 @@ final class Caster {
             case "cast":
                 let items = request["items"] as? [String] ?? []
                 let options = try CastOptions(json: request["options"] as? [String: Any] ?? [:])
-                let kind = try session(r).cast(items, options: options, server: try files())
+                let s = try session(r)
+                let server = try files()
+                let kind = try runBlocking { try await s.cast(items, options: options, server: server) }
                 return ["ok": true, "kind": kind]
             case "media_cmd":
                 guard let cmd = request["media"] as? [String: Any], cmd["do"] is String else { return ["error": "no media command"] }
-                try session(r).command(cmd)
+                var payload = MediaCmdPayload(by: (cmd["by"] as? NSNumber)?.doubleValue, do: cmd["do"] as? String,
+                                              id: cmd["id"] as? String, pos: (cmd["pos"] as? NSNumber)?.doubleValue,
+                                              rate: (cmd["rate"] as? NSNumber)?.doubleValue)
+                // `luchctl media sub off` says `"id": null`, not nothing: the receiver reads it as "no track".
+                if cmd["id"] is NSNull { payload.extra["id"] = .null }
+                let target = try session(r)
+                try runBlocking { await target.command(payload) }
                 return ["ok": true]
             case "media_state":
                 lock.lock()
                 let s = sessions[r.id]
                 lock.unlock()
-                return ["ok": true, "state": s?.state ?? [:]]
+                return ["ok": true, "state": s?.state.map { Message.mediaState($0).dictionary.jsonObject } ?? [:]]
             case "stop_cast":
                 lock.lock()
                 let s = sessions[r.id]
                 lock.unlock()
-                s?.stop()
+                try runBlocking { await s?.stop() }
                 server?.forget(client: r.address)
                 return ["ok": true]
             case "sleep":
-                try session(r).sleep()
+                let target = try session(r)
+                try runBlocking { try await target.sleep() }
                 return ["ok": true]
             case "volume":
-                return ["ok": true, "volume": try session(r).volume(request["what"] as? String ?? "")]
+                let target = try session(r)
+                let what = request["what"] as? String ?? ""
+                let v = try runBlocking { try await target.volume(what) }
+                return ["ok": true, "volume": v.dictionary.jsonObject]
             case "page":
-                return ["ok": true, "page": try session(r).page(request["what"] as? String ?? "next")]
+                let target = try session(r)
+                let what = request["what"] as? String ?? "next"
+                return ["ok": true, "page": try runBlocking { try await target.page(what) }]
             case "present":
                 return ["ok": true, "url": try presenter.present(request["file"] as? String ?? "", on: r, caster: self)]
             case "annotate":
                 try presenter.annotate(request["msg"] as? [String: Any] ?? [:], on: r, session: existing(r.id))
                 return ["ok": true]
             case "receiver_modes":
-                return ["ok": true, "modes": try session(r).welcome["modes"] ?? []]
+                return ["ok": true, "modes": try session(r).welcome.modes ?? []]
             case "connect":
                 // luchctl pair: an open channel says the receiver lets this Mac in (paired, or an older one).
                 let already = existing(r.id) != nil

@@ -2,6 +2,7 @@
 // the pointer's coalescing to one move a frame.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
+import LuchProto
 
 public enum Annotate {
     /// The receiver's frame: pointer moves closer together than this are merged into the newest.
@@ -31,23 +32,23 @@ public enum Annotate {
     }
 
     /// A pointer, ink, blank or page message made safe to pass on: known fields only, coordinates clamped and
-    /// rounded, sizes limited. nil for anything else.
-    public static func sanitize(_ v: [String: Any]) -> [String: Any]? {
+    /// rounded, sizes limited. nil for anything else. Its input is the presenter page's own JSON.
+    public static func sanitize(_ v: [String: Any]) -> Message? {
         switch v["t"] as? String {
         case "pointer":
-            if bool(v["show"]) == false { return ["t": "pointer", "show": false] }
+            if bool(v["show"]) == false { return .pointer(PointerPayload(show: false)) }
             guard let x = unit(v["x"]), let y = unit(v["y"]) else { return nil }
-            return ["t": "pointer", "x": x, "y": y]
+            return .pointer(PointerPayload(x: x, y: y))
         case "blank":
             guard let on = bool(v["on"]) else { return nil }
-            return ["t": "blank", "on": on]
+            return .blank(BlankPayload(on: on))
         case "doc_page":
             guard let p = uint(v["page"]) else { return nil }
-            return ["t": "doc_page", "page": p]
+            return .docPage(DocPagePayload(page: p))
         case "ink":
             switch v["do"] as? String {
-            case "undo": return ["t": "ink", "do": "undo"]
-            case "clear": return ["t": "ink", "do": "clear"]
+            case "undo": return .ink(InkPayload(do: "undo"))
+            case "clear": return .ink(InkPayload(do: "clear"))
             case "stroke":
                 guard let raw = v["points"] as? [Any], raw.count % 2 == 0, raw.count <= 2 * maxPoints,
                       let id = uint(v["id"]) else { return nil }
@@ -56,13 +57,13 @@ public enum Annotate {
                     guard let u = unit(p) else { return nil }
                     points.append(u)
                 }
-                var m: [String: Any] = ["t": "ink", "do": "stroke", "id": id, "points": points]
-                if let c = v["color"] as? String, isColor(c) { m["color"] = c.lowercased() }
+                var ink = InkPayload(do: "stroke", id: id, points: points)
+                if let c = v["color"] as? String, isColor(c) { ink.color = c.lowercased() }
                 if let n = v["width"] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue > 0,
                    n.doubleValue <= 0.1 {
-                    m["width"] = (n.doubleValue * 100_000).rounded() / 100_000
+                    ink.width = (n.doubleValue * 100_000).rounded() / 100_000
                 }
-                return m
+                return .ink(ink)
             default:
                 return nil
             }
@@ -77,14 +78,14 @@ public enum Annotate {
 public struct Coalescer {
     let every: TimeInterval
     private var last: TimeInterval?
-    private var pending: [String: Any]?
+    private var pending: Message?
 
     public init(every: TimeInterval = Annotate.pointerEvery) {
         self.every = every
     }
 
     /// A new pointer message: returned when it may go now, else kept (replacing an older one) until `deadline`.
-    public mutating func offer(_ now: TimeInterval, _ v: [String: Any]) -> [String: Any]? {
+    public mutating func offer(_ now: TimeInterval, _ v: Message) -> Message? {
         if pending == nil, last.map({ now >= $0 + every }) ?? true {
             last = now
             return v
@@ -99,7 +100,7 @@ public struct Coalescer {
     }
 
     /// The kept message, once its time has come.
-    public mutating func due(_ now: TimeInterval) -> [String: Any]? {
+    public mutating func due(_ now: TimeInterval) -> Message? {
         guard let d = deadline(now: now), now >= d else { return nil }
         last = now
         defer { pending = nil }

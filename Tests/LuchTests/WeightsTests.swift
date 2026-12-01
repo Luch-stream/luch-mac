@@ -21,7 +21,7 @@ final class WeightsTests: XCTestCase {
 
     /// At equal decode times HEVC wins on bitrate; a much faster H.264 flips it back.
     func testHEVCWinsUnlessH264IsMuchFaster() {
-        let caps = ReceiverCaps(welcome: [
+        let caps = ReceiverCaps(welcome: message([
             "t": "welcome", "name": "tv", "model": "m", "max": "1920x1080", "modes": ["mirror"],
             "decoders": ["video/avc", "video/hevc"],
             "hw": ["video": [
@@ -30,7 +30,7 @@ final class WeightsTests: XCTestCase {
             ]],
             "bench": ["prefer": "video/avc",
                       "video/avc": ["ms": 10.0], "video/hevc": ["ms": 10.0]],
-        ])!
+        ]))!
 
         var options = MirrorOptions()
         options.codec = .auto

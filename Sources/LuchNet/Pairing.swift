@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import CryptoKit
 import Foundation
+import LuchProto
 import Security
 
 public enum Pairing {
@@ -45,41 +46,56 @@ public enum Pairing {
 
     /// The sender's half of the code check: one round per digit, the sender committing and opening first. Ends after
     /// the receiver's `paired`.
-    static func codeCheck(_ ctl: ControlChannel, code: [UInt8], me: Fingerprint, receiver: Fingerprint) throws {
+    static func codeCheck(_ ctl: AsyncControlChannel, code: [UInt8], me: Fingerprint,
+                          receiver: Fingerprint) async throws {
         for (round, digit) in code.enumerated() {
             var nonce = [UInt8](repeating: 0, count: nonceSize)
             guard SecRandomCopyBytes(kSecRandomDefault, nonceSize, &nonce) == errSecSuccess else {
                 throw Failed.io("no randomness")
             }
             let c = commitment(role: sender, round: round, digit: digit, nonce: nonce, sender: me, receiver: receiver)
-            ctl.send(["t": "pair_commit", "round": round, "c": hex(c)])
-            let theirs = try expect(ctl, "pair_commit", round: round)
-            ctl.send(["t": "pair_open", "round": round, "n": hex(nonce)])
-            let open = try expect(ctl, "pair_open", round: round)
-            guard let tc = (theirs["c"] as? String).flatMap(unhex), let tn = (open["n"] as? String).flatMap(unhex),
+            await ctl.send(.pairCommit(PairCommitPayload(c: hex(c), round: round)))
+            guard case let .pairCommit(theirs) = try await expect(ctl, .pairCommit, round: round) else {
+                throw Failed.io("no pair_commit from the receiver")
+            }
+            await ctl.send(.pairOpen(PairOpenPayload(n: hex(nonce), round: round)))
+            guard case let .pairOpen(open) = try await expect(ctl, .pairOpen, round: round) else {
+                throw Failed.io("no pair_open from the receiver")
+            }
+            guard let tc = theirs.c.flatMap(unhex), let tn = open.n.flatMap(unhex),
                   tn.count == nonceSize,
                   commitment(role: Self.receiver, round: round, digit: digit, nonce: tn, sender: me,
                              receiver: receiver) == tc else {
                 throw Failed.badReceiver
             }
         }
-        _ = try expect(ctl, "paired", round: nil)
+        _ = try await expect(ctl, .paired, round: nil)
     }
 
     /// The next pairing message `t` (for `round`); `pair_refused` ends it with the receiver's reason.
-    private static func expect(_ ctl: ControlChannel, _ t: String, round: Int?) throws -> [String: Any] {
-        guard let v = ctl.waitForAny([t, "pair_refused"], timeout: 20) else {
-            throw Failed.io(ctl.isClosed ? "the receiver closed the connection" : "no \(t) from the receiver")
+    private static func expect(_ ctl: AsyncControlChannel, _ t: MessageType,
+                               round: Int?) async throws -> Message {
+        guard let v = await ctl.waitFor([t.rawValue, MessageType.pairRefused.rawValue], timeout: 20) else {
+            let closed = await ctl.isClosed
+            throw Failed.io(closed ? "the receiver closed the connection" : "no \(t.rawValue) from the receiver")
         }
-        if v["t"] as? String == "pair_refused" { throw refused(v) }
-        if let round, (v["round"] as? NSNumber)?.intValue != round {
-            throw Failed.io("expected \(t) \(round), got \(v["round"] ?? "none")")
+        if case .pairRefused = v { throw refused(v) }
+        let got: Int?
+        switch v {
+        case let .pairCommit(p): got = p.round
+        case let .pairOpen(p): got = p.round
+        default: got = nil
+        }
+        if let round, got != round {
+            throw Failed.io("expected \(t.rawValue) \(round), got \(got.map(String.init) ?? "none")")
         }
         return v
     }
 
-    static func refused(_ v: [String: Any]) -> Failed {
-        .refused(v["reason"] as? String ?? "refused", (v["retry_s"] as? NSNumber)?.intValue ?? 0)
+    /// The receiver's refusal, in its words.
+    static func refused(_ v: Message) -> Failed {
+        guard case let .pairRefused(p) = v else { return .refused("refused", 0) }
+        return .refused(p.reason ?? "refused", p.retry_s ?? 0)
     }
 
     /// A refusal in words, for the person at the sender.
