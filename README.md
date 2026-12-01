@@ -265,6 +265,10 @@ anything in them counts. A sender that cannot pair is asked about with Allow and
 an hour leave its key and address unasked for an hour. **Forget Paired Senders** under Receiver Window makes each of
 them pair again.
 
+Another computer that wants the screen while one is shown is asked about too (Allow ends the show, its sender hears it
+was replaced); the same computer on another connection takes it at once. Media is taken only from the address of the
+control connection, and a message the receiver does not know is answered with an error naming it.
+
 Video is decoded by `VTDecompressionSession` (H.264, HEVC, and AV1 on M3 and later) and handed to the display layer
 already decoded, so
 the receiver reports an honest `decode_ms`; those measurements are remembered and offered back to senders as
@@ -301,6 +305,8 @@ Receiving needs Local Network access (Bonjour and the control channel), not Scre
 
 - **receiver**: announces itself as `_luch._tcp`, decodes with VideoToolbox, plays Opus or raw PCM, lays itself out
   for wide screens and foldables (a split view on iPad, the two halves on either side of a fold);
+- the receiver pairs as the Mac's does (a TLS port, the code shown in a card, sealed media, Allow and Deny for a
+  sender that cannot pair or another computer that wants the screen);
 - **sender**: a broadcast extension (ReplayKit) sends the screen to a Luch receiver; the codec is chosen by
   scoring both sides, as the Mac does, and the extension stays inside its memory cap (1280 wide, 30 fps);
 - a decoder bench of its own, so its welcome prefers the codec it really decodes fastest. The bench encodes its own
