@@ -1,5 +1,6 @@
 // Input datagrams from the receiver (PROTOCOL.md 4i): a 20-byte header, then type-length records. The records carry
 // state, not events, so one lost datagram costs only an in-between position. The same format as luchd's wire.rs.
+// Here, in LuchProto, for both halves: the sender parses (LuchEngine), the receiver encodes (LuchReceive).
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
 
@@ -144,6 +145,54 @@ public enum InputWire {
     /// `a` comes after `b` in a wrapping u16 event numbering.
     public static func newer16(_ a: UInt16, _ b: UInt16) -> Bool {
         a != b && a &- b < 1 << 15
+    }
+
+    /// One datagram, as luchd's wire.rs encodes it: the header, then each record with its type and length.
+    public static func encode(_ p: Packet) -> [UInt8] {
+        var out: [UInt8] = [kind, version, 0, 0]
+        out.reserveCapacity(header + 64)
+        func be<T: FixedWidthInteger>(_ v: T, _ b: inout [UInt8]) { withUnsafeBytes(of: v.bigEndian) { b += $0 } }
+        be(p.seq, &out)
+        be(p.timeUS, &out)
+        be(p.token, &out)
+        for rec in p.records {
+            var b: [UInt8] = []
+            let type: UInt8
+            switch rec {
+            case let .touch(cs):
+                b.append(UInt8(cs.count))
+                for c in cs {
+                    b += [c.id, c.tool.rawValue | (c.button ? 0x40 : 0) | (c.hover ? 0x80 : 0)]
+                    for v in [c.x, c.y, c.pressure] { be(v, &b) }
+                }
+                type = recTouch
+            case let .pointer(p):
+                b += [p.buttons, (p.abs != nil ? 1 : 0) | (p.smooth ? 2 : 0)]
+                be(p.abs?.x ?? 0, &b)
+                be(p.abs?.y ?? 0, &b)
+                for v in [p.rel.x, p.rel.y, p.wheel.y, p.wheel.x] { be(v, &b) }
+                type = recPointer
+            case let .keys(k):
+                be(k.first, &b)
+                b.append(UInt8(k.events.count))
+                for e in k.events {
+                    be(e.code, &b)
+                    b.append(e.down ? 1 : 0)
+                }
+                b.append(UInt8(k.held.count))
+                for c in k.held { be(c, &b) }
+                type = recKeys
+            case let .gamepad(g):
+                b += [g.index, g.connected ? 1 : 0]
+                be(g.buttons, &b)
+                for v in [g.left.x, g.left.y, g.right.x, g.right.y] { be(v, &b) }
+                be(g.triggers.left, &b)
+                be(g.triggers.right, &b)
+                type = recGamepad
+            }
+            out += [type, UInt8(b.count)] + b
+        }
+        return out
     }
 
     /// The token where a datagram carries it, without parsing the rest.

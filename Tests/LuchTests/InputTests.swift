@@ -7,52 +7,11 @@ import XCTest
 @testable import LuchEngine
 @testable import LuchMedia
 @testable import LuchNet
+@testable import LuchProto
 
-/// The receiver's side of the format: what luchd's tests encode with.
+/// The receiver's side of the format: what luchd's tests encode with (now LuchProto's own encoder).
 func encode(_ p: InputWire.Packet) -> [UInt8] {
-    var out: [UInt8] = [InputWire.kind, InputWire.version, 0, 0]
-    func be<T: FixedWidthInteger>(_ v: T, _ b: inout [UInt8]) { withUnsafeBytes(of: v.bigEndian) { b += $0 } }
-    be(p.seq, &out)
-    be(p.timeUS, &out)
-    be(p.token, &out)
-    for rec in p.records {
-        var b: [UInt8] = []
-        let type: UInt8
-        switch rec {
-        case let .touch(cs):
-            b.append(UInt8(cs.count))
-            for c in cs {
-                b += [c.id, c.tool.rawValue | (c.button ? 0x40 : 0) | (c.hover ? 0x80 : 0)]
-                for v in [c.x, c.y, c.pressure] { be(v, &b) }
-            }
-            type = InputWire.recTouch
-        case let .pointer(p):
-            b += [p.buttons, (p.abs != nil ? 1 : 0) | (p.smooth ? 2 : 0)]
-            be(p.abs?.x ?? 0, &b)
-            be(p.abs?.y ?? 0, &b)
-            for v in [p.rel.x, p.rel.y, p.wheel.y, p.wheel.x] { be(v, &b) }
-            type = InputWire.recPointer
-        case let .keys(k):
-            be(k.first, &b)
-            b.append(UInt8(k.events.count))
-            for e in k.events {
-                be(e.code, &b)
-                b.append(e.down ? 1 : 0)
-            }
-            b.append(UInt8(k.held.count))
-            for c in k.held { be(c, &b) }
-            type = InputWire.recKeys
-        case let .gamepad(g):
-            b += [g.index, g.connected ? 1 : 0]
-            be(g.buttons, &b)
-            for v in [g.left.x, g.left.y, g.right.x, g.right.y] { be(v, &b) }
-            be(g.triggers.left, &b)
-            be(g.triggers.right, &b)
-            type = InputWire.recGamepad
-        }
-        out += [type, UInt8(b.count)] + b
-    }
-    return out
+    InputWire.encode(p)
 }
 
 private func finger(_ id: UInt8, _ x: UInt16, _ y: UInt16) -> InputWire.Contact {

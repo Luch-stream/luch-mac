@@ -2,6 +2,7 @@
 // luchd's input/state.rs, so both senders read the same datagrams the same way.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
+import LuchProto
 
 public enum InputEvent: Equatable {
     /// Positions are normalized to the picture, 0..1.
