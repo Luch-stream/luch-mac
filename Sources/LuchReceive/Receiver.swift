@@ -520,8 +520,11 @@ final class ControlServer: @unchecked Sendable {
         case "bye":
             if isCurrent(control) { endSession() }
             return false
+        case "pong", "error", "sender_stats", "now_playing":
+            break  // nothing to do with them here
         default:
-            break
+            // PROTOCOL.md 3: what this receiver does not know is said so, for the sender to stop asking.
+            control.send(["t": "error", "code": "unknown", "for": t])
         }
         return true
     }

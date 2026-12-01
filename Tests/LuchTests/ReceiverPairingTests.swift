@@ -285,7 +285,7 @@ final class ReceiverPairingTests: XCTestCase {
         XCTAssertTrue(plain.isClosed)
     }
 
-    // MARK: - who may take the screen, where media may come from
+    // MARK: - who may take the screen, what is not known, where media may come from
 
     /// A receiver that lets plain senders in, for the tests of what comes after the way in.
     private func openReceiver() throws -> LuchReceive.Receiver {
@@ -340,6 +340,19 @@ final class ReceiverPairingTests: XCTestCase {
         XCTAssertEqual(offMain { b2.waitForAny(["ready", "error"], timeout: 5) }?["t"] as? String, "ready")
         XCTAssertEqual(prompt.questions.count, asked, "its own show: nothing asked")
         XCTAssertEqual(offMain { b.waitForAny(["stop"], timeout: 5) }?["reason"] as? String, "replaced")
+    }
+
+    /// PROTOCOL.md 3: an unknown `t` is answered with an error naming it; what a sender says in passing is not.
+    func testAnUnknownMessageIsAnsweredWithAnError() throws {
+        let r = try openReceiver()
+        defer { r.stop() }
+        let c = try sender(r, id: "computer-a", name: "Laptop")
+        defer { c.closeChannel("test") }
+        c.send(["t": "sender_stats", "fps": 60])
+        c.send(["t": "photo", "url": "http://x"])
+        let e = try XCTUnwrap(offMain { c.waitForAny(["error"], timeout: 5) })
+        XCTAssertEqual(e["code"] as? String, "unknown")
+        XCTAssertEqual(e["for"] as? String, "photo", "nothing said about sender_stats first")
     }
 
     /// PROTOCOL.md 4: media is taken only from the address of the control connection.

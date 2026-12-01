@@ -779,7 +779,10 @@ public final class Engine {
             MediaKeys.post(msg["key"] as? String ?? "")
         case "error":
             log("<- error: \(msg)")
-            Failures.report("receiver", "\(msg["code"] as? String ?? "error"): \(msg["detail"] as? String ?? msg["message"] as? String ?? "")")
+            // "unknown": a receiver that does not do what this Mac asked for in passing (PROTOCOL.md 3), not a failure.
+            if msg["code"] as? String != "unknown" {
+                Failures.report("receiver", "\(msg["code"] as? String ?? "error"): \(msg["detail"] as? String ?? msg["message"] as? String ?? "")")
+            }
         case "stop", "bye":
             log("<- \(msg["t"] as? String ?? "")")
             stop(reason: "receiver stopped")
