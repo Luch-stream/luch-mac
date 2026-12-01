@@ -15,8 +15,18 @@ public enum PromptAnswer: Sendable, Equatable {
 public enum PromptQuestion: Sendable, Equatable {
     /// The code the person types on the sender `sender`, with Deny.
     case code(sender: String, code: String)
-    /// Allow or Deny: `what` says what the sender wants ("wants to show its screen here without encryption").
-    case allow(sender: String, what: String)
+    /// Allow or Deny, and why it is asked; each app says it in its own words.
+    case allow(sender: String, why: AllowReason)
+}
+
+public enum AllowReason: Sendable, Equatable {
+    /// An older sender, on the plain port: it cannot pair, so each of its connections is asked about.
+    case withoutEncryption
+    /// A sender wants to pair while something is shown: the code comes only after Allow, so that a stranger cannot
+    /// flash one over what plays.
+    case pairWhileShowing
+    /// Another computer's screen is shown: this one wants to show its own instead.
+    case instead(of: String)
 }
 
 public protocol ReceiverPrompt: AnyObject, Sendable {

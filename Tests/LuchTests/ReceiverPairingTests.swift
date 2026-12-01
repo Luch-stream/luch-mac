@@ -263,7 +263,7 @@ final class ReceiverPairingTests: XCTestCase {
         let e = try XCTUnwrap(offMain { plain.waitForAny(["error", "ready"], timeout: 5) })
         XCTAssertEqual(e["code"] as? String, "not_allowed")
         XCTAssertEqual(prompt.questions,
-                       [.allow(sender: "Laptop", what: "wants to show its screen here without encryption")])
+                       [.allow(sender: "Laptop", why: .withoutEncryption)])
         prompt.press(.allow)
         usleep(200_000)
         plain.send(["t": "start", "mode": "mirror", "video": ["codec": "video/avc", "width": 640, "height": 360]])
@@ -285,7 +285,7 @@ final class ReceiverPairingTests: XCTestCase {
         XCTAssertTrue(plain.isClosed)
     }
 
-    // MARK: - where media may come from
+    // MARK: - who may take the screen, where media may come from
 
     /// A receiver that lets plain senders in, for the tests of what comes after the way in.
     private func openReceiver() throws -> LuchReceive.Receiver {
@@ -306,6 +306,41 @@ final class ReceiverPairingTests: XCTestCase {
 
     private let start: [String: Any] = ["t": "start", "mode": "mirror",
                                         "video": ["codec": "video/avc", "width": 640, "height": 360]]
+
+    /// PROTOCOL.md 4: another computer asks the person first; Deny keeps what is shown; Allow ends it with `replaced`
+    /// to its sender; the same computer on another connection takes the screen without a question.
+    func testAnotherComputerAsksBeforeTakingTheScreen() throws {
+        let r = try openReceiver()
+        defer { r.stop() }
+        let a = try sender(r, id: "computer-a", name: "Laptop A")
+        defer { a.closeChannel("test") }
+        a.send(start)
+        XCTAssertEqual(offMain { a.waitForAny(["ready", "error"], timeout: 5) }?["t"] as? String, "ready")
+
+        prompt.allow = .deny
+        let b = try sender(r, id: "computer-b", name: "Laptop B")
+        defer { b.closeChannel("test") }
+        b.send(start)
+        let refused = try XCTUnwrap(offMain { b.waitForAny(["ready", "error"], timeout: 5) })
+        XCTAssertEqual(refused["code"] as? String, "busy")
+        XCTAssertEqual(prompt.questions.last, .allow(sender: "Laptop B", why: .instead(of: "Laptop A")))
+        XCTAssertNil(offMain { a.waitForAny(["stop"], timeout: 0.5) }, "Deny: what is shown goes on")
+
+        prompt.allow = .allow
+        b.send(start)
+        XCTAssertEqual(offMain { b.waitForAny(["ready", "error"], timeout: 5) }?["t"] as? String, "ready")
+        let stop = try XCTUnwrap(offMain { a.waitForAny(["stop"], timeout: 5) })
+        XCTAssertEqual(stop["reason"] as? String, "replaced")
+        XCTAssertEqual(stop["by"] as? String, "receiver")
+
+        let asked = prompt.questions.count
+        let b2 = try sender(r, id: "computer-b", name: "Laptop B")
+        defer { b2.closeChannel("test") }
+        b2.send(start)
+        XCTAssertEqual(offMain { b2.waitForAny(["ready", "error"], timeout: 5) }?["t"] as? String, "ready")
+        XCTAssertEqual(prompt.questions.count, asked, "its own show: nothing asked")
+        XCTAssertEqual(offMain { b.waitForAny(["stop"], timeout: 5) }?["reason"] as? String, "replaced")
+    }
 
     /// PROTOCOL.md 4: media is taken only from the address of the control connection.
     func testMediaFromAnotherAddressIsDropped() throws {

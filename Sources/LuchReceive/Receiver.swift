@@ -475,6 +475,7 @@ final class ControlServer: @unchecked Sendable {
             let width = (video["width"] as? NSNumber)?.intValue ?? 1920
             let height = (video["height"] as? NSNumber)?.intValue ?? 1080
             let fps = (video["fps"] as? NSNumber)?.intValue ?? 60
+            guard mayTakeScreen(control, inbox) else { return true }
             endSession()
             do {
                 // The media only from the address the control connection came from (PROTOCOL.md 4).
@@ -522,6 +523,37 @@ final class ControlServer: @unchecked Sendable {
         default:
             break
         }
+        return true
+    }
+
+    /// Who may take the screen (PROTOCOL.md 4): with nothing shown, or shown by this computer (the same id in its
+    /// hello, on any of its connections), at once; from another computer only if the person here allows it. Whatever
+    /// was shown then ends, its sender told it was replaced. False: refused, and the sender told `busy`.
+    private func mayTakeScreen(_ control: Control, _ inbox: Inbox) -> Bool {
+        guard let (_, other) = showing(), other !== control else { return true }
+        let me = control.senderName ?? control.address
+        let them = other.senderName ?? other.address
+        let sameComputer = control.senderID.map { !$0.isEmpty && $0 == other.senderID } ?? false
+        if !sameComputer, let trust {
+            guard
+                let dismiss = trust.prompt.ask(
+                    .allow(sender: me, why: .instead(of: them)), answer: { inbox.post(.answer($0)) })
+            else {
+                control.send(["t": "error", "code": "busy", "for": "start", "detail": "\(them) is showing its screen here"])
+                return false
+            }
+            let answer = waitForAnswer(control, inbox, seconds: askSeconds)
+            dismiss()
+            guard answer == .allow, isCurrent(other) else {
+                if answer == .allow { return true }  // it ended meanwhile: the screen is free
+                log("viewer: \(me) may not take the screen from \(them)")
+                control.send(["t": "error", "code": "busy", "for": "start", "detail": "\(them) is showing its screen here"])
+                return false
+            }
+        }
+        log("viewer: \(me) takes the screen from \(them)")
+        other.send(["t": "stop", "by": "receiver", "reason": "replaced"])
+        if isCurrent(other) { endSession() }
         return true
     }
 
@@ -601,7 +633,7 @@ final class ControlServer: @unchecked Sendable {
         control.holdsPrompt = true
         guard
             let dismiss = trust.prompt.ask(
-                .allow(sender: sender, what: "wants to show its screen here without encryption"),
+                .allow(sender: sender, why: .withoutEncryption),
                 answer: { inbox.post(.answer($0)) })
         else {
             endAsking(control)
@@ -685,7 +717,7 @@ final class ControlServer: @unchecked Sendable {
         // Something plays: a stranger cannot flash a code over it; Allow first, then the code.
         if let (_, playing) = showing(), playing !== control,
             let dismiss = trust.prompt.ask(
-                .allow(sender: sender, what: "wants to pair with this Mac"), answer: { inbox.post(.answer($0)) })
+                .allow(sender: sender, why: .pairWhileShowing), answer: { inbox.post(.answer($0)) })
         {
             control.send(["t": "pair", "step": "allow"])
             let answer = waitForAnswer(control, inbox, seconds: askSeconds)

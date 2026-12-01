@@ -49,11 +49,18 @@ final class PairPanelBox: NSObject, NSWindowDelegate, @unchecked Sendable {
             detail = "Enter this code there to pair. Only then can it connect, encrypted, without asking again."
             code = PanelPrompt.spaced(c)
             buttons = [("Deny", .deny)]
-        case let .allow(sender, what):
-            title = "\(sender) \(what)"
-            detail = what.contains("without encryption")
-                ? "It is an older Luch that cannot pair: anyone on this network could see what it shows."
-                : "Allow it, and a code to pair with appears here."
+        case let .allow(sender, why):
+            switch why {
+            case .withoutEncryption:
+                title = "\(sender) wants to show its screen here without encryption"
+                detail = "It is an older Luch that cannot pair: anyone on this network could see what it shows."
+            case .pairWhileShowing:
+                title = "\(sender) wants to pair with this Mac"
+                detail = "Allow it, and a code to pair with appears here."
+            case let .instead(other):
+                title = "\(sender) wants to show its screen instead of \(other)"
+                detail = "Allow it, and what \(other) shows here ends."
+            }
             buttons = [("Deny", .deny), ("Allow", .allow)]
         }
 
