@@ -126,12 +126,14 @@ final class PairingFlowTests: XCTestCase {
         }
     }
 
-    /// Reports come only over TLS, are kept, answered with reports_taken, and the new one is told about.
+    /// Reports come only over TLS, are kept, answered with reports_taken, and the new one is told about, once.
+    ///
+    /// The receiver hands its reports over right after any welcome, the pairing connection's too, and that one is
+    /// closed at once: whether its reader takes them before the close is a race. So the listener is there from the
+    /// start, as the app's is, and the report is told about once, whichever connection brought it.
     func testReportsAreKeptAndTaken() throws {
         let id = "3f0c2a8e-9d1b-4c7e-8a55-0b6f2d9e1c47"
         tv.reports = [["id": id, "kind": "crash", "time": 1, "count": 1, "what": "IllegalStateException"]]
-        XCTAssertThrowsError(try connector.open(receiver, hello: hello), "the code first")
-        try connector.pair("tv-1", code: "123456")
         let told = expectation(description: "a new report is told about")
         Reports.onNew = { r, name in
             XCTAssertEqual(r["receiver_model"] as? String, "Acme Box")
@@ -139,6 +141,8 @@ final class PairingFlowTests: XCTestCase {
             told.fulfill()
         }
         defer { Reports.onNew = nil }
+        XCTAssertThrowsError(try connector.open(receiver, hello: hello), "the code first")
+        try connector.pair("tv-1", code: "123456")
         let c = try connector.open(receiver, hello: hello)
         wait(for: [told], timeout: 5)
         let until = Date().addingTimeInterval(3)
