@@ -32,6 +32,8 @@ final class VideoSurfaceView: UIView, @preconcurrency VideoSink {
     /// Squeeze held and a double-tap's pulse (UIPencilInteraction), for the pen record's buttons.
     var pencilButtons: UInt8 = 0
     var pointerButtons: UInt8 = 0
+    /// The pointer is locked: a mouse or trackpad goes as relative motion (PointerLock.swift), not as touches here.
+    var pointerLocked = false
     var scrollLast = CGPoint.zero
     var hoverRecognizer: UIHoverGestureRecognizer?
     var scrollRecognizer: UIPanGestureRecognizer?

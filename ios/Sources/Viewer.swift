@@ -39,11 +39,28 @@ final class Viewer {
     private(set) var questions: [PendingQuestion] = []
     /// The control switch: what is done on the picture goes to the sender (PROTOCOL.md 4i).
     var controlOn = false {
-        didSet { surface?.controlEnabled = controlOn }
+        didSet {
+            surface?.controlEnabled = controlOn
+            updatePointerLock()
+        }
     }
     /// Where control over the sender stands.
     private(set) var control: ReceiverInput.Status = .unavailable
     @ObservationIgnored private var gamepads: Gamepads?
+    @ObservationIgnored private let lockedMouse = LockedMouse()
+    /// "⌘ как Ctrl": a Mac keyboard's ⌘C is Ctrl+C on a sender that is not a Mac (kept per sender).
+    var commandAsControl: Bool {
+        get {
+            _ = control  // observed with the status: a new session brings its sender's choice
+            _ = swapChanged
+            return receiver?.input.commandAsControl ?? false
+        }
+        set {
+            receiver?.input.commandAsControl = newValue
+            swapChanged += 1
+        }
+    }
+    private var swapChanged = 0
 
     @ObservationIgnored let relay = VideoRelay()
     /// Weak: SwiftUI owns the view, and a session must not keep a dismantled one alive.
@@ -194,6 +211,24 @@ final class Viewer {
         control = s
         // A session without control (or its end) turns the switch off.
         if s == .unavailable { controlOn = false }
+        updatePointerLock()
+    }
+
+    /// The pointer locked while controlling with the switch on; a mouse then moves the sender's pointer itself.
+    private func updatePointerLock() {
+        let lock = PointerLock.shared
+        lock.wanted = controlOn && control == .controlling
+        if lock.onChange == nil {
+            lock.onChange = { [weak self] locked in self?.pointerLockChanged(locked) }
+        }
+        pointerLockChanged(lock.isLocked)
+    }
+
+    private func pointerLockChanged(_ locked: Bool) {
+        let on = locked && controlOn && control == .controlling
+        surface?.pointerLocked = on
+        if !on { lockedMouse.reset() }
+        lockedMouse.input = on ? receiver?.input : nil
     }
 
     /// A gamepad: it goes to the sender while it is controlled; its first press asks, with the switch on.

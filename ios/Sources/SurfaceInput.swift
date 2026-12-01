@@ -73,7 +73,7 @@ extension VideoSurfaceView: UIPencilInteractionDelegate {
 
     private func track(_ touches: Set<UITouch>, event: UIEvent?, ended: Bool) {
         let pointer = touches.filter { $0.type == .indirectPointer }
-        if !pointer.isEmpty { click(pointer, event: event, ended: ended) }
+        if !pointer.isEmpty, !pointerLocked { click(pointer, event: event, ended: ended) }
         let direct = touches.filter { $0.type != .indirectPointer }
         guard !direct.isEmpty else { return }
         let device: ReceiverInput.Device = direct.contains { $0.type == .pencil } ? .stylus : .touch
@@ -157,7 +157,7 @@ extension VideoSurfaceView: UIPencilInteractionDelegate {
             }
             return
         }
-        guard [.began, .changed].contains(g.state), input?.controlling == true else { return }
+        guard [.began, .changed].contains(g.state), !pointerLocked, input?.controlling == true else { return }
         input?.move(to: at)
     }
 
@@ -179,7 +179,7 @@ extension VideoSurfaceView: UIPencilInteractionDelegate {
 
     /// Scrolling (two fingers on a trackpad, a wheel), smooth: libinput's 15 points a notch, 120 a notch.
     @objc private func scrolled(_ g: UIPanGestureRecognizer) {
-        guard controlEnabled, input?.controlling == true || goes(.mouse) else { return }
+        guard controlEnabled, !pointerLocked, input?.controlling == true || goes(.mouse) else { return }
         let t = g.translation(in: self)
         switch g.state {
         case .began:
