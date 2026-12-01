@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import CoreMedia
 import Foundation
+import LuchProto
 import LuchReceive
 import Observation
 import UIKit
@@ -34,6 +35,8 @@ final class Viewer {
     private(set) var lostFrames = 0
     /// Senders this device can see right now, from mDNS. Mirrored here so the UI observes it.
     private(set) var senders: [SenderBrowser.Sender] = []
+    /// The receiver's questions (a pairing code, Allow or Deny), the oldest first; the first is on screen.
+    private(set) var questions: [PendingQuestion] = []
 
     @ObservationIgnored let relay = VideoRelay()
     /// Weak: SwiftUI owns the view, and a session must not keep a dismantled one alive.
@@ -69,9 +72,18 @@ final class Viewer {
 
     private func begin(deviceName: String) {
         guard receiver == nil else { return }
+        // A v1 receiver, as the TV is: senders pair once with the code shown here and connect over TLS, their media
+        // sealed; one that cannot pair is asked about each time. Without its certificate only the asking is left.
+        let prompt = PromptBridge(self)
+        var trust: ReceiverTrust?
+        do {
+            trust = try ReceiverTrust.load(dir: Home.support, prompt: prompt)
+        } catch {
+            logFailure("receive", "no TLS, older senders only: \(error.localizedDescription)")
+        }
         let receiver = Receiver(
             name: deviceName, sink: relay, audioCodecs: CodecSettings.audio.codecs,
-            videoPreference: CodecSettings.video.codec)
+            videoPreference: CodecSettings.video.codec, trust: trust ?? ReceiverTrust.askOnly(prompt))
         receiver.makeAudio = { [weak self] input in
             // The sender names the audio codec in its start message; Opus needs the decoder path.
             let sink: AudioSink =
@@ -153,6 +165,23 @@ final class Viewer {
         case .error:
             phase = .failed
         }
+    }
+
+    // MARK: - the receiver's questions
+
+    func present(_ q: PendingQuestion) {
+        questions.append(q)
+    }
+
+    /// The receiver is done with a question (answered, timed out, or the sender left).
+    func withdraw(_ id: UUID) {
+        questions.removeAll { $0.id == id }
+    }
+
+    /// The person answered the question on screen.
+    func answer(_ q: PendingQuestion, _ a: PromptAnswer) {
+        withdraw(q.id)
+        q.answer(a)
     }
 
     // MARK: - actions

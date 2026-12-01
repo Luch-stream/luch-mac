@@ -27,6 +27,16 @@ struct ContentView: View {
                 receiving
             }
         }
+        .overlay(alignment: .top) {
+            // The receiver's question, over whatever is shown: a pairing code, or Allow and Deny.
+            if let q = viewer.questions.first {
+                PairCard(pending: q) { viewer.answer(q, $0) }
+                    .padding(.top, 24)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .id(q.id)
+            }
+        }
+        .animation(.easeInOut(duration: 0.25), value: viewer.questions.first?.id)
         .background {
             GeometryReader { proxy in
                 Color.clear.onAppear { ReservedSpace.probeUntilChanged(proxy) }
