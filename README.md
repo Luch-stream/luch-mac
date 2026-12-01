@@ -265,6 +265,22 @@ anything in them counts. A sender that cannot pair is asked about with Allow and
 an hour leave its key and address unasked for an hour. **Forget Paired Senders** under Receiver Window makes each of
 them pair again.
 
+**Controlling the shown computer** (PROTOCOL.md 4i): when the sender can be driven (luchd, Luch for Windows,
+another Mac; it says "input" in its hello), a line at the bottom of the window says "Click the picture to control …".
+The first click (or key) asks the sender; its person allows it once or always. Then the window sends:
+
+- the mouse at its place in the picture (the bars around it are taken out), its five buttons, the wheel (a
+  trackpad's scrolling is smooth);
+- the keyboard by key position, ⌘ included (it is the Super/Windows key on Linux and Windows); key repeat is the
+  sender's own;
+- a drawing tablet's pen with pressure, tilt and rotation;
+- gamepads (GameController), while the window is in front.
+
+**⌃⌥** (Control and Option together) gives the keyboard and the mouse back to this Mac, and so does the window losing
+focus; a click on the picture takes control again without asking. macOS keeps its own shortcuts (⌘Tab, ⌘Space,
+Mission Control, ⌃←/→): they never reach an app. When the session is sealed and the sender asks for it, the input
+datagrams are sealed too (input-v1).
+
 Another computer that wants the screen while one is shown is asked about too (Allow ends the show, its sender hears it
 was replaced); the same computer on another connection takes it at once. Media is taken only from the address of the
 control connection, and a message the receiver does not know is answered with an error naming it.
@@ -305,6 +321,10 @@ Receiving needs Local Network access (Bonjour and the control channel), not Scre
 
 - **receiver**: announces itself as `_luch._tcp`, decodes with VideoToolbox, plays Opus or raw PCM, lays itself out
   for wide screens and foldables (a split view on iPad, the two halves on either side of a fold);
+- the receiver drives the sender: the hand in the stream's toolbar turns control on; then fingers are multitouch, the
+  Apple Pencil a pen (pressure, tilt, roll on the Pencil Pro, hover height on iPad Pro M2 and later, squeeze and
+  double-tap), a hardware keyboard, a mouse or trackpad (the pointer where it is in the picture, its buttons and
+  scrolling) and gamepads go to the sender;
 - the receiver pairs as the Mac's does (a TLS port, the code shown in a card, sealed media, Allow and Deny for a
   sender that cannot pair or another computer that wants the screen);
 - **sender**: a broadcast extension (ReplayKit) sends the screen to a Luch receiver; the codec is chosen by
