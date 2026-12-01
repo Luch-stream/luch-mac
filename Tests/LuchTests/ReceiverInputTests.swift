@@ -245,6 +245,50 @@ final class ReceiverInputTests: XCTestCase {
         XCTAssertEqual(s2.all.last?["t"] as? String, "input_request", "taken back: the next use may ask again")
     }
 
+    /// ⌘ as Ctrl: on for a sender that is not a Mac, off for a Mac; the person's choice kept per sender id; keys
+    /// held under the old meaning let go when it changes.
+    func testCommandGoesAsControlToAnythingButAMac() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "luch-test-\(UUID().uuidString)"))
+        func session(_ app: String, id: String) -> (ReceiverInput, Sent) {
+            let i = ReceiverInput(clock: { 0 }, defaults: defaults)
+            let sent = Sent()
+            i.begin(sender: "S", wants: true, seal: nil, senderID: id, app: app, control: sent.message,
+                    datagram: sent.datagram)
+            _ = i.use(.keyboard)
+            i.handle(["t": "input", "grant": "once", "token": "0000000000000007", "accept": ["keyboard"]])
+            return (i, sent)
+        }
+        let (linux, sent) = session("luchd/0.5.0", id: "laptop")
+        defer { linux.end() }
+        XCTAssertTrue(linux.commandAsControl)
+        linux.key(125, down: true)  // ⌘
+        linux.key(46, down: true)   // C
+        guard case let .keys(k)? = try InputWire.parse(XCTUnwrap(sent.packets.last)).records.first else { return XCTFail() }
+        XCTAssertEqual(k.held, [29, 46], "⌘C is Ctrl+C there")
+        linux.commandAsControl = false
+        guard case let .keys(after)? = try InputWire.parse(XCTUnwrap(sent.packets.last)).records.first else { return XCTFail() }
+        XCTAssertTrue(after.held.isEmpty, "changed while held: let go")
+        linux.key(29, down: true)
+        guard case let .keys(plain)? = try InputWire.parse(XCTUnwrap(sent.packets.last)).records.first else { return XCTFail() }
+        XCTAssertEqual(plain.held, [29])
+
+        let (again, _) = session("luchd/0.5.0", id: "laptop")
+        defer { again.end() }
+        XCTAssertFalse(again.commandAsControl, "the choice is kept for this sender")
+        let (other, _) = session("luchd/0.5.0", id: "desktop")
+        defer { other.end() }
+        XCTAssertTrue(other.commandAsControl, "another sender: the default")
+        let (mac, _) = session("luch/0.1 (macos)", id: "mac")
+        defer { mac.end() }
+        XCTAssertFalse(mac.commandAsControl, "a Mac takes ⌘ as ⌘")
+
+        XCTAssertEqual(ReceiverInput.swapped(126), 97)
+        XCTAssertEqual(ReceiverInput.swapped(97), 126)
+        XCTAssertEqual(ReceiverInput.swapped(30), 30)
+        XCTAssertFalse(ReceiverInput.isMac(app: "luch-win/0.5.1"))
+        XCTAssertFalse(ReceiverInput.isMac(app: nil))
+    }
+
     func testASenderThatCannotBeDrivenIsNeverAsked() {
         let (i, sent) = begin(wants: false)
         defer { i.end() }

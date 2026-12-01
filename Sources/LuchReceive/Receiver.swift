@@ -124,6 +124,8 @@ final class Control: @unchecked Sendable {
     var senderID: String?
     /// "input" in the hello's `want`: the sender can be driven from here (PROTOCOL.md 4i).
     var wantsInput = false
+    /// The hello's `app`: which sender it is ("luch/0.1 (macos)", "luchd/0.5").
+    var senderApp: String?
     var greeted = false
     /// Let in: paired (TLS), allowed here (plain), or any sender at all (a receiver without trust).
     var allowed = false
@@ -506,6 +508,7 @@ final class ControlServer: @unchecked Sendable {
                 control.send(ready)
                 owner?.input.begin(
                     sender: senderName(from: control), wants: control.wantsInput && !inputDevices.isEmpty, seal: seal,
+                    senderID: control.senderID, app: control.senderApp,
                     control: { [weak control] in control?.send($0) },
                     datagram: { [weak session] in session?.sendBack($0) })
                 session.start()
@@ -611,6 +614,7 @@ final class ControlServer: @unchecked Sendable {
         control.senderName = sender
         control.senderID = message["id"] as? String
         control.wantsInput = (message["want"] as? [String])?.contains("input") == true
+        control.senderApp = message["app"] as? String
         log("viewer: hello from \(sender) app=\(message["app"] as? String ?? "?")"
             + (control.secure ? " (TLS)" : " (plain)"))
         guard let trust else {

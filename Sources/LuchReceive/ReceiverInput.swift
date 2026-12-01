@@ -43,14 +43,57 @@ public final class ReceiverInput: @unchecked Sendable {
     private var sendControl: (@Sendable ([String: Any]) -> Void)?
     private var sendDatagram: (@Sendable ([UInt8]) -> Void)?
     private var sessionSeal: MediaSeal?
+    private var senderID = ""
+    private var swap = false
     private let clock: @Sendable () -> TimeInterval
+    private let defaults: UserDefaults
 
     /// Called on any thread when the status changes.
     public var onStatus: (@Sendable (Status) -> Void)?
 
-    public init(clock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+    public init(clock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+                defaults: UserDefaults = .standard) {
         self.clock = clock
+        self.defaults = defaults
     }
+
+    // MARK: - ⌘ as Ctrl
+
+    /// Whether ⌘ goes as Ctrl and Ctrl as the Super/Windows key: what a Mac person's ⌘C, ⌘V and ⌘Z mean on Linux and
+    /// Windows. On by default for a sender that is not a Mac; the person's choice is kept per sender (its id).
+    public var commandAsControl: Bool {
+        get { lock.withLock { swap } }
+        set {
+            let id: String? = lock.withLock {
+                guard swap != newValue else { return nil }
+                swap = newValue
+                return senderID
+            }
+            guard let id else { return }
+            if !id.isEmpty { defaults.set(newValue, forKey: Self.swapKey(id)) }
+            // Keys held under the old meaning are let go, so none stays down on the sender.
+            if status == .controlling { letGo() }
+        }
+    }
+
+    /// Whether a sender is a Mac, from the `app` of its hello ("luch/0.1 (macos)"; luchd and luch-win say
+    /// "luchd/…", the iOS app "luch-ios/…").
+    public static func isMac(app: String?) -> Bool {
+        app?.lowercased().contains("macos") == true
+    }
+
+    /// The key a Mac person means on another system: the Command keys and the Control keys change places.
+    public static func swapped(_ code: UInt16) -> UInt16 {
+        switch code {
+        case 125: return 29   // left ⌘ (Meta) → left Ctrl
+        case 126: return 97   // right ⌘ → right Ctrl
+        case 29: return 125   // left Ctrl → left Meta (Super, Windows)
+        case 97: return 126
+        default: return code
+        }
+    }
+
+    static func swapKey(_ senderID: String) -> String { "input.commandAsControl.\(senderID)" }
 
     public var status: Status { lock.withLock { status_ } }
     /// The sender being shown, for the words around the status.
@@ -62,10 +105,14 @@ public final class ReceiverInput: @unchecked Sendable {
 
     /// A session started: `wants` is the sender's "input" in `want`; `seal` the session's media key, used when the
     /// grant says `"sealed":true`. `control` sends a control message, `datagram` one back on the video flow.
-    func begin(sender: String, wants: Bool, seal: MediaSeal?,
+    func begin(sender: String, wants: Bool, seal: MediaSeal?, senderID: String? = nil, app: String? = nil,
                control: @escaping @Sendable ([String: Any]) -> Void,
                datagram: @escaping @Sendable ([UInt8]) -> Void) {
+        let id = senderID ?? ""
+        let remembered = id.isEmpty ? nil : defaults.object(forKey: Self.swapKey(id)) as? Bool
         let gen: Int = lock.withLock {
+            self.senderID = id
+            swap = remembered ?? !Self.isMac(app: app)
             state = nil
             sender_ = sender
             asked = []
@@ -172,7 +219,10 @@ public final class ReceiverInput: @unchecked Sendable {
         change { s, _, us in s.wheel(dy: dy, dx: dx, smooth: smooth, us: us) }
     }
 
-    public func key(_ code: UInt16, down: Bool) { change { s, now, us in s.key(code, down: down, now: now, us: us) } }
+    public func key(_ code: UInt16, down: Bool) {
+        let code = commandAsControl ? Self.swapped(code) : code
+        change { s, now, us in s.key(code, down: down, now: now, us: us) }
+    }
 
     public func pad(_ index: Int, _ p: InputWire.Pad) { change { s, now, us in s.pad(index, p, now: now, us: us) } }
 

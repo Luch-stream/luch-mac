@@ -253,6 +253,18 @@ public final class MacReceiver {
         }
     }
 
+    /// Whether the sender shown now can be driven from this window.
+    public var canControl: Bool { (receiver?.input.status ?? .unavailable) != .unavailable }
+
+    /// "Send ⌘ as Ctrl": on by default for a sender that is not a Mac, kept per sender.
+    public var commandAsControl: Bool {
+        get { receiver?.input.commandAsControl ?? false }
+        set {
+            receiver?.input.commandAsControl = newValue
+            onChange?()
+        }
+    }
+
     /// A gamepad changed: it goes to the sender while this window controls it; its first press asks.
     private func gamepad(_ index: Int, _ pad: InputWire.Pad) {
         guard let input = receiver?.input, window?.isKeyWindow == true, NSApp.isActive else { return }
