@@ -3,6 +3,7 @@ import Security
 import XCTest
 import LuchLocal
 @testable import LuchNet
+import LuchProto
 
 /// The pieces of pairing (PROTOCOL.md 3a), with luchd's pair.rs tests and vectors.
 final class PairingTests: XCTestCase {
