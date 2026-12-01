@@ -20,11 +20,6 @@ public enum Proto {
     public static let receiverType = "_luch._tcp"
     public static let senderType = "_luchsrc._tcp"
     public static let controlPort: UInt16 = 47800
-    /// The browser receiver: page and websocket on one HTTPS port.
-    public static let webPort: UInt16 = 47801
-    /// Plain HTTP, only to hand out the local CA certificate and its instructions.
-    /// Not 47802: that is the protocol's TLS control port (PROTOCOL.md 1a).
-    public static let caPort: UInt16 = 47803
     public static let maxLine = 64 * 1024
     public static let headerSize = 24
     public static let shardSize = 1376
