@@ -37,6 +37,13 @@ final class Viewer {
     private(set) var senders: [SenderBrowser.Sender] = []
     /// The receiver's questions (a pairing code, Allow or Deny), the oldest first; the first is on screen.
     private(set) var questions: [PendingQuestion] = []
+    /// The control switch: what is done on the picture goes to the sender (PROTOCOL.md 4i).
+    var controlOn = false {
+        didSet { surface?.controlEnabled = controlOn }
+    }
+    /// Where control over the sender stands.
+    private(set) var control: ReceiverInput.Status = .unavailable
+    @ObservationIgnored private var gamepads: Gamepads?
 
     @ObservationIgnored let relay = VideoRelay()
     /// Weak: SwiftUI owns the view, and a session must not keep a dismantled one alive.
@@ -83,7 +90,19 @@ final class Viewer {
         }
         let receiver = Receiver(
             name: deviceName, sink: relay, audioCodecs: CodecSettings.audio.codecs,
-            videoPreference: CodecSettings.video.codec, trust: trust ?? ReceiverTrust.askOnly(prompt))
+            videoPreference: CodecSettings.video.codec, trust: trust ?? ReceiverTrust.askOnly(prompt),
+            inputDevices: ["touch", "stylus", "keyboard", "mouse", "gamepad"], touchPoints: InputState.maxContacts)
+        receiver.input.onStatus = { [weak self] status in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.controlChanged(status) }
+            }
+        }
+        surface?.input = receiver.input
+        let pads = Gamepads()
+        pads.onChange = { [weak self] index, pad in
+            MainActor.assumeIsolated { self?.gamepad(index, pad) }
+        }
+        gamepads = pads
         receiver.makeAudio = { [weak self] input in
             // The sender names the audio codec in its start message; Opus needs the decoder path.
             let sink: AudioSink =
@@ -128,6 +147,8 @@ final class Viewer {
     func attach(_ view: VideoSurfaceView) {
         surface = view
         relay.view = view
+        view.input = receiver?.input
+        view.controlEnabled = controlOn
         view.onBroken = { [weak self] in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { self?.receiver?.requestKeyframe() }
@@ -164,6 +185,38 @@ final class Viewer {
             phase = .ended
         case .error:
             phase = .failed
+        }
+    }
+
+    // MARK: - control over the sender
+
+    private func controlChanged(_ s: ReceiverInput.Status) {
+        control = s
+        // A session without control (or its end) turns the switch off.
+        if s == .unavailable { controlOn = false }
+    }
+
+    /// A gamepad: it goes to the sender while it is controlled; its first press asks, with the switch on.
+    private func gamepad(_ index: Int, _ pad: InputWire.Pad) {
+        guard controlOn, let input = receiver?.input else { return }
+        if input.status == .paused { input.resume() }
+        if input.controlling {
+            input.pad(index, pad)
+        } else if pad.buttons != 0 {
+            input.use(.gamepad)
+        }
+    }
+
+    /// The words under the switch.
+    var controlLine: String {
+        let who = senderName.isEmpty ? "отправителем" : senderName
+        switch control {
+        case .unavailable: return ""
+        case .idle, .paused: return controlOn ? "Коснитесь картинки, чтобы управлять: \(who)" : ""
+        case .asking: return "Ждём разрешения на управление: \(who)…"
+        case .controlling: return controlOn ? "Управление: \(who)" : ""
+        case .refused: return "\(who) не разрешил управление"
+        case .takenBack: return "\(who) забрал управление"
         }
     }
 
