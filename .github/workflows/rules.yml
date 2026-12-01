@@ -1,0 +1,29 @@
+name: Rules
+
+# The architecture contract of Bylaws.swift on every change: layer boundaries, and Package.swift against what the
+# sources import. Building and testing are macos.yml's, on the same events (swift build, swift test, the iOS packages).
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rules:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: bylaws
+        # The release itself, checked against the SHA-256 that theblixguy/homebrew-tap's formula gives for 0.7.0: a
+        # tap that changes later changes nothing here.
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/bylaws.zip" \
+            https://github.com/theblixguy/swift-bylaws/releases/download/v0.7.0/bylaws.artifactbundle.zip
+          echo "b53967c1e4284165812b99457e7ef6ed676572dd513f2d4de4d6c1ff1b4eb973  $RUNNER_TEMP/bylaws.zip" | shasum -a 256 -c
+          unzip -q "$RUNNER_TEMP/bylaws.zip" -d "$RUNNER_TEMP/bylaws"
+          echo "$RUNNER_TEMP/bylaws/bylaws.artifactbundle/macos/bin" >> "$GITHUB_PATH"
+      - name: Rules
+        run: bylaws lint --skip-tests
