@@ -35,6 +35,8 @@ let appLayers = Layering(
   Layer("LuchPresent", files: ["Sources/LuchPresent/**"], mayImport: ["LuchProto"]),
   Layer("LuchLocal", files: ["Sources/LuchLocal/**"], mayImport: ["LuchProto"]),
   Layer("LuchCrash", files: ["Sources/LuchCrash/**"], mayImport: ["LuchProto"]),
+  // Updating the app from its GitHub release: nothing of Luch's below it.
+  Layer("LuchUpdate", files: ["Sources/LuchUpdate/**"]),
   Layer(
     "LuchReport",
     files: ["Sources/LuchReport/**"],
@@ -62,7 +64,7 @@ let appLayers = Layering(
     mayImport: [
       "LuchProto", "LuchNet", "LuchMedia", "LuchEngine", "LuchCast",
       "LuchFind", "LuchTV", "LuchWeb", "LuchPresent", "LuchLocal",
-      "LuchCrash", "LuchReport", "LuchReceive", "LuchAudio", "LuchReceiveUI",
+      "LuchCrash", "LuchReport", "LuchReceive", "LuchAudio", "LuchReceiveUI", "LuchUpdate",
     ]
   )
 )
