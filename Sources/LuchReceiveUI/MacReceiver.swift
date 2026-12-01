@@ -1,5 +1,7 @@
 // The Mac as a Luch receiver, with its window: announces `_luch._tcp`, takes one sender at a time and shows its
-// screen. Luch.app runs it from "Receive on This Mac"; LuchViewer.app is the same thing on its own.
+// screen. Luch.app runs it from "Receive on This Mac"; LuchViewer.app is the same thing on its own. It is a v1
+// receiver: a sender pairs once with the code this Mac shows (PairPanel), then connects over TLS with its media
+// sealed; an older sender that cannot pair is asked about each time.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import AppKit
 import LuchAudio
@@ -24,6 +26,7 @@ public final class MacReceiver {
     private let defaults = UserDefaults.standard
     private var receiver: Receiver?
     private let sink = LayerSink()
+    private let prompt = PanelPrompt()
     private var window: NSWindow?
     private var statsLabel: NSTextField?
 
@@ -59,9 +62,17 @@ public final class MacReceiver {
     /// Announces this Mac and waits for a sender.
     public func start() throws {
         guard !isOn else { return }
-        let receiver = Receiver(name: name, sink: sink)
+        // The receiver's own certificate and paired senders, next to the sender's (LUCH_HOME moves both).
+        var trust: ReceiverTrust?
+        do {
+            trust = try ReceiverTrust.load(dir: Home.support, prompt: prompt)
+        } catch {
+            logFailure("receive", "no TLS, older senders only: \(error.localizedDescription)")
+        }
+        let receiver = Receiver(name: name, sink: sink, trust: trust)
         // Called on the receiver's threads: nonisolated closures, which hop to the main actor themselves.
-        receiver.makeAudio = { @Sendable fd in AudioSession(fd: fd) }
+        receiver.makeAudio = { @Sendable [weak receiver] fd in AudioSession(fd: fd, seal: receiver?.audioSeal) }
+        receiver.onPaired = { @Sendable sender in log("receive: paired with \(sender)") }
         receiver.onStats = { @Sendable [weak self] stats in
             let line = String(
                 format: "%.0f fps · decode %.1f ms · lost %d · dropped %d", stats.fps, stats.decodeMs,
@@ -96,6 +107,16 @@ public final class MacReceiver {
     /// Tells the sender to stop; this Mac stays announced.
     public func endSession() {
         receiver?.stopSession()
+    }
+
+    /// The senders paired with this Mac, by name, the most recently used first.
+    public var pairedSenders: [String] { receiver?.paired.map(\.name) ?? [] }
+
+    /// Forgets every paired sender: each pairs again with a new code.
+    public func forgetPairedSenders() {
+        let n = receiver?.forget(nil) ?? 0
+        log("receive: forgot \(n) paired sender(s)")
+        onChange?()
     }
 
     /// Whether new senders are let in (one that is showing goes on).

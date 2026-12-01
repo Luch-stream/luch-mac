@@ -107,6 +107,16 @@ extension AppDelegate {
         }
         accept.state = receiving.accepting ? .on : .off
         m.addItem(accept)
+        // Senders pair once with the code this Mac shows; forgotten, each shows a new code the next time.
+        let paired = receiving.pairedSenders
+        if !paired.isEmpty {
+            m.addItem(.separator())
+            let forget = NSMenuItem.run("Forget Paired Senders") { [weak self] in
+                self?.receiving.forgetPairedSenders()
+            }
+            forget.toolTip = "Paired: " + paired.joined(separator: ", ")
+            m.addItem(forget)
+        }
         window.submenu = m
         items.append(window)
         return items
