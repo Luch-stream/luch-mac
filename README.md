@@ -256,6 +256,15 @@ Showing**; **Receiver Window** has Show Window, Full Screen, Always on Top, Show
 time, lost and dropped frames) and Take New Senders. The choice is kept across launches. This Mac's own receiver is
 left out of its list of receivers.
 
+It is a receiver as the TV is (PROTOCOL.md 3a, 4): beside its plain port it announces a TLS port (`tls=` in its TXT,
+47802 when free) with a certificate of its own (`receiver-cert.pem`, `receiver-key.pem`, made once next to the
+sender's). A sender that pairs (luchd, luch-win, another Mac) shows nothing the first time but asks for the code this
+Mac shows in a small panel, with Deny; both sides then pin each other's certificate (`receiver-paired.json` here) and
+later connections need nothing. Each session's frames come sealed with a key of that session and are opened before
+anything in them counts. A sender that cannot pair is asked about with Allow and Deny each time; three refusals within
+an hour leave its key and address unasked for an hour. **Forget Paired Senders** under Receiver Window makes each of
+them pair again.
+
 Video is decoded by `VTDecompressionSession` (H.264, HEVC, and AV1 on M3 and later) and handed to the display layer
 already decoded, so
 the receiver reports an honest `decode_ms`; those measurements are remembered and offered back to senders as
