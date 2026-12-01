@@ -66,6 +66,31 @@ public struct MediaSeal: @unchecked Sendable {
         return (aad, nonce)
     }
 
+    /// Input records sealed (input-v1 A): nonce `0x83 | 0 0 0 | input sequence | 0 0 0 0` (0x83 can never be a media
+    /// kind's under the same key), the 20-byte header as sent the associated data; the ciphertext, then the tag.
+    public func sealInput(header: [UInt8], records: [UInt8]) -> [UInt8] {
+        let box = try! AES.GCM.seal(records, using: key, nonce: try! AES.GCM.Nonce(data: Self.inputNonce(header)),
+                                    authenticating: header)
+        return Array(box.ciphertext) + Array(box.tag)
+    }
+
+    /// The records of a sealed input datagram, or nil when they do not open.
+    public func openInput(header: [UInt8], sealed: [UInt8]) -> [UInt8]? {
+        guard header.count == 20, sealed.count >= Self.tag,
+              let n = try? AES.GCM.Nonce(data: Self.inputNonce(header)),
+              let box = try? AES.GCM.SealedBox(nonce: n, ciphertext: sealed.dropLast(Self.tag),
+                                               tag: sealed.suffix(Self.tag)),
+              let plain = try? AES.GCM.open(box, using: key, authenticating: header) else { return nil }
+        return Array(plain)
+    }
+
+    static func inputNonce(_ header: [UInt8]) -> [UInt8] {
+        var nonce = [UInt8](repeating: 0, count: 12)
+        nonce[0] = 0x83
+        nonce[4..<8] = header[4..<8]
+        return nonce
+    }
+
     /// The media key a receiver gives in `ready` over TLS; nil from an older receiver (plain media).
     public static func key(ready: [String: Any]) throws -> [UInt8]? {
         guard let crypt = ready["crypt"] as? String else { return nil }

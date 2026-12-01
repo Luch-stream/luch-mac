@@ -1,6 +1,8 @@
-// Puts the receiver's input on this Mac as the events a mouse and a keyboard plugged into it would make (CGEvent).
-// A Mac has no touch screen: the first finger (or a stylus on the glass) is the pointer with its left button, as luchd
-// does where the desktop has no touch device. A gamepad cannot be made without a DriverKit driver, so none is accepted.
+// Puts the receiver's input on this Mac as the events a mouse, a keyboard and a drawing tablet plugged into it would make
+// (CGEvent). A Mac has no touch screen: the first finger is the pointer with its left button, as luchd does where the
+// desktop has no touch device. A stylus is a tablet pen: proximity, pressure, tilt and rotation in tablet events, so
+// Krita, Affinity or Photoshop draw with it as with a Wacom. A gamepad cannot be made without a DriverKit driver, so
+// none is accepted.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import AppKit
 import CoreGraphics
@@ -18,6 +20,35 @@ public enum MacInput: Equatable {
     case key(UInt16, down: Bool, flags: CGEventFlags)
     /// NX_KEYTYPE_* (MediaKeys).
     case system(Int32, down: Bool)
+    /// The tablet pen came near (or went away): its tool, a pen or the eraser end.
+    case proximity(enter: Bool, eraser: Bool)
+    /// The tablet pen at `at`: touching the glass (down, dragging, up) or hovering (move).
+    case pen(at: CGPoint, phase: PenPhase, tablet: Tablet)
+
+    public enum PenPhase: Equatable {
+        case down, drag, up, hover
+    }
+
+    /// What a tablet event carries besides the position.
+    public struct Tablet: Equatable {
+        /// 0…1.
+        public var pressure: Double
+        /// −1…1 each way (±90°), positive right / down.
+        public var tiltX: Double
+        public var tiltY: Double
+        /// Degrees about the barrel.
+        public var rotation: Double
+        /// Bit 0 the tip, 1 the barrel button, 2 the second one.
+        public var buttons: Int
+
+        public init(pressure: Double, tiltX: Double = 0, tiltY: Double = 0, rotation: Double = 0, buttons: Int = 0) {
+            self.pressure = pressure
+            self.tiltX = tiltX
+            self.tiltY = tiltY
+            self.rotation = rotation
+            self.buttons = buttons
+        }
+    }
 
     public enum ScrollPhase: Int64 {
         case began = 1, changed = 2, ended = 4
@@ -26,9 +57,7 @@ public enum MacInput: Equatable {
 
 public final class InputInjector {
     /// The grant's `accept` (PROTOCOL.md 4i): a touch becomes the pointer, a keyboard is a keyboard.
-    public static let accepts = ["touch", "pointer", "keyboard"]
-    /// The touch slot a stylus takes where it can only be a touch.
-    static let penSlot: UInt32 = 15
+    public static let accepts = ["touch", "pointer", "keyboard", "pen"]
 
     private let geometry: () -> InputGeometry
     private let location: () -> CGPoint
@@ -43,7 +72,9 @@ public final class InputInjector {
     private var flags: CGEventFlags = []
     private var capsLock = false
     private var pointerFinger: UInt32?
-    private var penAsTouch = false
+    /// The tablet pen is near: with which end.
+    private var penNear: Bool?
+    private var penDown = false
     private var scrolling = false
     private var scrollRest = (x: 0.0, y: 0.0)
 
@@ -63,17 +94,8 @@ public final class InputInjector {
         case let .touchDown(slot, x, y): touch(slot, at: (x, y), down: true)
         case let .touchMotion(slot, x, y): touch(slot, at: (x, y), down: false)
         case let .touchUp(slot): touch(slot, at: nil, down: false)
-        case let .pen(p):
-            // No pen device: touching is a touch, hovering moves the pointer.
-            if p.touching {
-                let down = !penAsTouch
-                penAsTouch = true
-                touch(Self.penSlot, at: (p.x, p.y), down: down)
-            } else {
-                penUp()
-                moveTo(geometry().point(p.x, p.y))
-            }
-        case .penOut: penUp()
+        case let .pen(p): pen(p)
+        case .penOut: penOut()
         case let .pointerAbs(x, y): moveTo(geometry().point(x, y))
         case let .pointerRel(dx, dy):
             let from = here()
@@ -145,11 +167,40 @@ public final class InputInjector {
         }
     }
 
-    private func penUp() {
-        if penAsTouch {
-            penAsTouch = false
-            touch(Self.penSlot, at: nil, down: false)
+    /// The pen as a tablet's: near with its end first, then down, dragging, up or hovering, each with what it carries.
+    private func pen(_ p: InputEvent.Pen) {
+        if penNear != p.eraser {
+            if penNear != nil { penOut() }
+            post(.proximity(enter: true, eraser: p.eraser))
+            penNear = p.eraser
         }
+        let at = geometry().point(p.x, p.y)
+        cursor = at
+        movedAt = clock()
+        let tablet = MacInput.Tablet(
+            pressure: p.touching ? p.pressure : 0,
+            tiltX: (p.tilt?.x ?? 0) / 90, tiltY: (p.tilt?.y ?? 0) / 90, rotation: p.rotation ?? 0,
+            buttons: (p.touching ? 1 : 0) | (p.button ? 2 : 0) | (p.button2 ? 4 : 0))
+        let phase: MacInput.PenPhase
+        switch (p.touching, penDown) {
+        case (true, false): phase = .down
+        case (true, true): phase = .drag
+        case (false, true): phase = .up
+        case (false, false): phase = .hover
+        }
+        penDown = p.touching
+        post(.pen(at: at, phase: phase, tablet: tablet))
+    }
+
+    /// The pen went away: lifted if it was down, then out of proximity.
+    private func penOut() {
+        guard let eraser = penNear else { return }
+        if penDown {
+            penDown = false
+            post(.pen(at: here(), phase: .up, tablet: MacInput.Tablet(pressure: 0)))
+        }
+        penNear = nil
+        post(.proximity(enter: false, eraser: eraser))
     }
 
     private func scroll(_ dx: Double, _ dy: Double, finish: Bool) {
@@ -241,8 +292,43 @@ public enum InputPoster {
             e.post(tap: .cghidEventTap)
         case let .system(code, down):
             MediaKeys.postSystem(code, down: down)
+        case let .proximity(enter, eraser):
+            guard let e = CGEvent(source: source) else { return }
+            e.type = .tabletProximity
+            e.setIntegerValueField(.tabletProximityEventEnterProximity, value: enter ? 1 : 0)
+            // NX_TABLET_POINTER_PEN 1, NX_TABLET_POINTER_ERASER 3.
+            e.setIntegerValueField(.tabletProximityEventPointerType, value: eraser ? 3 : 1)
+            e.setIntegerValueField(.tabletProximityEventDeviceID, value: tabletDevice)
+            e.setIntegerValueField(.tabletProximityEventSystemTabletID, value: tabletDevice)
+            e.setIntegerValueField(.tabletProximityEventPointerID, value: 1)
+            e.setIntegerValueField(.tabletProximityEventVendorPointerType, value: eraser ? 0x080A : 0x0802)
+            // Device id, abs x/y, buttons, tilt x/y, pressure, rotation (NX_TABLET_CAPABILITY_*).
+            e.setIntegerValueField(.tabletProximityEventCapabilityMask, value: 0x25C7)
+            e.post(tap: .cghidEventTap)
+        case let .pen(at, phase, t):
+            let type: CGEventType = switch phase {
+            case .down: .leftMouseDown
+            case .drag: .leftMouseDragged
+            case .up: .leftMouseUp
+            case .hover: .mouseMoved
+            }
+            guard let e = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: at,
+                                  mouseButton: .left) else { return }
+            // kCGEventMouseSubtypeTabletPoint: a tablet's point, with its pressure, tilt and rotation.
+            e.setIntegerValueField(.mouseEventSubtype, value: 1)
+            e.setDoubleValueField(.mouseEventPressure, value: t.pressure)
+            e.setDoubleValueField(.tabletEventPointPressure, value: t.pressure)
+            e.setDoubleValueField(.tabletEventTiltX, value: t.tiltX)
+            e.setDoubleValueField(.tabletEventTiltY, value: t.tiltY)
+            e.setDoubleValueField(.tabletEventRotation, value: t.rotation)
+            e.setIntegerValueField(.tabletEventPointButtons, value: Int64(t.buttons))
+            e.setIntegerValueField(.tabletEventDeviceID, value: tabletDevice)
+            e.post(tap: .cghidEventTap)
         }
     }
+
+    /// The device id the tablet events and their proximity share.
+    private static let tabletDevice: Int64 = 0x4C75
 
     /// Whether macOS lets this app post events (Privacy & Security, Accessibility).
     public static var allowed: Bool { CGPreflightPostEventAccess() }

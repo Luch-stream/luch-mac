@@ -505,7 +505,7 @@ public final class Engine {
         try startMedia()
         let frame = CGSize(width: plan.width, height: plan.height)
         input?.started(video: vtx, geometry: { [weak self] in InputGeometry.of(self?.capture?.shown, frame: frame) },
-                       send: { ctl.send($0) })
+                       key: try? MediaSeal.key(ready: ready), send: { ctl.send($0) })
         startTimers()
         watchNowPlaying()
         log("streaming; Ctrl-C to stop")
