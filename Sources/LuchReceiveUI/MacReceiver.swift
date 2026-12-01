@@ -69,7 +69,7 @@ public final class MacReceiver {
         } catch {
             logFailure("receive", "no TLS, older senders only: \(error.localizedDescription)")
         }
-        let receiver = Receiver(name: name, sink: sink, trust: trust)
+        let receiver = Receiver(name: name, sink: sink, trust: trust ?? .askOnly(prompt))
         // Called on the receiver's threads: nonisolated closures, which hop to the main actor themselves.
         receiver.makeAudio = { @Sendable input in AudioSession(input: input) }
         receiver.onPaired = { @Sendable sender in log("receive: paired with \(sender)") }

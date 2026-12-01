@@ -82,7 +82,7 @@ public final class Receiver: @unchecked Sendable {
     public var tlsPort: UInt16 { server.tlsPort }
 
     /// SHA-256 of this receiver's certificate, which a paired sender pins; nil without TLS.
-    public var fingerprint: [UInt8]? { server.trust?.certificate.fp }
+    public var fingerprint: [UInt8]? { server.trust?.certificate?.fp }
 
     /// The senders paired with this receiver, the most recently used first.
     public var paired: [Gate.Sender] { server.trust?.gate.paired ?? [] }
@@ -237,7 +237,7 @@ final class ControlServer: @unchecked Sendable {
         listenFD = fd
         self.port = port
         log("viewer: listening on control port \(port)")
-        if let trust {
+        if let trust, trust.certificate != nil {
             do {
                 try listenTLS(trust)
             } catch {
@@ -337,7 +337,7 @@ final class ControlServer: @unchecked Sendable {
             let tls = NWProtocolTLS.Options()
             let sec = tls.securityProtocolOptions
             sec_protocol_options_set_min_tls_protocol_version(sec, .TLSv12)
-            guard let me = sec_identity_create(trust.certificate.identity) else {
+            guard let certificate = trust.certificate, let me = sec_identity_create(certificate.identity) else {
                 throw CertificateError("no TLS identity of the receiver certificate")
             }
             sec_protocol_options_set_local_identity(sec, me)
@@ -378,7 +378,7 @@ final class ControlServer: @unchecked Sendable {
         }
         tlsListener = listener
         tlsPort = listener.port?.rawValue ?? 0
-        log("viewer: listening on TLS port \(tlsPort), certificate \(PairCheck.hex(Array(trust.certificate.fp.prefix(8))))…")
+        log("viewer: listening on TLS port \(tlsPort), certificate \(PairCheck.hex(Array((trust.certificate?.fp ?? []).prefix(8))))…")
     }
 
     private func acceptTLS(_ conn: NWConnection) {
@@ -752,7 +752,7 @@ final class ControlServer: @unchecked Sendable {
         defer { dismiss() }
         log("viewer: pairing with \(sender) \(ip): the code is on this Mac")
         control.send(["t": "pair", "step": "code", "digits": PairCheck.digits])
-        switch rounds(control, inbox, code: code, sender: senderFP, me: trust.certificate.fp) {
+        switch rounds(control, inbox, code: code, sender: senderFP, me: trust.certificate?.fp ?? []) {
         case .paired:
             gate.pair(fp: fp, id: control.senderID ?? "", name: sender, now: Gate.now())
             control.send(["t": "paired"])

@@ -36,7 +36,8 @@ public protocol ReceiverPrompt: AnyObject, Sendable {
 }
 
 public struct ReceiverTrust: @unchecked Sendable {
-    public let certificate: OwnCertificate
+    /// The receiver's certificate; nil: no TLS port (it could not be made), the plain port still asks.
+    public let certificate: OwnCertificate?
     public let gate: Gate
     public let prompt: ReceiverPrompt
     /// Lets senders without encryption in without asking (tests; never the app).
@@ -44,7 +45,7 @@ public struct ReceiverTrust: @unchecked Sendable {
     /// The TLS port tried first (any free one when taken; 0 for any).
     public var tlsPort = Proto.tlsPort
 
-    public init(certificate: OwnCertificate, gate: Gate, prompt: ReceiverPrompt) {
+    public init(certificate: OwnCertificate?, gate: Gate, prompt: ReceiverPrompt) {
         self.certificate = certificate
         self.gate = gate
         self.prompt = prompt
@@ -59,5 +60,11 @@ public struct ReceiverTrust: @unchecked Sendable {
         return ReceiverTrust(
             certificate: certificate, gate: Gate(file: dir.appendingPathComponent("receiver-paired.json")),
             prompt: prompt)
+    }
+
+    /// No certificate (it could not be made or read): no TLS port and nothing paired, but nobody comes in by the
+    /// plain port without the person's Allow either.
+    public static func askOnly(_ prompt: ReceiverPrompt) -> ReceiverTrust {
+        ReceiverTrust(certificate: nil, gate: Gate(file: nil), prompt: prompt)
     }
 }

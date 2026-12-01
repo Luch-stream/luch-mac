@@ -272,6 +272,24 @@ final class ReceiverPairingTests: XCTestCase {
         XCTAssertNil(ready["key"], "nothing to seal with on the plain port")
     }
 
+    /// Without a certificate (it could not be made) there is no TLS port, but the plain port still asks.
+    func testWithoutACertificateThePlainPortStillAsks() throws {
+        prompt.allow = nil
+        let r = LuchReceive.Receiver(name: "No Cert Mac", sink: FrameCounter(), port: 0, announce: false,
+                                     id: UUID().uuidString, trust: .askOnly(prompt))
+        try r.start()
+        defer { r.stop() }
+        XCTAssertEqual(r.tlsPort, 0)
+        let plain = try XCTUnwrap(ControlChannel.open(ip: "127.0.0.1", port: r.port, interfaceIndex: 0))
+        defer { plain.closeChannel("test") }
+        plain.send(hello)
+        let w = try XCTUnwrap(offMain { plain.waitForAny(["welcome"], timeout: 5) })
+        XCTAssertNil(w["tls_port"], "no TLS port promised")
+        plain.send(["t": "start", "mode": "mirror", "video": ["codec": "video/avc"]])
+        XCTAssertEqual(offMain { plain.waitForAny(["error", "ready"], timeout: 5) }?["code"] as? String, "not_allowed")
+        XCTAssertEqual(prompt.questions, [.allow(sender: "Laptop", why: .withoutEncryption)])
+    }
+
     func testAPlainSenderDeniedHereIsClosed() throws {
         prompt.allow = .deny
         let plain = try XCTUnwrap(ControlChannel.open(ip: "127.0.0.1", port: rx.port, interfaceIndex: 0))
