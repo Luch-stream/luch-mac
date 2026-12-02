@@ -44,20 +44,22 @@ final class PairPanelBox: NSObject, NSWindowDelegate, @unchecked Sendable {
         var code: String?
         var buttons: [(String, PromptAnswer)] = []
         switch question {
-        case let .code(sender, c):
+        case .code(let sender, let c):
             title = "\(sender) wants to show its screen on this Mac"
-            detail = "Enter this code there to pair. Only then can it connect, encrypted, without asking again."
+            detail =
+                "Enter this code there to pair. Only then can it connect, encrypted, without asking again."
             code = PanelPrompt.spaced(c)
             buttons = [("Deny", .deny)]
-        case let .allow(sender, why):
+        case .allow(let sender, let why):
             switch why {
             case .withoutEncryption:
                 title = "\(sender) wants to show its screen here without encryption"
-                detail = "It is an older Luch that cannot pair: anyone on this network could see what it shows."
+                detail =
+                    "It is an older Luch that cannot pair: anyone on this network could see what it shows."
             case .pairWhileShowing:
                 title = "\(sender) wants to pair with this Mac"
                 detail = "Allow it, and a code to pair with appears here."
-            case let .instead(other):
+            case .instead(let other):
                 title = "\(sender) wants to show its screen instead of \(other)"
                 detail = "Allow it, and what \(other) shows here ends."
             }
@@ -78,12 +80,13 @@ final class PairPanelBox: NSObject, NSWindowDelegate, @unchecked Sendable {
             rows.append(digits)
         }
         rows.append(text)
-        let row = NSStackView(views: buttons.map { title, a in
-            let b = NSButton(title: title, target: self, action: #selector(pressed(_:)))
-            b.tag = a == .allow ? 1 : 0
-            if a == .allow { b.keyEquivalent = "\r" }
-            return b
-        })
+        let row = NSStackView(
+            views: buttons.map { title, a in
+                let b = NSButton(title: title, target: self, action: #selector(pressed(_:)))
+                b.tag = a == .allow ? 1 : 0
+                if a == .allow { b.keyEquivalent = "\r" }
+                return b
+            })
         row.orientation = .horizontal
         row.spacing = 8
         let spacer = NSView()

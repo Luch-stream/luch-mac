@@ -64,7 +64,8 @@ public final class Gate: @unchecked Sendable {
             }
             pinned[fp] = Sender(
                 fp: fp, id: p["id"] as? String ?? "", name: p["name"] as? String ?? "",
-                paired: (p["paired"] as? NSNumber)?.uint64Value ?? 0, used: (p["used"] as? NSNumber)?.uint64Value ?? 0)
+                paired: (p["paired"] as? NSNumber)?.uint64Value ?? 0,
+                used: (p["used"] as? NSNumber)?.uint64Value ?? 0)
         }
     }
 
@@ -176,7 +177,8 @@ public final class Gate: @unchecked Sendable {
     }
 
     private func banLeft(_ fp: String?, _ address: String, _ now: UInt64) -> UInt64 {
-        keys(fp, address).compactMap { struck[$0] }.map { $0.bannedUntil > now ? $0.bannedUntil - now : 0 }.max() ?? 0
+        keys(fp, address).compactMap { struck[$0] }.map { $0.bannedUntil > now ? $0.bannedUntil - now : 0 }
+            .max() ?? 0
     }
 
     /// Called with the lock held.

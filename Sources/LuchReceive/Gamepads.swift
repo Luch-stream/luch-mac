@@ -15,7 +15,8 @@ public final class Gamepads: NSObject, @unchecked Sendable {
         super.init()
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(connected(_:)), name: .GCControllerDidConnect, object: nil)
-        nc.addObserver(self, selector: #selector(disconnected(_:)), name: .GCControllerDidDisconnect, object: nil)
+        nc.addObserver(
+            self, selector: #selector(disconnected(_:)), name: .GCControllerDidDisconnect, object: nil)
         GCController.controllers().forEach(attach)
     }
 
@@ -36,7 +37,8 @@ public final class Gamepads: NSObject, @unchecked Sendable {
 
     private func attach(_ c: GCController) {
         guard let pad = c.extendedGamepad, !slots.contains(where: { $0 === c }),
-              let i = slots.firstIndex(where: { $0 == nil }) else { return }
+            let i = slots.firstIndex(where: { $0 == nil })
+        else { return }
         slots[i] = c
         pad.valueChangedHandler = { [weak self] g, _ in
             self?.onChange?(i, Self.state(g, index: i))

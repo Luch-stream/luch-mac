@@ -62,10 +62,12 @@ final class TLSServerLink: ReceiverLink, @unchecked Sendable {
     func write(_ data: Data) -> Bool {
         let sent = DispatchSemaphore(value: 0)
         let ok = Flag()
-        conn.send(content: data, completion: .contentProcessed { e in
-            if e == nil { ok.set() }
-            sent.signal()
-        })
+        conn.send(
+            content: data,
+            completion: .contentProcessed { e in
+                if e == nil { ok.set() }
+                sent.signal()
+            })
         return sent.wait(timeout: .now() + 10) == .success && ok.isSet
     }
 
@@ -92,7 +94,8 @@ final class TLSServerLink: ReceiverLink, @unchecked Sendable {
         let der = Holder<[UInt8]?>(nil)
         sec_protocol_metadata_access_peer_certificate_chain(meta.securityProtocolMetadata) { c in
             if der.value == nil {
-                der.value = [UInt8](SecCertificateCopyData(sec_certificate_copy_ref(c).takeRetainedValue()) as Data)
+                der.value = [UInt8](
+                    SecCertificateCopyData(sec_certificate_copy_ref(c).takeRetainedValue()) as Data)
             }
         }
         return der.value.map(OwnCertificate.fingerprint)

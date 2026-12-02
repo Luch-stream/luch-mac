@@ -32,7 +32,9 @@ public enum AllowReason: Sendable, Equatable {
 public protocol ReceiverPrompt: AnyObject, Sendable {
     /// Puts the question up; `answer` is called once at most, on any thread. Returns what takes the question down
     /// again (called on any thread, also after an answer), or nil when nobody is here to ask.
-    func ask(_ question: PromptQuestion, answer: @escaping @Sendable (PromptAnswer) -> Void) -> (@Sendable () -> Void)?
+    func ask(_ question: PromptQuestion, answer: @escaping @Sendable (PromptAnswer) -> Void) -> (
+        @Sendable () -> Void
+    )?
 }
 
 public struct ReceiverTrust: @unchecked Sendable {

@@ -12,7 +12,8 @@ public struct InputState {
     /// How long a key event is repeated in every datagram, in seconds; an unplugged gamepad is said so as long.
     public static let keyRepeat = 0.3
     /// Pointer buttons, as in the record.
-    public static let left: UInt8 = 1, right: UInt8 = 2, middle: UInt8 = 4, back: UInt8 = 8, forward: UInt8 = 16
+    public static let left: UInt8 = 1, right: UInt8 = 2, middle: UInt8 = 4, back: UInt8 = 8,
+        forward: UInt8 = 16
 
     public let token: UInt64
     /// What the grant's `accept` lets go out: "touch" (and "pen"), "pointer", "keyboard", "gamepad".
@@ -43,8 +44,10 @@ public struct InputState {
     private var pads: [InputWire.Pad?] = Array(repeating: nil, count: maxPads)
     private var padGone: [TimeInterval] = Array(repeating: 0, count: maxPads)
 
-    public init(token: UInt64, accept: Set<String> = ["touch", "pen", "pointer", "keyboard", "gamepad"],
-                seal: MediaSeal? = nil) {
+    public init(
+        token: UInt64, accept: Set<String> = ["touch", "pen", "pointer", "keyboard", "gamepad"],
+        seal: MediaSeal? = nil
+    ) {
         self.token = token
         self.accept = accept
         self.seal = seal
@@ -162,13 +165,19 @@ public struct InputState {
             if !pens.isEmpty { out.append(.pen(pens)) }
         }
         if pointerUsed, accept.contains("pointer") {
-            out.append(.pointer(InputWire.Pointer(buttons: buttons, abs: abs, smooth: smooth, rel: rel,
-                                                  wheel: wheelTotal)))
+            out.append(
+                .pointer(
+                    InputWire.Pointer(
+                        buttons: buttons, abs: abs, smooth: smooth, rel: rel,
+                        wheel: wheelTotal)))
         }
         if keysUsed, accept.contains("keyboard") {
             keyEvents.removeAll { now - $0.at >= Self.keyRepeat }
-            out.append(.keys(InputWire.Keys(first: keyEvents.first?.number ?? nextKey,
-                                            events: keyEvents.map { ($0.code, $0.down) }, held: held)))
+            out.append(
+                .keys(
+                    InputWire.Keys(
+                        first: keyEvents.first?.number ?? nextKey,
+                        events: keyEvents.map { ($0.code, $0.down) }, held: held)))
         }
         for i in pads.indices {
             if let p = pads[i], !p.connected, now - padGone[i] >= Self.keyRepeat { pads[i] = nil }

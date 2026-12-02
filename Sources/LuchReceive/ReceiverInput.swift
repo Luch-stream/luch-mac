@@ -35,8 +35,8 @@ public final class ReceiverInput: @unchecked Sendable {
 
     private let lock = NSLock()
     private var state: InputState?
-    private var status_: Status = .unavailable
-    private var sender_ = ""
+    private var current: Status = .unavailable
+    private var shown = ""
     private var asked: Set<Device> = []
     private var trailing = 0
     private var generation = 0
@@ -51,8 +51,10 @@ public final class ReceiverInput: @unchecked Sendable {
     /// Called on any thread when the status changes.
     public var onStatus: (@Sendable (Status) -> Void)?
 
-    public init(clock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
-                defaults: UserDefaults = .standard) {
+    public init(
+        clock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        defaults: UserDefaults = .standard
+    ) {
         self.clock = clock
         self.defaults = defaults
     }
@@ -85,9 +87,9 @@ public final class ReceiverInput: @unchecked Sendable {
     /// The key a Mac person means on another system: the Command keys and the Control keys change places.
     public static func swapped(_ code: UInt16) -> UInt16 {
         switch code {
-        case 125: return 29   // left ⌘ (Meta) → left Ctrl
-        case 126: return 97   // right ⌘ → right Ctrl
-        case 29: return 125   // left Ctrl → left Meta (Super, Windows)
+        case 125: return 29  // left ⌘ (Meta) → left Ctrl
+        case 126: return 97  // right ⌘ → right Ctrl
+        case 29: return 125  // left Ctrl → left Meta (Super, Windows)
         case 97: return 126
         default: return code
         }
@@ -95,9 +97,9 @@ public final class ReceiverInput: @unchecked Sendable {
 
     static func swapKey(_ senderID: String) -> String { "input.commandAsControl.\(senderID)" }
 
-    public var status: Status { lock.withLock { status_ } }
+    public var status: Status { lock.withLock { current } }
     /// The sender being shown, for the words around the status.
-    public var sender: String { lock.withLock { sender_ } }
+    public var sender: String { lock.withLock { shown } }
     /// Whether what the person does goes to the sender now.
     public var controlling: Bool { status == .controlling }
 
@@ -105,16 +107,18 @@ public final class ReceiverInput: @unchecked Sendable {
 
     /// A session started: `wants` is the sender's "input" in `want`; `seal` the session's media key, used when the
     /// grant says `"sealed":true`. `control` sends a control message, `datagram` one back on the video flow.
-    func begin(sender: String, wants: Bool, seal: MediaSeal?, senderID: String? = nil, app: String? = nil,
-               control: @escaping @Sendable ([String: Any]) -> Void,
-               datagram: @escaping @Sendable ([UInt8]) -> Void) {
+    func begin(
+        sender: String, wants: Bool, seal: MediaSeal?, senderID: String? = nil, app: String? = nil,
+        control: @escaping @Sendable ([String: Any]) -> Void,
+        datagram: @escaping @Sendable ([UInt8]) -> Void
+    ) {
         let id = senderID ?? ""
         let remembered = id.isEmpty ? nil : defaults.object(forKey: Self.swapKey(id)) as? Bool
         let gen: Int = lock.withLock {
             self.senderID = id
             swap = remembered ?? !Self.isMac(app: app)
             state = nil
-            sender_ = sender
+            shown = sender
             asked = []
             trailing = 0
             sessionSeal = seal
@@ -149,12 +153,14 @@ public final class ReceiverInput: @unchecked Sendable {
             }
             let accept = Set((m["accept"] as? [String]) ?? [])
             let wasAsking = lock.withLock { () -> Bool in
-                state = InputState(token: token, accept: accept,
-                                   seal: m["sealed"] as? Bool == true ? sessionSeal : nil)
-                return status_ == .asking
+                state = InputState(
+                    token: token, accept: accept,
+                    seal: m["sealed"] as? Bool == true ? sessionSeal : nil)
+                return current == .asking
             }
-            log("viewer: input granted (\(m["grant"] ?? "")), accepts \(accept.sorted())"
-                + (m["sealed"] as? Bool == true ? ", sealed" : ""))
+            log(
+                "viewer: input granted (\(m["grant"] ?? "")), accepts \(accept.sorted())"
+                    + (m["sealed"] as? Bool == true ? ", sealed" : ""))
             // Asked for by the person: control goes on at once. Granted unasked (an "always" from before): it waits
             // for the person to take it, so that the keyboard is not taken from under them.
             set(wasAsking ? .controlling : .paused)
@@ -163,7 +169,10 @@ public final class ReceiverInput: @unchecked Sendable {
             set(.refused)
         case "off":
             letGo()
-            lock.withLock { state = nil; asked = [] }
+            lock.withLock {
+                state = nil
+                asked = []
+            }
             set(.takenBack)
         default:
             break
@@ -177,12 +186,13 @@ public final class ReceiverInput: @unchecked Sendable {
     @discardableResult
     public func use(_ device: Device) -> Bool {
         let (st, ask) = lock.withLock { () -> (Status, (@Sendable ([String: Any]) -> Void)?) in
-            guard [.idle, .takenBack].contains(status_) || (status_ == .asking && !asked.contains(device)) else {
-                return (status_, nil)
+            guard [.idle, .takenBack].contains(current) || (current == .asking && !asked.contains(device))
+            else {
+                return (current, nil)
             }
-            guard !asked.contains(device) else { return (status_, nil) }
+            guard !asked.contains(device) else { return (current, nil) }
             asked.insert(device)
-            return (status_, sendControl)
+            return (current, sendControl)
         }
         if let ask {
             ask(["t": "input_request", "devices": [device.rawValue]])
@@ -224,7 +234,9 @@ public final class ReceiverInput: @unchecked Sendable {
         change { s, now, us in s.key(code, down: down, now: now, us: us) }
     }
 
-    public func pad(_ index: Int, _ p: InputWire.Pad) { change { s, now, us in s.pad(index, p, now: now, us: us) } }
+    public func pad(_ index: Int, _ p: InputWire.Pad) {
+        change { s, now, us in s.pad(index, p, now: now, us: us) }
+    }
 
     /// The keys held now (for the window to let them go itself on a pause).
     public var held: [UInt16] { lock.withLock { state?.held ?? [] } }
@@ -234,7 +246,7 @@ public final class ReceiverInput: @unchecked Sendable {
     private func change(_ f: (inout InputState, TimeInterval, UInt32) -> Void) {
         let now = clock()
         let out: ([UInt8], (@Sendable ([UInt8]) -> Void))? = lock.withLock {
-            guard status_ == .controlling, var s = state, let send = sendDatagram else { return nil }
+            guard current == .controlling, var s = state, let send = sendDatagram else { return nil }
             f(&s, now, Self.us(now))
             trailing = Self.trailing
             let b = s.encode(now: now)
@@ -263,7 +275,7 @@ public final class ReceiverInput: @unchecked Sendable {
         let now = clock()
         let out: ([UInt8], (@Sendable ([UInt8]) -> Void))? = lock.withLock {
             guard var s = state, let send = sendDatagram else { return nil }
-            if status_ == .controlling, s.active(now: now) {
+            if current == .controlling, s.active(now: now) {
                 trailing = Self.trailing
             } else if trailing > 0 {
                 trailing -= 1
@@ -291,8 +303,8 @@ public final class ReceiverInput: @unchecked Sendable {
 
     private func set(_ s: Status) {
         let changed = lock.withLock { () -> Bool in
-            guard status_ != s else { return false }
-            status_ = s
+            guard current != s else { return false }
+            current = s
             return true
         }
         if changed {

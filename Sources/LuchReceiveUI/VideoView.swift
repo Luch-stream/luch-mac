@@ -92,8 +92,10 @@ final class VideoView: NSView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect],
-                                       owner: self))
+        addTrackingArea(
+            NSTrackingArea(
+                rect: bounds, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect],
+                owner: self))
     }
 
     override func viewDidMoveToWindow() {
@@ -106,15 +108,17 @@ final class VideoView: NSView {
         if window != nil, keyMonitor == nil {
             // Keys go through a monitor: it sees a key's up even with ⌘ held (AppKit sends no keyUp then), and keeps
             // ⌘Q, ⌘W and the menu's other shortcuts for the sender while it is controlled.
-            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { [weak self] e in
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) {
+                [weak self] e in
                 guard let self, e.window === self.window, self.window?.isKeyWindow == true else { return e }
                 return self.key(e) ? nil : e
             }
         }
         NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
         if let window {
-            NotificationCenter.default.addObserver(self, selector: #selector(resignedKey), name: NSWindow.didResignKeyNotification,
-                                                   object: window)
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(resignedKey), name: NSWindow.didResignKeyNotification,
+                object: window)
         }
     }
 
@@ -156,14 +160,15 @@ final class VideoView: NSView {
         } else {
             guard input?.controlling == true else { return }
         }
-        let bit: UInt8 = switch e.buttonNumber {
-        case 0: InputState.left
-        case 1: InputState.right
-        case 2: InputState.middle
-        case 3: InputState.back
-        case 4: InputState.forward
-        default: 0
-        }
+        let bit: UInt8 =
+            switch e.buttonNumber {
+            case 0: InputState.left
+            case 1: InputState.right
+            case 2: InputState.middle
+            case 3: InputState.back
+            case 4: InputState.forward
+            default: 0
+            }
         buttons = down ? buttons | bit : buttons & ~bit
         input?.move(to: wire(e))
         input?.buttons(buttons)
@@ -196,7 +201,8 @@ final class VideoView: NSView {
         if e.hasPreciseScrollingDeltas {
             input?.wheel(dy: -Double(e.scrollingDeltaY) * 8, dx: -Double(e.scrollingDeltaX) * 8, smooth: true)
         } else {
-            input?.wheel(dy: -Double(e.scrollingDeltaY) * 120, dx: -Double(e.scrollingDeltaX) * 120, smooth: false)
+            input?.wheel(
+                dy: -Double(e.scrollingDeltaY) * 120, dx: -Double(e.scrollingDeltaX) * 120, smooth: false)
         }
     }
 
@@ -219,15 +225,17 @@ final class VideoView: NSView {
         let eraser = penNear?.eraser ?? (e.pointingDeviceType == .eraser)
         let (x, y) = wire(e)
         let barrel = e.buttonMask.contains(.penLowerSide)
-        let contact = InputWire.Contact(id: 0, tool: eraser ? .eraser : .stylus, button: barrel, hover: !touching,
-                                        x: x, y: y, pressure: touching ? PictureMap.norm(Double(e.pressure)) : 0)
+        let contact = InputWire.Contact(
+            id: 0, tool: eraser ? .eraser : .stylus, button: barrel, hover: !touching,
+            x: x, y: y, pressure: touching ? PictureMap.norm(Double(e.pressure)) : 0)
         // AppKit's tilt is −1…1 with y towards the top of the tablet; the wire's y points down.
         let tilt = PenAngles.tilt(unitX: Double(e.tilt.x), unitY: -Double(e.tilt.y))
         var buttons: UInt8 = barrel ? InputWire.Pen.barrel : 0
         if e.buttonMask.contains(.penUpperSide) { buttons |= InputWire.Pen.barrel2 }
-        let pen = InputWire.Pen(id: 0, valid: InputWire.Pen.tilt | InputWire.Pen.rotation | InputWire.Pen.buttons,
-                                tiltX: tilt.x, tiltY: tilt.y,
-                                rotation: PenAngles.rotation(Double(e.rotation) * .pi / 180), penButtons: buttons)
+        let pen = InputWire.Pen(
+            id: 0, valid: InputWire.Pen.tilt | InputWire.Pen.rotation | InputWire.Pen.buttons,
+            tiltX: tilt.x, tiltY: tilt.y,
+            rotation: PenAngles.rotation(Double(e.rotation) * .pi / 180), penButtons: buttons)
         input?.touches([contact], pens: [pen])
     }
 

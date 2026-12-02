@@ -311,8 +311,9 @@ final class ControlServer: @unchecked Sendable {
         if error != kDNSServiceErr_NoError {
             logFailure("viewer", "bonjour register failed: \(error)")
         } else if let ref = registerRef {
-            log("viewer: advertised \(Proto.receiverType) as \(name) on port \(port)"
-                + (tlsPort > 0 ? ", TLS on \(tlsPort)" : ""))
+            log(
+                "viewer: advertised \(Proto.receiverType) as \(name) on port \(port)"
+                    + (tlsPort > 0 ? ", TLS on \(tlsPort)" : ""))
             DispatchQueue.global(qos: .utility).async {
                 _ = DNSServiceProcessResult(ref)
             }
@@ -349,7 +350,8 @@ final class ControlServer: @unchecked Sendable {
             let tls = NWProtocolTLS.Options()
             let sec = tls.securityProtocolOptions
             sec_protocol_options_set_min_tls_protocol_version(sec, .TLSv12)
-            guard let certificate = trust.certificate, let me = sec_identity_create(certificate.identity) else {
+            guard let certificate = trust.certificate, let me = sec_identity_create(certificate.identity)
+            else {
                 throw CertificateError("no TLS identity of the receiver certificate")
             }
             sec_protocol_options_set_local_identity(sec, me)
@@ -360,8 +362,11 @@ final class ControlServer: @unchecked Sendable {
             let params = NWParameters(tls: tls, tcp: tcp)
             params.allowLocalEndpointReuse = true
             // IPv4, as the plain port and the media: the media is taken only from the control connection's family.
-            if let ip = params.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options { ip.version = .v4 }
-            return try NWListener(using: params, on: port == 0 ? .any : NWEndpoint.Port(rawValue: port) ?? .any)
+            if let ip = params.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options {
+                ip.version = .v4
+            }
+            return try NWListener(
+                using: params, on: port == 0 ? .any : NWEndpoint.Port(rawValue: port) ?? .any)
         }
         func start(_ listener: NWListener) -> Bool {
             let ready = DispatchSemaphore(value: 0)
@@ -390,7 +395,9 @@ final class ControlServer: @unchecked Sendable {
         }
         tlsListener = listener
         tlsPort = listener.port?.rawValue ?? 0
-        log("viewer: listening on TLS port \(tlsPort), certificate \(PairCheck.hex(Array((trust.certificate?.fp ?? []).prefix(8))))…")
+        log(
+            "viewer: listening on TLS port \(tlsPort), certificate \(PairCheck.hex(Array((trust.certificate?.fp ?? []).prefix(8))))…"
+        )
     }
 
     private func acceptTLS(_ conn: NWConnection) {
@@ -418,9 +425,9 @@ final class ControlServer: @unchecked Sendable {
     }
 
     private static func address(_ endpoint: NWEndpoint) -> String {
-        guard case let .hostPort(host, _) = endpoint else { return "\(endpoint)" }
+        guard case .hostPort(let host, _) = endpoint else { return "\(endpoint)" }
         switch host {
-        case let .ipv4(a): return a.rawValue.map(String.init).joined(separator: ".")
+        case .ipv4(let a): return a.rawValue.map(String.init).joined(separator: ".")
         default: return "\(host)".split(separator: "%").first.map(String.init) ?? "\(host)"
         }
     }
@@ -437,9 +444,9 @@ final class ControlServer: @unchecked Sendable {
                     refusePlain(control, "not allowed on this Mac in time")
                     break loop
                 }
-            case let .answer(answer):
+            case .answer(let answer):
                 if !answered(answer, control) { break loop }
-            case let .message(object):
+            case .message(let object):
                 if !handle(object, control, inbox) { break loop }
             }
         }
@@ -493,7 +500,8 @@ final class ControlServer: @unchecked Sendable {
                 // The media only from the address the control connection came from (PROTOCOL.md 4).
                 let session = try VideoSession(
                     width: width, height: height, fps: fps,
-                    codec: AnnexB.Codec(mime: codecText) ?? .avc, sink: sink, seal: seal, peer: control.address)
+                    codec: AnnexB.Codec(mime: codecText) ?? .avc, sink: sink, seal: seal,
+                    peer: control.address)
                 session.onNeedsKeyframe = { [weak control] in control?.send(["t": "keyframe"]) }
                 state.withLock {
                     self.session = session
@@ -507,7 +515,8 @@ final class ControlServer: @unchecked Sendable {
                 if let key { ready.merge(MediaSeal.ready(key: key)) { $1 } }
                 control.send(ready)
                 owner?.input.begin(
-                    sender: senderName(from: control), wants: control.wantsInput && !inputDevices.isEmpty, seal: seal,
+                    sender: senderName(from: control), wants: control.wantsInput && !inputDevices.isEmpty,
+                    seal: seal,
                     senderID: control.senderID, app: control.senderApp,
                     control: { [weak control] in control?.send($0) },
                     datagram: { [weak session] in session?.sendBack($0) })
@@ -562,7 +571,10 @@ final class ControlServer: @unchecked Sendable {
                 let dismiss = trust.prompt.ask(
                     .allow(sender: me, why: .instead(of: them)), answer: { inbox.post(.answer($0)) })
             else {
-                control.send(["t": "error", "code": "busy", "for": "start", "detail": "\(them) is showing its screen here"])
+                control.send([
+                    "t": "error", "code": "busy", "for": "start",
+                    "detail": "\(them) is showing its screen here",
+                ])
                 return false
             }
             let answer = waitForAnswer(control, inbox, seconds: askSeconds)
@@ -570,7 +582,10 @@ final class ControlServer: @unchecked Sendable {
             guard answer == .allow, isCurrent(other) else {
                 if answer == .allow { return true }  // it ended meanwhile: the screen is free
                 log("viewer: \(me) may not take the screen from \(them)")
-                control.send(["t": "error", "code": "busy", "for": "start", "detail": "\(them) is showing its screen here"])
+                control.send([
+                    "t": "error", "code": "busy", "for": "start",
+                    "detail": "\(them) is showing its screen here",
+                ])
                 return false
             }
         }
@@ -609,14 +624,16 @@ final class ControlServer: @unchecked Sendable {
         }
         if control.greeted { return true }  // one hello per connection
         control.greeted = true
-        let sender = (message["name"] as? String).map { String($0.prefix(64)) }.flatMap { $0.isEmpty ? nil : $0 }
+        let sender =
+            (message["name"] as? String).map { String($0.prefix(64)) }.flatMap { $0.isEmpty ? nil : $0 }
             ?? control.address
         control.senderName = sender
         control.senderID = message["id"] as? String
         control.wantsInput = (message["want"] as? [String])?.contains("input") == true
         control.senderApp = message["app"] as? String
-        log("viewer: hello from \(sender) app=\(message["app"] as? String ?? "?")"
-            + (control.secure ? " (TLS)" : " (plain)"))
+        log(
+            "viewer: hello from \(sender) app=\(message["app"] as? String ?? "?")"
+                + (control.secure ? " (TLS)" : " (plain)"))
         guard let trust else {
             control.send(welcome(secure: false))
             return true
@@ -794,14 +811,14 @@ final class ControlServer: @unchecked Sendable {
             endPrompt()
             log("viewer: pairing with \(sender) \(ip): wrong code")
             control.send(Self.refusal("wrong_code", retryMs: gate.retryMs(fp: fp, address: ip, now: now)))
-        case let .answered(answer):
+        case .answered(let answer):
             if answer == .deny {
                 gate.strike(fp: fp, address: ip, now: Gate.now())
                 control.send(Self.refusal("denied"))
             } else {
                 control.send(Self.refusal("dismissed"))
             }
-        case let .timedOut(why):
+        case .timedOut(let why):
             log("viewer: pairing with \(sender) \(ip): \(why)")
             control.send(Self.refusal("timeout"))
         case .gone:
@@ -817,9 +834,9 @@ final class ControlServer: @unchecked Sendable {
             let left = until.timeIntervalSinceNow
             if left <= 0 { return nil }
             switch inbox.next(timeout: left) {
-            case let .answer(a):
+            case .answer(let a):
                 return a
-            case let .message(m):
+            case .message(let m):
                 if m["t"] as? String == "ping" { control.send(["t": "pong", "n": m["n"] ?? 0]) }
                 if m["t"] as? String == "bye" { return nil }
             case .timeout, .gone:
@@ -839,21 +856,26 @@ final class ControlServer: @unchecked Sendable {
     }
 
     /// The code check, one round per digit, the sender committing and opening first (PROTOCOL.md 3a).
-    private func rounds(_ control: Control, _ inbox: Inbox, code: [UInt8], sender: [UInt8], me: [UInt8]) -> Rounds {
+    private func rounds(_ control: Control, _ inbox: Inbox, code: [UInt8], sender: [UInt8], me: [UInt8])
+        -> Rounds
+    {
         for (round, digit) in code.enumerated() {
             // The first commitment comes once the person has typed the code; the rest follow at once.
-            let first = expect(control, inbox, "pair_commit", round: round, seconds: round == 0 ? codeSeconds : 5)
-            guard case let .success(c) = first else { return failure(first, round: round, "pair_commit") }
+            let first = expect(
+                control, inbox, "pair_commit", round: round, seconds: round == 0 ? codeSeconds : 5)
+            guard case .success(let c) = first else { return failure(first, round: round, "pair_commit") }
             guard let nonce = PairCheck.random(PairCheck.nonceSize) else { return .gone }
             let mine = PairCheck.commitment(
-                role: PairCheck.receiver, round: round, digit: digit, nonce: nonce, sender: sender, receiver: me)
+                role: PairCheck.receiver, round: round, digit: digit, nonce: nonce, sender: sender,
+                receiver: me)
             control.send(["t": "pair_commit", "round": round, "c": PairCheck.hex(mine)])
             let opened = expect(control, inbox, "pair_open", round: round, seconds: 5)
-            guard case let .success(o) = opened else { return failure(opened, round: round, "pair_open") }
+            guard case .success(let o) = opened else { return failure(opened, round: round, "pair_open") }
             guard let theirs = (c["c"] as? String).flatMap(PairCheck.unhex),
                 let n = (o["n"] as? String).flatMap(PairCheck.unhex), n.count == PairCheck.nonceSize,
                 PairCheck.commitment(
-                    role: PairCheck.sender, round: round, digit: digit, nonce: n, sender: sender, receiver: me)
+                    role: PairCheck.sender, round: round, digit: digit, nonce: n, sender: sender, receiver: me
+                )
                     == theirs
             else { return .wrongCode }
             control.send(["t": "pair_open", "round": round, "n": PairCheck.hex(nonce)])
@@ -871,9 +893,10 @@ final class ControlServer: @unchecked Sendable {
     private func failure(_ e: Expected, round: Int, _ t: String) -> Rounds {
         switch e {
         case .success: return .gone
-        case let .answer(a): return .answered(a)
+        case .answer(let a): return .answered(a)
         case .timeout:
-            return .timedOut(round == 0 && t == "pair_commit" ? "nobody typed the code in time" : "the sender went quiet")
+            return .timedOut(
+                round == 0 && t == "pair_commit" ? "nobody typed the code in time" : "the sender went quiet")
         case .gone: return .gone
         }
     }
@@ -886,7 +909,7 @@ final class ControlServer: @unchecked Sendable {
             let left = until.timeIntervalSinceNow
             if left <= 0 { return .timeout }
             switch inbox.next(timeout: left) {
-            case let .message(m):
+            case .message(let m):
                 let kind = m["t"] as? String ?? ""
                 if kind == "ping" {
                     control.send(["t": "pong", "n": m["n"] ?? 0])
@@ -898,7 +921,7 @@ final class ControlServer: @unchecked Sendable {
                     if kind != "bye" { log("viewer: pairing: expected \(t) \(round), got \(kind)") }
                     return .gone
                 }
-            case let .answer(a):
+            case .answer(let a):
                 // Allow is not a question while the code is up; anything else ends pairing.
                 if a != .allow { return .answer(a) }
             case .timeout:
@@ -944,7 +967,6 @@ final class ControlServer: @unchecked Sendable {
     private func isCurrent(_ control: Control) -> Bool {
         state.withLock { current === control }
     }
-
 
     // MARK: - session
 

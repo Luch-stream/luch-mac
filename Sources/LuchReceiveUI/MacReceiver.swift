@@ -77,8 +77,9 @@ public final class MacReceiver {
             logFailure("receive", "no TLS, older senders only: \(error.localizedDescription)")
         }
         // The window drives the sender too (PROTOCOL.md 4i): its keyboard, its mouse, a tablet's pen, gamepads.
-        let receiver = Receiver(name: name, sink: sink, trust: trust ?? .askOnly(prompt),
-                                inputDevices: ["keyboard", "mouse", "gamepad"])
+        let receiver = Receiver(
+            name: name, sink: sink, trust: trust ?? .askOnly(prompt),
+            inputDevices: ["keyboard", "mouse", "gamepad"])
         receiver.input.onStatus = { @Sendable [weak self] status in
             Task { @MainActor in self?.control(status) }
         }
