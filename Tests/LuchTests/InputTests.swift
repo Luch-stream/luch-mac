@@ -92,6 +92,9 @@ final class InputWireTests: XCTestCase {
         moved[7] ^= 1  // another sequence number: another nonce, and the header is bound
         XCTAssertThrowsError(try InputWire.parse(moved, seal: seal)) { XCTAssertEqual($0 as? InputWire.ParseError, .doesNotOpen) }
         XCTAssertThrowsError(try InputWire.parse(b, seal: MediaSeal(key: [UInt8](repeating: 1, count: 16))))
+        var future = b
+        future[1] = 2  // a version this does not know is not taken for a sealed one
+        XCTAssertThrowsError(try InputWire.parse(future, seal: seal)) { XCTAssertEqual($0 as? InputWire.ParseError, .unknownVersion) }
 
         // The nonce, by hand: what another implementation must make.
         var nonce = [UInt8](repeating: 0, count: 12)

@@ -265,7 +265,7 @@ public enum InputWire {
             break
         case (version, .some):
             throw ParseError.notSealed
-        case let (versionSealed, .some(s)):
+        case (versionSealed, .some(let s)):
             guard let plain = s.openInput(header: Array(buf[0..<header]), sealed: body) else {
                 throw ParseError.doesNotOpen
             }
