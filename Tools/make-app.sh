@@ -79,6 +79,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <string>Luch reads the QR code on a TV's screen, only while you ask it to find receivers that way.</string>
     <key>NSLocationUsageDescription</key>
     <string>Luch reads the name of your Wi-Fi network only when you connect directly to a TV, to come back to it after.</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>Luch asks for your administrator password to put its command line on the PATH, only when you choose to.</string>
     <key>NSLocationWhenInUseUsageDescription</key>
     <string>Luch reads the name of your Wi-Fi network only when you connect directly to a TV, to come back to it after.</string>
     <key>NSBonjourServices</key>

@@ -4,5 +4,9 @@
 <dict>
     <key>com.apple.security.device.audio-input</key><true/>
     <key>com.apple.security.device.camera</key><true/>
+    <!-- The Wi-Fi network's name when connecting straight to a TV (LuchFind/WiFi.swift, CoreLocation). -->
+    <key>com.apple.security.personal-information.location</key><true/>
+    <!-- The administrator's password asked through AppleScript to put luchctl on the PATH (LuchApp/ShellSetup.swift). -->
+    <key>com.apple.security.automation.apple-events</key><true/>
 </dict>
 </plist>
