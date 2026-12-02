@@ -25,6 +25,45 @@ final class SoundChoiceTests: XCTestCase {
         XCTAssertNil(caps(audio: []).audioCodec)
     }
 
+    func testThePersonsFormatWinsWhenTheReceiverPlaysIt() {
+        let both = ["audio/opus", "audio/pcm"]
+        XCTAssertEqual(SoundFormat.auto.pick(both), "audio/opus", "auto: the receiver's order")
+        XCTAssertEqual(SoundFormat.pcm.pick(both), "audio/pcm")
+        XCTAssertEqual(SoundFormat.opus.pick(["audio/pcm", "audio/opus"]), "audio/opus")
+        XCTAssertEqual(SoundFormat.opus.pick(["audio/pcm"]), "audio/pcm", "a choice it cannot play falls back")
+        XCTAssertEqual(SoundFormat.pcm.pick(["audio/opus"]), "audio/opus")
+        XCTAssertNil(SoundFormat.pcm.pick(["audio/aac"]))
+        XCTAssertEqual(caps(audio: both).audioCodec(.pcm), "audio/pcm")
+        XCTAssertEqual(caps(audio: both).audioCodec, "audio/opus")
+    }
+
+    func testAGroupAgreesOnOneFormat() {
+        let both = ["audio/pcm", "audio/opus"], opus = ["audio/opus"], pcm = ["audio/pcm"]
+        XCTAssertEqual(SoundFormat.auto.agree([both, opus]), "audio/opus", "the one every member plays")
+        XCTAssertEqual(SoundFormat.auto.agree([both, pcm]), "audio/pcm")
+        XCTAssertEqual(SoundFormat.auto.agree([opus, pcm]), "audio/opus", "none in common: the first one's best")
+        XCTAssertEqual(SoundFormat.pcm.agree([opus, both]), "audio/opus", "PCM chosen, the first has none")
+        XCTAssertEqual(SoundFormat.opus.agree([both, both]), "audio/opus", "a choice all play wins the order")
+        XCTAssertEqual(SoundFormat.auto.agree([["audio/aac"], pcm]), "audio/pcm", "one that plays nothing has no say")
+        XCTAssertNil(SoundFormat.auto.agree([]))
+    }
+
+    func testTheChoiceIsKeptPerReceiverWithADefault() throws {
+        let suite = "luch.test.soundFormat.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = SyncStore(defaults: defaults)
+        XCTAssertEqual(store.defaultSoundFormat, .auto)
+        XCTAssertNil(store.soundFormat("tv"))
+        store.defaultSoundFormat = .pcm
+        XCTAssertEqual(store.effectiveSoundFormat("tv"), .pcm, "the default")
+        store.setSoundFormat(.opus, for: "tv")
+        XCTAssertEqual(store.effectiveSoundFormat("tv"), .opus, "its own")
+        XCTAssertEqual(store.effectiveSoundFormat("other"), .pcm)
+        store.setSoundFormat(nil, for: "tv")
+        XCTAssertEqual(store.effectiveSoundFormat("tv"), .pcm, "back to the default")
+    }
+
     func testAReceiverWithPCMOnlyStillGetsSound() {
         let options = MirrorOptions()
         XCTAssertTrue(CodecPlanner.plan(caps: caps(audio: ["audio/pcm"]), receiverID: nil, options: options).audio)
