@@ -19,6 +19,8 @@ let package = Package(
         .library(name: "LuchProto", targets: ["LuchProto"]),
         .library(name: "LuchReceive", targets: ["LuchReceive"]),
         .library(name: "LuchAudio", targets: ["LuchAudio"]),
+        // The ways to a TV, their words and icons (luch-linux assets/transports): the Mac menu and the iOS app.
+        .library(name: "LuchWays", targets: ["LuchWays"]),
         // Automatic crash and error reports (AutoReports.swift); it builds for iOS too.
         .library(name: "LuchCrash", targets: ["LuchCrash"]),
         // Loaded into the system perl, not linked into anything (NowPlaying.swift says why).
@@ -27,6 +29,7 @@ let package = Package(
     targets: [
         .systemLibrary(name: "COpus", path: "Sources/COpus", pkgConfig: "opus", providers: [.brew(["opus"])]),
         .target(name: "LuchProto", path: "Sources/LuchProto"),
+        .target(name: "LuchWays", path: "Sources/LuchWays"),
         .target(name: "LuchNet", dependencies: ["LuchProto"], path: "Sources/LuchNet"),
         .target(name: "CVirtualDisplay", path: "Sources/CVirtualDisplay",
                 linkerSettings: [.linkedFramework("CoreGraphics"), .linkedFramework("Foundation")]),
@@ -63,7 +66,7 @@ let package = Package(
         .executableTarget(name: "LuchApp",
                           dependencies: ["LuchProto", "LuchNet", "LuchMedia", "LuchEngine", "LuchLocal", "LuchCast",
                                          "LuchPresent", "LuchFind", "LuchTV", "LuchWeb", "LuchReport", "LuchReceiveUI",
-                                         "LuchCrash", "LuchUpdate"],
+                                         "LuchCrash", "LuchUpdate", "LuchWays"],
                           path: "Sources/LuchApp"),
         .executableTarget(name: "luchctl", dependencies: ["LuchLocal"], path: "Sources/luchctl"),
         // The receiver alone, as its own app (Tools/make-viewer.sh).
@@ -72,7 +75,7 @@ let package = Package(
         .testTarget(name: "LuchTests",
                     dependencies: ["LuchProto", "LuchNet", "LuchMedia", "LuchEngine", "LuchCast", "LuchLocal",
                                    "LuchPresent", "LuchFind", "LuchTV", "LuchWeb", "LuchReport", "LuchReceive",
-                                   "LuchCrash", "LuchCrashProbe", "LuchUpdate", "LuchApp"],
+                                   "LuchCrash", "LuchCrashProbe", "LuchUpdate", "LuchApp", "LuchWays"],
                     path: "Tests/LuchTests"),
     ]
 )
