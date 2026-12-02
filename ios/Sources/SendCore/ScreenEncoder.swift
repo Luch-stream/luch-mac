@@ -4,6 +4,7 @@
 import CoreMedia
 import CoreVideo
 import Foundation
+import LuchProto
 import VideoToolbox
 
 /// The capture thread owns it and VideoToolbox calls back on its own queue; nothing else touches it.
@@ -156,7 +157,9 @@ final class ScreenEncoder: @unchecked Sendable {
             }
             guard status == noErr, let pointer else { continue }
             out.append(contentsOf: [0, 0, 0, 1])
-            out.append(contentsOf: UnsafeBufferPointer(start: pointer, count: size))
+            let ps = [UInt8](UnsafeBufferPointer(start: pointer, count: size))
+            // VideoToolbox's H.264 SPS has no VUI: the receiver is told there is no reordering (LuchProto's H264).
+            out.append(contentsOf: H264.lowDelaySPS(ps) ?? ps)
         }
         return out
     }

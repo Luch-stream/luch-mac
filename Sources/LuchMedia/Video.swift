@@ -262,7 +262,11 @@ public final class VideoEncoder {
 
         // VideoToolbox does not always attach kCMSampleAttachmentKey_NotSync, so take the truth from the
         // bitstream itself: an access unit that contains an IRAP NAL is a key frame.
-        let nals = Self.nalUnits(avcc, nalLengthSize: nalLengthSize)
+        var nals = Self.nalUnits(avcc, nalLengthSize: nalLengthSize)
+        // An SPS in the access unit itself gets the same low-delay VUI as the ones from the format description.
+        if codec == .h264 {
+            nals = nals.map { nal in H264.lowDelaySPS([UInt8](nal)).map { Data($0) } ?? nal }
+        }
         let isIRAP = nals.contains { codec.isIRAP($0) }
         let annexB = Self.annexB(nals: nals, paramSets: paramSets, isIDR: isIRAP)
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
@@ -305,7 +309,15 @@ public final class VideoEncoder {
                     parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil)
             }
             if status == noErr, let pointer, size > 0 {
-                paramSets.append(Data(bytes: pointer, count: size))
+                var ps = [UInt8](UnsafeBufferPointer(start: pointer, count: size))
+                // VideoToolbox's SPS has no VUI: a decoder may then hold pictures back for reordering that never
+                // comes. It is told there is none (luch-proto's h264.rs does the same for luchd).
+                if codec == .h264, let low = H264.lowDelaySPS(ps) {
+                    log("encoder: H.264 SPS told: no reordering, \(H264.readSPS(low)?.restriction?.buffering ?? 0) "
+                        + "pictures buffered")
+                    ps = low
+                }
+                paramSets.append(Data(ps))
             }
         }
         log("encoder: \(codec.label) parameter sets: \(paramSets.map { $0.count }) bytes, NAL length size \(nalLengthSize)")
