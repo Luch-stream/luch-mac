@@ -149,6 +149,7 @@ public enum Cast {
         return total + (Double(num) ?? 0)
     }
 
+    #if os(macOS)
     /// A document as PDF: a PDF as it is; text through cupsfilter; office files through LibreOffice when installed.
     public static func toPDF(_ path: URL, outDir: URL) throws -> URL {
         let e = ext(path.path)
@@ -175,6 +176,7 @@ public enum Cast {
         guard p.terminationStatus == 0, ok else { throw CastError.bad("could not turn \(path.lastPathComponent) into PDF") }
         return out
     }
+    #endif
 
     static func fileURL(_ s: String) throws -> URL {
         let raw = s.hasPrefix("file://") ? (URL(string: s)?.path ?? s) : s

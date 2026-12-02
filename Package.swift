@@ -18,6 +18,9 @@ let package = Package(
         // The iOS app (ios/project.yml) links these two.
         .library(name: "LuchProto", targets: ["LuchProto"]),
         .library(name: "LuchReceive", targets: ["LuchReceive"]),
+        // The iOS gallery sends photos and videos with these: the control channel and pairing, and the file server.
+        .library(name: "LuchNet", targets: ["LuchNet"]),
+        .library(name: "LuchCast", targets: ["LuchCast"]),
         .library(name: "LuchAudio", targets: ["LuchAudio"]),
         // Automatic crash and error reports (AutoReports.swift); it builds for iOS too.
         .library(name: "LuchCrash", targets: ["LuchCrash"]),
@@ -36,7 +39,10 @@ let package = Package(
         .target(name: "LuchLocal", dependencies: ["LuchProto"], path: "Sources/LuchLocal"),
         // Finding receivers past mDNS and waking them (PROTOCOL.md 1, luchd's find/ and wake.rs).
         .target(name: "LuchFind", dependencies: ["LuchProto", "LuchNet"], path: "Sources/LuchFind"),
-        .target(name: "LuchCast", dependencies: ["LuchProto", "LuchNet", "LuchEngine"], path: "Sources/LuchCast"),
+        // The engine only names this Mac for the hello: the iOS app gives its own name and builds this without it.
+        .target(name: "LuchCast",
+                dependencies: ["LuchProto", "LuchNet", .target(name: "LuchEngine", condition: .when(platforms: [.macOS]))],
+                path: "Sources/LuchCast"),
         .target(name: "LuchTV", dependencies: ["LuchProto", "LuchNet", "LuchCast"], path: "Sources/LuchTV"),
         .target(name: "LuchWeb", dependencies: ["LuchProto", "LuchNet", "LuchTV"], path: "Sources/LuchWeb"),
         // Crashes and failures to the developers' GlitchTip on their own: the signal handler is C (luch_crash.c).
