@@ -1,0 +1,191 @@
+// The TVs this phone can show its photos and videos on: found by Bonjour the way the Mac finds them (LuchNet's
+// Discovery, with the interface each one is on), one chosen and remembered, and one cast channel to it (TLS and the
+// pairing code when it offers them, PROTOCOL.md 3a). Mirroring the screen uses the same choice.
+// SPDX-License-Identifier: GPL-3.0-or-later
+import Foundation
+import LuchCast
+import LuchNet
+import LuchProto
+import Observation
+import UIKit
+
+@MainActor
+@Observable
+final class TVs {
+    /// Where pairing with a TV stands, for the code sheet.
+    struct Pairing: Equatable, Identifiable {
+        var id: String
+        var name: String
+        /// "allow" (the TV asks its person first), "code" (type the code it shows), "failed".
+        var step: String
+        var reason: String?
+    }
+
+    private(set) var list: [Receiver] = []
+    private(set) var chosenID: String? = UserDefaults.standard.string(forKey: "gallery.tv")
+    private(set) var session: CastSession?
+    private(set) var connecting = false
+    var pairing: Pairing?
+    /// The last thing that went wrong, in words, for a banner.
+    var problem: String?
+
+    /// Every message of the open session, on the main actor.
+    var onMessage: ((Message) -> Void)?
+
+    private let discovery = Discovery()
+    private let configServer = ConfigServer()
+    private var poll: Task<Void, Never>?
+
+    var chosen: Receiver? { list.first { $0.id == chosenID } }
+
+    init() {
+        Connector.shared.onPairChanged = { [weak self] id, state in
+            let step = state["step"] as? String ?? ""
+            let name = state["name"] as? String ?? id
+            let reason = state["reason"] as? String
+            Task { @MainActor in self?.pairingChanged(id: id, name: name, step: step, reason: reason) }
+        }
+    }
+
+    func start() {
+        if let fake = GalleryDebug.fakeTV {
+            // Screenshots and tests on the simulator: one receiver on loopback, nothing announced or looked for.
+            list = [fake]
+            chosenID = chosenID ?? fake.id
+            return
+        }
+        guard poll == nil else { return }
+        configServer.start()
+        discovery.onUpdate = nil
+        discovery.start()
+        // Discovery calls back on its own threads; the list is read here a few times a second instead.
+        poll = Task { [weak self] in
+            while !Task.isCancelled {
+                self?.refresh()
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+        }
+    }
+
+    private func refresh() {
+        let mine = Set(netInterfaces().map(\.addr))
+        // This device announces itself as a receiver too: it is not a TV to show things on.
+        let found = discovery.all().filter { r in parseIPv4(r.address).map { !mine.contains($0) } ?? true }
+        if found.map(\.id) != list.map(\.id) || found.map(\.address) != list.map(\.address) { list = found }
+    }
+
+    func choose(_ r: Receiver) {
+        guard r.id != chosenID else { return }
+        chosenID = r.id
+        UserDefaults.standard.set(r.id, forKey: "gallery.tv")
+        // The broadcast extension mirrors to the same TV.
+        let target = SendTarget(id: r.id, name: r.name, host: r.address, port: r.port, model: r.model)
+        SendConfig.store(target)
+        configServer.target = target
+        let old = session
+        session = nil
+        Task { await old?.close() }
+    }
+
+    /// The cast channel to the chosen TV, opened now when there is none (or the old one closed).
+    func connect() async throws -> CastSession {
+        if let session, !session.isOver, await session.isOpen { return session }
+        guard let r = chosen else { throw CastError.bad("Выберите телевизор") }
+        connecting = true
+        defer { connecting = false }
+        do {
+            let s = try await CastSession.open(r, id: Self.senderID, name: UIDevice.current.name, app: Self.app)
+            s.onMessage = { [weak self] m in Task { @MainActor in self?.onMessage?(m) } }
+            session = s
+            problem = nil
+            return s
+        } catch let ConnectError.pairingNeeded(id, name, allowFirst) {
+            pairing = Pairing(id: id, name: name, step: allowFirst ? "allow" : "code")
+            throw ConnectError.pairingNeeded(id: id, name: name, allowFirst: allowFirst)
+        }
+    }
+
+    /// The code typed for the TV that asked; the next `connect` gets in.
+    func pair(code: String) async {
+        guard let p = pairing else { return }
+        do {
+            try await Connector.shared.pair(p.id, code: code)
+            pairing = nil
+        } catch {
+            pairing?.step = "failed"
+            pairing?.reason = error.localizedDescription
+        }
+    }
+
+    func disconnect() {
+        let old = session
+        session = nil
+        Task { await old?.close() }
+    }
+
+    private func pairingChanged(id: String, name: String, step: String, reason: String?) {
+        switch step {
+        case "paired":
+            if pairing?.id == id { pairing = nil }
+        case "allow", "code":
+            pairing = Pairing(id: id, name: name, step: step)
+        case "failed":
+            if pairing?.id == id { pairing = Pairing(id: id, name: name, step: step, reason: reason) }
+        default:
+            break
+        }
+    }
+
+    /// This phone's id in every hello: made once, kept with the app.
+    static let senderID: String = {
+        let key = "sender.id"
+        if let id = UserDefaults.standard.string(forKey: key) { return id }
+        let id = UUID().uuidString
+        UserDefaults.standard.set(id, forKey: key)
+        return id
+    }()
+
+    static let app: String = {
+        let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+        return "luch-ios/\(v)"
+    }()
+}
+
+/// Debug-only: `-luchFakeTV 127.0.0.1:47999` puts one receiver on loopback in the list (a test receiver on this Mac,
+/// for the simulator), and the app then neither announces itself nor looks for others.
+enum GalleryDebug {
+    static let fakeTV: Receiver? = {
+        #if DEBUG
+        let args = ProcessInfo.processInfo.arguments
+        guard let i = args.firstIndex(of: "-luchFakeTV"), i + 1 < args.count else { return nil }
+        let parts = args[i + 1].split(separator: ":")
+        guard parts.count == 2, let port = UInt16(parts[1]) else { return nil }
+        return Receiver(id: "fake-tv", name: "Living room TV", model: "Luch", address: String(parts[0]),
+                        interfaceName: "lo0", interfaceIndex: 0, port: port, service: "Living room TV")
+        #else
+        return nil
+        #endif
+    }()
+
+    /// `-luchTab gallery|tvs|receive|settings`: the tab to open, for screenshots.
+    static let tab: String? = {
+        #if DEBUG
+        let args = ProcessInfo.processInfo.arguments
+        guard let i = args.firstIndex(of: "-luchTab"), i + 1 < args.count else { return nil }
+        return args[i + 1]
+        #else
+        return nil
+        #endif
+    }()
+
+    /// `-luchShow N`: show the Nth item of Recents at launch and open the controller, for screenshots.
+    static let show: Int? = {
+        #if DEBUG
+        let args = ProcessInfo.processInfo.arguments
+        guard let i = args.firstIndex(of: "-luchShow"), i + 1 < args.count else { return nil }
+        return Int(args[i + 1])
+        #else
+        return nil
+        #endif
+    }()
+}
