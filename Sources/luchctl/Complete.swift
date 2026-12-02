@@ -114,8 +114,18 @@ enum Complete {
         case "page": receiverThen([("next", ""), ("prev", "")])
         case "blank": receiverThen([("on", "black screen"), ("off", "picture back")])
         case "audio":
-            receiverThen([("auto", "held where the sound lags"), ("on", ""), ("off", "picture only"),
-                          ("sync", "always held")])
+            if before.first == "format" {
+                if before.count == 1 {
+                    out.add([("auto", "the receiver's order"), ("opus", "compressed"), ("pcm", "uncompressed"),
+                             ("default", "a receiver follows the default")])
+                } else if before.count == 2 {
+                    out.add(names)
+                }
+            } else {
+                receiverThen([("auto", "held where the sound lags"), ("on", ""), ("off", "picture only"),
+                              ("sync", "always held")])
+                if before.isEmpty { out.add([("format", "Opus or PCM")]) }
+            }
         case "quiet": if before.isEmpty { out.add([("ask", "ask once"), ("on", ""), ("off", "")]) }
         case "watch-device": if before.isEmpty { out.add([("on", "a badge on a hot TV"), ("off", "")]) }
         case "receive": if before.isEmpty { out.add([("on", "show other senders' screens here"), ("off", "")]) }
