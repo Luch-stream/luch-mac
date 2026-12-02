@@ -211,23 +211,6 @@ public func ensureScreenRecording(wait: Bool) -> Bool {
     return false
 }
 
-/// Stable sender identity, `~/Library/Application Support/Luch/id`.
-public func senderIdentity() -> (id: String, name: String) {
-    let fm = FileManager.default
-    let file = Home.support.appendingPathComponent("id")
-    if let s = try? String(contentsOf: file, encoding: .utf8), !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-        return (s.trimmingCharacters(in: .whitespacesAndNewlines), hostName())
-    }
-    let id = UUID().uuidString
-    try? (id + "\n").write(to: file, atomically: true, encoding: .utf8)
-    return (id, hostName())
-}
-
-public func hostName() -> String {
-    let n = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
-    return n.split(separator: ".").first.map(String.init) ?? "mac"
-}
-
 final class Flag {
     private var value = false
     private let lock = NSLock()

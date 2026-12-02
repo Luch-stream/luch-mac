@@ -41,10 +41,7 @@ let package = Package(
         .target(name: "LuchLocal", dependencies: ["LuchProto"], path: "Sources/LuchLocal"),
         // Finding receivers past mDNS and waking them (PROTOCOL.md 1, luchd's find/ and wake.rs).
         .target(name: "LuchFind", dependencies: ["LuchProto", "LuchNet"], path: "Sources/LuchFind"),
-        // The engine only names this Mac for the hello: the iOS app gives its own name and builds this without it.
-        .target(name: "LuchCast",
-                dependencies: ["LuchProto", "LuchNet", .target(name: "LuchEngine", condition: .when(platforms: [.macOS]))],
-                path: "Sources/LuchCast"),
+        .target(name: "LuchCast", dependencies: ["LuchProto", "LuchNet"], path: "Sources/LuchCast"),
         // A phone's photos and videos on a TV (the iOS gallery): what goes when, in which format, and following the TV.
         .target(name: "LuchGallery", dependencies: ["LuchProto"], path: "Sources/LuchGallery"),
         .target(name: "LuchTV", dependencies: ["LuchProto", "LuchNet", "LuchCast"], path: "Sources/LuchTV"),

@@ -2,9 +2,6 @@
 // session's: the same hello, then media, photos, documents, YouTube, volume and sleep, and the receiver's reports.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
-#if canImport(LuchEngine)
-import LuchEngine
-#endif
 import LuchNet
 import LuchProto
 
@@ -62,14 +59,12 @@ public final class CastSession: @unchecked Sendable {
         self.welcome = welcome
     }
 
-    #if canImport(LuchEngine)
     public static func open(_ r: Receiver) async throws -> CastSession {
         let me = senderIdentity()
         return try await open(r, id: me.id, name: me.name, app: Proto.app)
     }
-    #endif
 
-    /// `id` and `name` say who this sender is in the hello (a phone gives its own; the Mac's come from the engine).
+    /// `id` and `name` say who this sender is in the hello (a phone gives its own, not this Mac's).
     public static func open(_ r: Receiver, id: String, name: String, app: String,
                             connector: Connector = .shared) async throws -> CastSession {
         // TLS and pairing when the receiver offers them; fails with "asks for pairing" while a code waits.
