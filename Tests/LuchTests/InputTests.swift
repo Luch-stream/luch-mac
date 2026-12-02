@@ -103,6 +103,27 @@ final class InputWireTests: XCTestCase {
         XCTAssertEqual(Array(plain), Array(encode(p)[20...]))
     }
 
+    /// PROTOCOL.md 4i's known vector for sealed input (checked there with Java's and OpenSSL's AES-GCM; the Android
+    /// receiver's InputSealedTest): a stylus touch with its pen record, sealed, byte for byte, and opened back.
+    func testTheProtocolsSealedInputVector() throws {
+        func bytes(_ s: String) -> [UInt8] {
+            let c = Array(s.replacingOccurrences(of: " ", with: "").utf8)
+            return stride(from: 0, to: c.count, by: 2).map { UInt8(String(decoding: c[$0..<$0 + 2], as: UTF8.self), radix: 16)! }
+        }
+        let seal = try XCTUnwrap(MediaSeal(key: bytes("000102030405060708090a0b0c0d0e0f")))
+        let packet = InputWire.Packet(seq: 0, timeUS: 0x12345, token: 0x0123_4567_89ab_cdef, records: [
+            .touch([InputWire.Contact(id: 0, tool: .stylus, button: true, x: 0x8000, y: 0x4000, pressure: 0xc000)]),
+            .pen([InputWire.Pen(id: 0, valid: InputWire.Pen.tilt | InputWire.Pen.distance | InputWire.Pen.buttons,
+                                tiltX: 3000, tiltY: -1000, rotation: 0, distance: 0, penButtons: InputWire.Pen.barrel)]),
+        ])
+        XCTAssertEqual(Array(encode(packet)[InputWire.header...]),
+                       bytes("01 09 01 00 42 8000 4000 c000 05 0c 01 00 0d 0bb8 fc18 0000 0000 01"), "the records")
+        let datagram = bytes("0301000000000000000123450123456789abcdef eec1a2af2f230475c0202de8e605a11d332331b6da28a45621"
+                             + "508ed90b0203a282fcd9665ec82e2f92")
+        XCTAssertEqual(InputWire.encode(packet, seal: seal), datagram)
+        XCTAssertEqual(try InputWire.parse(datagram, seal: seal), packet)
+    }
+
     /// The pen's angles: upright is no tilt; leaning along +x or +y by 45°; flat; the roll in hundredths.
     func testPenTiltFromAltitudeAndAzimuth() {
         let deg = Double.pi / 180
