@@ -39,7 +39,7 @@ targets:
       path: Info.plist
       properties:
         CFBundleDisplayName: Luch
-        CFBundleShortVersionString: "0.1"
+        CFBundleShortVersionString: "0.5.2"
         NSLocalNetworkUsageDescription: Доступ к локальной сети нужен, чтобы принимать поток со стримера Luch и показывать его на этом устройстве.
         NSBonjourServices:
           - _luch._tcp
@@ -88,8 +88,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: dev.luch.ios.broadcast
         CODE_SIGN_STYLE: Manual
         PROVISIONING_PROFILE_SPECIFIER: $(PROVISIONING_PROFILE_SPECIFIER_EXT)
-        MARKETING_VERSION: "0.5"
-        CURRENT_PROJECT_VERSION: "5"
+        MARKETING_VERSION: "0.5.2"
+        CURRENT_PROJECT_VERSION: "6"
         INFOPLIST_FILE: Broadcast/Info.plist
         SWIFT_VERSION: "6.0"
         IPHONEOS_DEPLOYMENT_TARGET: "18.0"
