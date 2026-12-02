@@ -10,7 +10,7 @@ final class ControlProtocolTests: XCTestCase {
     }
 
     func testEveryProtocolTypeHasACase() {
-        XCTAssertEqual(MessageType.allCases.count, 51)
+        XCTAssertEqual(MessageType.allCases.count, 52)
         for t in MessageType.allCases {
             let json = Data("{\"t\":\"\(t.rawValue)\"}".utf8)
             let msg = try? JSONDecoder().decode(Message.self, from: json)
@@ -19,6 +19,26 @@ final class ControlProtocolTests: XCTestCase {
                 XCTFail("\(t.rawValue) fell through to .unknown")
             }
         }
+    }
+
+    /// `display` (PROTOCOL.md 4, "Turning") is a message of its own: the Engine turns its picture with it, which it
+    /// could not while the message fell through to `.unknown`.
+    func testDisplayIsTyped() throws {
+        let m = try JSONDecoder().decode(Message.self, from: Data(#"{"t":"display","current":"1080x2400@120","rotation":90}"#.utf8))
+        guard case let .display(d) = m else { return XCTFail("not a display: \(m.type)") }
+        XCTAssertEqual(d.current, "1080x2400@120")
+    }
+
+    /// Sealed input's fields are typed: the grant's `sealed`, the welcome's `input_sealed` and `touch_points`.
+    func testSealedInputFieldsAreTyped() throws {
+        let grant = try JSONDecoder().decode(Message.self, from: Data(#"{"t":"input","grant":"once","sealed":true}"#.utf8))
+        guard case let .input(i) = grant else { return XCTFail("not an input") }
+        XCTAssertEqual(i.sealed, true)
+        let welcome = try JSONDecoder().decode(
+            Message.self, from: Data(#"{"t":"welcome","input":["keyboard"],"input_sealed":true,"touch_points":10}"#.utf8))
+        guard case let .welcome(w) = welcome else { return XCTFail("not a welcome") }
+        XCTAssertEqual(w.input_sealed, true)
+        XCTAssertEqual(w.touch_points, 10)
     }
 
     func testHelloRoundTripsWithItsFields() throws {

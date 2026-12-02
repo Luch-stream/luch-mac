@@ -776,9 +776,9 @@ public final class Engine: @unchecked Sendable {
             if let charging = stats.charging { deviceCharging = charging }
             if let thermal = stats.thermal { deviceThermal = thermal }
             if let headroom = stats.thermal_headroom { deviceHeadroom = headroom }
-        case let .unknown(unknown) where unknown.fields["t"]?.string == "display":
-            // Not in the protocol's message table yet (PROTOCOL.md 4a mentions only the welcome's `hw.display`).
-            await turned(unknown.fields["current"]?.string)
+        case let .display(display):
+            // How the receiver's screen stands now (PROTOCOL.md 4, "Turning"): in the message table since the refresh.
+            await turned(display.current)
         case let .mediaKey(key):
             // The TV's remote, for the player on this Mac (PROTOCOL.md 4d).
             MediaKeys.post(key.key ?? "")
