@@ -1,5 +1,5 @@
-// Opus decode and playback for the viewer: the same datagram header as video, an `OpusHead` frame
-// before the first packet, then one Opus packet per frame.
+// Sound playback for the viewer: Opus (an `OpusHead` frame before the first packet, then one Opus packet per frame)
+// or raw PCM (PcmFrames: no head, a lost frame faded over instead of a click), with the same datagram header as video.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import AVFoundation
 import COpus
@@ -19,13 +19,19 @@ public final class AudioSession: AudioSink, @unchecked Sendable {
     private var frameCount = 0
     private var concealed = 0
     private var lastSeq: UInt32?
+    /// Raw PCM instead of Opus (the start's codec `audio/pcm`).
+    private let pcm: Bool
+    /// The last PCM frame played, to fade out in a lost one's place.
+    private var lastPCM: [Float] = []
 
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
     private var format: AVAudioFormat?
 
-    public init(input: AudioInput) {
+    public init(input: AudioInput, codec: String? = nil) {
         self.input = input
+        pcm = codec == PcmFrames.codec
+        if pcm { log("viewer: PCM 48000 Hz x2, no decoder") }
     }
 
     public func start() {
@@ -74,7 +80,9 @@ public final class AudioSession: AudioSink, @unchecked Sendable {
 
     private func readLoop() {
         while running, let frame = input.next() {
-            if frame.isConfig {
+            if pcm {
+                playPCM(frame)
+            } else if frame.isConfig {
                 configure(head: frame.bytes)
             } else {
                 concealGap(upTo: frame.seq)
@@ -168,6 +176,43 @@ public final class AudioSession: AudioSink, @unchecked Sendable {
             lock.unlock()
             log("viewer: \(played) opus frames played, \(plc) concealed")
         }
+    }
+
+    /// A PCM frame: after a gap the last one fades out in the lost ones' place and this one fades in.
+    private func playPCM(_ frame: AudioFrame) {
+        guard !frame.isConfig else { return }
+        var samples = PcmFrames.samples(frame.bytes)
+        if let last = lastSeq, frame.seq &- last > 1, !lastPCM.isEmpty {
+            schedule(interleaved: PcmFrames.fadeOut(lastPCM))
+            samples = PcmFrames.fadeIn(samples)
+            lock.withLock { concealed += 1 }
+        }
+        lastSeq = frame.seq
+        lastPCM = samples
+        schedule(interleaved: samples)
+        let played = lock.withLock { () -> Int in
+            frameCount += 1
+            return frameCount
+        }
+        if played % 1000 == 0 {
+            log("viewer: \(played) PCM frames played, \(lock.withLock { concealed }) faded over")
+        }
+    }
+
+    /// Interleaved stereo samples onto the player.
+    private func schedule(interleaved samples: [Float]) {
+        let frames = samples.count / 2
+        guard frames > 0, engine.isRunning, let format,
+            let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames))
+        else { return }
+        buffer.frameLength = AVAudioFrameCount(frames)
+        if let data = buffer.floatChannelData {
+            for f in 0..<frames {
+                data[0][f] = samples[2 * f]
+                data[1][f] = samples[2 * f + 1]
+            }
+        }
+        player.scheduleBuffer(buffer, completionHandler: nil)
     }
 
     private func ensureFormat(channels: Int) {

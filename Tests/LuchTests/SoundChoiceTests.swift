@@ -5,6 +5,8 @@ import CoreMedia
 @testable import LuchEngine
 import LuchMedia
 import LuchProto
+@testable import LuchReceive
+import LuchReceiveUI
 import XCTest
 
 final class SoundChoiceTests: XCTestCase {
@@ -62,6 +64,28 @@ final class SoundChoiceTests: XCTestCase {
         XCTAssertEqual(store.effectiveSoundFormat("other"), .pcm)
         store.setSoundFormat(nil, for: "tv")
         XCTAssertEqual(store.effectiveSoundFormat("tv"), .pcm, "back to the default")
+    }
+
+    func testThisMacListsPCMAndPutsItFirstWhenPreferred() {
+        XCTAssertEqual(MacReceiver.audioCodecs(preferPCM: false), ["audio/opus", "audio/pcm"])
+        XCTAssertEqual(MacReceiver.audioCodecs(preferPCM: true), ["audio/pcm", "audio/opus"])
+    }
+
+    func testALostPCMFrameFadesInsteadOfClicking() {
+        XCTAssertEqual(PcmFrames.samples([0xff, 0x7f, 0x00, 0x80, 0x00, 0x40, 0x01]), [32767 / 32768, -1, 0.5],
+                       "little-endian, an odd byte dropped")
+        let last = [Float](repeating: 0.8, count: 480) // 240 stereo frames, 5 ms
+        let out = PcmFrames.fadeOut(last)
+        XCTAssertEqual(out.count, last.count, "the lost frame's length")
+        XCTAssertEqual(out[0], 0.8, accuracy: 1e-6, "it starts where the sound was")
+        XCTAssertEqual(out[1], out[0], "both channels alike")
+        XCTAssertEqual(out[478], 0, "and ends in silence")
+        XCTAssertTrue(zip(out, out.dropFirst(2)).allSatisfy { $0 >= $1 }, "never rising")
+        let next = PcmFrames.fadeIn([Float](repeating: 0.5, count: 480))
+        XCTAssertEqual(next[0], 0)
+        XCTAssertEqual(next[2 * 24], 0.25, accuracy: 1e-6, "half way at 0.5 ms")
+        XCTAssertEqual(next[2 * 48], 0.5, "untouched after 1 ms")
+        XCTAssertTrue(PcmFrames.fadeOut([]).isEmpty)
     }
 
     func testAReceiverWithPCMOnlyStillGetsSound() {
