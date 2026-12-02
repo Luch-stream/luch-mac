@@ -1,4 +1,4 @@
-// The menu of a TV without Luch (a Chromecast, a DLNA TV): what it can do, for the mouse, as luchctl does it.
+// The menu of a TV without Luch (a Chromecast, a DLNA TV, or a Luch TV reached another way): what it can do, for the mouse, as luchctl does it.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import AppKit
 import LuchNet
@@ -6,9 +6,8 @@ import LuchTV
 
 extension AppDelegate {
     func tvMenu(_ r: Receiver) -> NSMenu {
-        let kind = TVKind.of(r.id)
+        // The way and what it does come first, from decorate() (WayMenu.swift).
         let m = NSMenu()
-        m.addItem(.label(kind == .cast ? "Google Cast · files and links" : "DLNA · files and links"))
         m.addItem(.run("Show File…", symbol: "doc") { [weak self] in self?.chooseFiles(for: r) })
         let link = Self.clipboardLink()
         let linkTitle = link.flatMap { URL(string: $0)?.host }.map { "Show Link from Clipboard (\($0))" }

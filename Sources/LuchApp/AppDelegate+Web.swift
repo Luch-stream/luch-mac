@@ -84,7 +84,6 @@ extension AppDelegate {
     /// A browser's menu: it only shows this screen.
     func webBrowserMenu(_ r: Receiver) -> NSMenu {
         let m = NSMenu()
-        m.addItem(.label("A browser · this screen only"))
         m.addItem(.run("Mirror Screen", symbol: "rectangle.on.rectangle") { [weak self] in self?.startMirror(r) })
         m.addItem(.run("Stop Mirroring", symbol: "stop.circle") { [weak self] in self?.stopMirror() })
         return m
