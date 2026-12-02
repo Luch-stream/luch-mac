@@ -497,7 +497,7 @@ public enum CastV2 {
                         switch type {
                         case "MEDIA_STATUS":
                             answer?.send(.success(nil))
-                            if let why = status(v) { return why }
+                            if let reason = status(v) { return reason }
                         case "RECEIVER_STATUS":
                             if let vol = (v["status"] as? [String: Any])?["volume"] as? [String: Any] { volume = vol }
                             answer?.send(.success(volumeNow))

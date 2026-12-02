@@ -143,7 +143,7 @@ public enum ReportSender {
                           finished: @escaping (Swift.Result<Sent, ReportError>) -> Void) {
             self.progress = progress
             // The session holds its delegate until it is let go.
-            let finished = { [session] (r: Swift.Result<Sent, ReportError>) in
+            let finish = { [session] (r: Swift.Result<Sent, ReportError>) in
                 session?.finishTasksAndInvalidate()
                 finished(r)
             }
@@ -151,7 +151,7 @@ public enum ReportSender {
             do {
                 zip = try Data(contentsOf: report.file)
             } catch {
-                finished(.failure(ReportError("cannot read \(report.file.lastPathComponent): \(error.localizedDescription)")))
+                finish(.failure(ReportError("cannot read \(report.file.lastPathComponent): \(error.localizedDescription)")))
                 return
             }
             let id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
@@ -165,12 +165,12 @@ public enum ReportSender {
                                                             "attachment_type": "event.attachment"], zip)])
             total = first.count + second.count
             post(first) { [self] why in
-                if let why { return finished(.failure(ReportError(why))) }
+                if let why { return finish(.failure(ReportError(why))) }
                 done = first.count
                 // GlitchTip may refuse attachments (glitchtip-backend #241): the event is in, so this cannot fail it.
                 post(second) { why in
                     if let why { log("report \(ReportSender.number(id)): the zip was not taken: \(why)") }
-                    finished(.success(Sent(number: ReportSender.number(id), eventID: id, attachError: why)))
+                    finish(.success(Sent(number: ReportSender.number(id), eventID: id, attachError: why)))
                 }
             }
         }

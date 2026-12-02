@@ -244,7 +244,7 @@ public final class GroupSession: @unchecked Sendable {
     @discardableResult
     public func setOffset(_ ms: Double, for receiverID: String) async -> Bool {
         let (part, speaker, at) = locked(lock) { () -> (Part?, GroupSpeaker?, Double) in
-            if let s = speaker, s.id == receiverID {
+            if let s = self.speaker, s.id == receiverID {
                 speakerOffset = ms
                 return (nil, s, speakerDelay())
             }
@@ -775,14 +775,14 @@ public final class GroupSession: @unchecked Sendable {
             let video = parts.filter { $0.present && $0.role.video }.compactMap(\.report.videoPtsMs)
             var need = parts.filter { $0.present && (mode == .watching || $0.role.audio) }.compactMap(\.report.needMs)
             // This Mac's speakers count as one more speaker, unless their output is too slow to wait for.
-            if let n = speaker?.needMs, n <= ThisMac.needCapMs { need.append(n) }
+            if let n = self.speaker?.needMs, n <= ThisMac.needCapMs { need.append(n) }
             d = policy.update(nowS: Date().timeIntervalSince(started), videoPtsMs: video, needMs: need)
             let offsets = pending.map { (parts[$0.0], $0.1) }
             pending = []
             let live = parts.filter(\.present)
             // The receiver's numbers are the first member's still playing.
             return (Sync.headerUnits(d.video), Sync.headerUnits(d.audio), offsets, live,
-                    live.first?.stats ?? StatsPayload(), speaker, speakerDelay(), self.speakerOffset, self.audio)
+                    live.first?.stats ?? StatsPayload(), self.speaker, speakerDelay(), self.speakerOffset, self.audio)
         }
 
         for p in live {

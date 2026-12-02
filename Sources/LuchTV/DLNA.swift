@@ -239,8 +239,8 @@ public enum DLNA {
         func command(_ c: MediaCmdPayload, _ seen: Seen) -> Result<VolumePayload?, TVError> {
             let id = [("InstanceID", "0")]
             let play = [("InstanceID", "0"), ("Speed", "1")]
-            func seek(_ to: Double) -> Result<String, TVError> {
-                let to = seen.dur.map { min(max(0, to), max(0, $0 - 1)) } ?? max(0, to)
+            func seek(_ target: Double) -> Result<String, TVError> {
+                let to = seen.dur.map { min(max(0, target), max(0, $0 - 1)) } ?? max(0, target)
                 return av.call("Seek", [("InstanceID", "0"), ("Unit", "REL_TIME"), ("Target", hms(to))])
             }
             let r: Result<String, TVError>
