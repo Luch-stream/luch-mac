@@ -25,6 +25,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         rebuild()
     }
 
+    @objc private func toggleCommand() {
+        receiver.commandAsControl.toggle()
+        rebuild()
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -41,6 +46,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             menu.addItem(item("Stop Showing", #selector(endSession)))
         }
         menu.addItem(item("Accept Senders", #selector(toggleAccept), on: receiver.accepting))
+        if receiver.canControl {
+            menu.addItem(item("Send ⌘ as Ctrl", #selector(toggleCommand), on: receiver.commandAsControl))
+        }
         menu.addItem(item("Show Window", #selector(showWindow)))
         menu.addItem(item("Always on Top", #selector(toggleTop), key: "t", on: receiver.alwaysOnTop))
         menu.addItem(item("Show Stats", #selector(toggleStats), key: "s", on: receiver.showStats))

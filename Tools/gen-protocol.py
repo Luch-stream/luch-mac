@@ -87,6 +87,8 @@ OVERRIDES = {
     # input.area is a rect of four numbers (live dump: [0,0,1,1]); devices and can are lists of names.
     ("input", "area"): "[Double]",
     ("input_request", "devices"): "[String]",
+    # Sealed input (PROTOCOL.md 4i, version 1): the grant says the sender takes it.
+    ("input", "sealed"): "Bool",
     ("now_playing", "can"): "[String]",
 }
 
@@ -114,7 +116,9 @@ EXTRA_FIELDS = {
     "media_state": {"reason": "String"},
     "welcome": {"hw": "Hardware", "bench": "Bench", "limits": "Limits", "sync": "WelcomeSync",
                 # The receiver's own volume, the same block a `volume` message answers with (PROTOCOL.md 4d).
-                "volume": "VolumePayload", "input": "[String]"},
+                "volume": "VolumePayload", "input": "[String]",
+                # What the receiver captures for the sender: sealed input it can send, how many contacts (4i).
+                "input_sealed": "Bool", "touch_points": "Int"},
 }
 
 # Nested structures the protocol spells out. Each becomes a struct with the same dictionary/Codable shape.

@@ -13,6 +13,7 @@ public enum MessageType: String, Codable, Sendable, CaseIterable {
     case bleWake = "ble_wake"
     case bye = "bye"
     case direct = "direct"
+    case display = "display"
     case doc = "doc"
     case docPage = "doc_page"
     case docReady = "doc_ready"
@@ -835,6 +836,7 @@ public enum Message: Codable, Sendable, Equatable {
     case bleWake(BleWakePayload)
     case bye(ByePayload)
     case direct(DirectPayload)
+    case display(DisplayPayload)
     case doc(DocPayload)
     case docPage(DocPagePayload)
     case docReady(DocReadyPayload)
@@ -890,6 +892,7 @@ public enum Message: Codable, Sendable, Equatable {
         case .bleWake: return "ble_wake"
         case .bye: return "bye"
         case .direct: return "direct"
+        case .display: return "display"
         case .doc: return "doc"
         case .docPage: return "doc_page"
         case .docReady: return "doc_ready"
@@ -950,6 +953,7 @@ public enum Message: Codable, Sendable, Equatable {
         case "ble_wake": self = .bleWake(try BleWakePayload(from: decoder))
         case "bye": self = .bye(try ByePayload(from: decoder))
         case "direct": self = .direct(try DirectPayload(from: decoder))
+        case "display": self = .display(try DisplayPayload(from: decoder))
         case "doc": self = .doc(try DocPayload(from: decoder))
         case "doc_page": self = .docPage(try DocPagePayload(from: decoder))
         case "doc_ready": self = .docReady(try DocReadyPayload(from: decoder))
@@ -1014,6 +1018,7 @@ public enum Message: Codable, Sendable, Equatable {
         case let .bleWake(p): fields = p.dictionary
         case let .bye(p): fields = p.dictionary
         case let .direct(p): fields = p.dictionary
+        case let .display(p): fields = p.dictionary
         case let .doc(p): fields = p.dictionary
         case let .docPage(p): fields = p.dictionary
         case let .docReady(p): fields = p.dictionary
@@ -1287,6 +1292,39 @@ public struct DirectPayload: Codable, Sendable, Equatable {
         self.port = d["port"]?.decode(Int.self)
         self.ssid = d["ssid"]?.decode(String.self)
         self.tls_port = d["tls_port"]?.decode(Int.self)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(dictionary)
+    }
+}
+/// `display`.
+public struct DisplayPayload: Codable, Sendable, Equatable {
+    /// Unknown keys the peer sent, kept for a round trip.
+    public var extra: [String: JSONValue] = [:]
+    public var current: String?
+    public var rotation: JSONValue?
+    public init(current: String? = nil, rotation: JSONValue? = nil) {
+        self.current = current
+        self.rotation = rotation
+    }
+
+    private static let known: Set<String> = ["current", "rotation"]
+
+    public var dictionary: [String: JSONValue] {
+        var d = extra
+        if let v = current { d["current"] = .string(v) }
+        if let v = rotation { d["rotation"] = v }
+        return d
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        let d = try c.decode([String: JSONValue].self)
+        self.extra = d.filter { !Self.known.contains($0.key) && $0.key != "t" }
+        self.current = d["current"]?.decode(String.self)
+        self.rotation = d["rotation"]?.decode(JSONValue.self)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -1579,21 +1617,24 @@ public struct InputPayload: Codable, Sendable, Equatable {
     public var accept: [String]?
     public var area: [Double]?
     public var grant: String?
+    public var sealed: Bool?
     public var token: String?
-    public init(accept: [String]? = nil, area: [Double]? = nil, grant: String? = nil, token: String? = nil) {
+    public init(accept: [String]? = nil, area: [Double]? = nil, grant: String? = nil, sealed: Bool? = nil, token: String? = nil) {
         self.accept = accept
         self.area = area
         self.grant = grant
+        self.sealed = sealed
         self.token = token
     }
 
-    private static let known: Set<String> = ["accept", "area", "grant", "token"]
+    private static let known: Set<String> = ["accept", "area", "grant", "sealed", "token"]
 
     public var dictionary: [String: JSONValue] {
         var d = extra
         if let v = accept { d["accept"] = .array(v.map { .string($0) }) }
         if let v = area { d["area"] = .array(v.map { .double($0) }) }
         if let v = grant { d["grant"] = .string(v) }
+        if let v = sealed { d["sealed"] = .bool(v) }
         if let v = token { d["token"] = .string(v) }
         return d
     }
@@ -1605,6 +1646,7 @@ public struct InputPayload: Codable, Sendable, Equatable {
         self.accept = d["accept"]?.decode([String].self)
         self.area = d["area"]?.decode([Double].self)
         self.grant = d["grant"]?.decode(String.self)
+        self.sealed = d["sealed"]?.decode(Bool.self)
         self.token = d["token"]?.decode(String.self)
     }
 
@@ -2284,17 +2326,20 @@ public struct PairOpenPayload: Codable, Sendable, Equatable {
 public struct PairRefusedPayload: Codable, Sendable, Equatable {
     /// Unknown keys the peer sent, kept for a round trip.
     public var extra: [String: JSONValue] = [:]
+    public var detail: String?
     public var reason: String?
     public var retry_s: Int?
-    public init(reason: String? = nil, retry_s: Int? = nil) {
+    public init(detail: String? = nil, reason: String? = nil, retry_s: Int? = nil) {
+        self.detail = detail
         self.reason = reason
         self.retry_s = retry_s
     }
 
-    private static let known: Set<String> = ["reason", "retry_s"]
+    private static let known: Set<String> = ["detail", "reason", "retry_s"]
 
     public var dictionary: [String: JSONValue] {
         var d = extra
+        if let v = detail { d["detail"] = .string(v) }
         if let v = reason { d["reason"] = .string(v) }
         if let v = retry_s { d["retry_s"] = .int(v) }
         return d
@@ -2304,6 +2349,7 @@ public struct PairRefusedPayload: Codable, Sendable, Equatable {
         let c = try decoder.singleValueContainer()
         let d = try c.decode([String: JSONValue].self)
         self.extra = d.filter { !Self.known.contains($0.key) && $0.key != "t" }
+        self.detail = d["detail"]?.decode(String.self)
         self.reason = d["reason"]?.decode(String.self)
         self.retry_s = d["retry_s"]?.decode(Int.self)
     }
@@ -3190,6 +3236,7 @@ public struct WelcomePayload: Codable, Sendable, Equatable {
     public var hw: Hardware?
     public var id: String?
     public var input: [String]?
+    public var input_sealed: Bool?
     public var limits: Limits?
     public var max: String?
     public var model: String?
@@ -3198,14 +3245,16 @@ public struct WelcomePayload: Codable, Sendable, Equatable {
     public var probe: Bool?
     public var sync: WelcomeSync?
     public var token: String?
+    public var touch_points: Int?
     public var v: Int?
     public var volume: VolumePayload?
-    public init(bench: Bench? = nil, decoders: [String]? = nil, hw: Hardware? = nil, id: String? = nil, input: [String]? = nil, limits: Limits? = nil, max: String? = nil, model: String? = nil, modes: [String]? = nil, name: String? = nil, probe: Bool? = nil, sync: WelcomeSync? = nil, token: String? = nil, v: Int? = nil, volume: VolumePayload? = nil) {
+    public init(bench: Bench? = nil, decoders: [String]? = nil, hw: Hardware? = nil, id: String? = nil, input: [String]? = nil, input_sealed: Bool? = nil, limits: Limits? = nil, max: String? = nil, model: String? = nil, modes: [String]? = nil, name: String? = nil, probe: Bool? = nil, sync: WelcomeSync? = nil, token: String? = nil, touch_points: Int? = nil, v: Int? = nil, volume: VolumePayload? = nil) {
         self.bench = bench
         self.decoders = decoders
         self.hw = hw
         self.id = id
         self.input = input
+        self.input_sealed = input_sealed
         self.limits = limits
         self.max = max
         self.model = model
@@ -3214,11 +3263,12 @@ public struct WelcomePayload: Codable, Sendable, Equatable {
         self.probe = probe
         self.sync = sync
         self.token = token
+        self.touch_points = touch_points
         self.v = v
         self.volume = volume
     }
 
-    private static let known: Set<String> = ["bench", "decoders", "hw", "id", "input", "limits", "max", "model", "modes", "name", "probe", "sync", "token", "v", "volume"]
+    private static let known: Set<String> = ["bench", "decoders", "hw", "id", "input", "input_sealed", "limits", "max", "model", "modes", "name", "probe", "sync", "token", "touch_points", "v", "volume"]
 
     public var dictionary: [String: JSONValue] {
         var d = extra
@@ -3227,6 +3277,7 @@ public struct WelcomePayload: Codable, Sendable, Equatable {
         if let v = hw { d["hw"] = .object(v.dictionary) }
         if let v = id { d["id"] = .string(v) }
         if let v = input { d["input"] = .array(v.map { .string($0) }) }
+        if let v = input_sealed { d["input_sealed"] = .bool(v) }
         if let v = limits { d["limits"] = .object(v.dictionary) }
         if let v = max { d["max"] = .string(v) }
         if let v = model { d["model"] = .string(v) }
@@ -3235,6 +3286,7 @@ public struct WelcomePayload: Codable, Sendable, Equatable {
         if let v = probe { d["probe"] = .bool(v) }
         if let v = sync { d["sync"] = .object(v.dictionary) }
         if let v = token { d["token"] = .string(v) }
+        if let v = touch_points { d["touch_points"] = .int(v) }
         if let v = v { d["v"] = .int(v) }
         if let v = volume { d["volume"] = .object(v.dictionary) }
         return d
@@ -3249,6 +3301,7 @@ public struct WelcomePayload: Codable, Sendable, Equatable {
         self.hw = d["hw"]?.decode(Hardware.self)
         self.id = d["id"]?.decode(String.self)
         self.input = d["input"]?.decode([String].self)
+        self.input_sealed = d["input_sealed"]?.decode(Bool.self)
         self.limits = d["limits"]?.decode(Limits.self)
         self.max = d["max"]?.decode(String.self)
         self.model = d["model"]?.decode(String.self)
@@ -3257,6 +3310,7 @@ public struct WelcomePayload: Codable, Sendable, Equatable {
         self.probe = d["probe"]?.decode(Bool.self)
         self.sync = d["sync"]?.decode(WelcomeSync.self)
         self.token = d["token"]?.decode(String.self)
+        self.touch_points = d["touch_points"]?.decode(Int.self)
         self.v = d["v"]?.decode(Int.self)
         self.volume = d["volume"]?.decode(VolumePayload.self)
     }

@@ -48,6 +48,21 @@ struct StreamView: View {
                     // Separate items on purpose: the system moves each one where it belongs, so a
                     // closed Duo collects them into its side region and an iPhone keeps a bottom bar.
                     ToolbarItemGroup(placement: .bottomBar) {
+                        // The control switch: touches, the Pencil, the keyboard and the pointer go to the sender.
+                        // A tap switches control; held, the menu has "⌘ как Ctrl" for a Mac keyboard.
+                        if viewer.control != .unavailable {
+                            Menu {
+                                Toggle("⌘ как Ctrl", isOn: Binding(
+                                    get: { viewer.commandAsControl }, set: { viewer.commandAsControl = $0 }))
+                            } label: {
+                                Image(systemName: viewer.controlOn ? "hand.point.up.left.fill" : "hand.point.up.left")
+                                    .frame(width: 24, height: 24)
+                            } primaryAction: {
+                                viewer.controlOn.toggle()
+                            }
+                            .accessibilityLabel(viewer.controlOn ? "Перестать управлять" : "Управлять отправителем")
+                        }
+
                         Button {
                             viewer.requestKeyframe()
                         } label: {
@@ -93,6 +108,18 @@ struct StreamView: View {
     private var videoPane: some View {
         VideoSurface(onReady: { viewer.attach($0) }, onDismantle: { viewer.detach($0) })
             .background(Color.black)
+            .overlay(alignment: .top) {
+                if !viewer.controlLine.isEmpty {
+                    Text(viewer.controlLine)
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(LuchStyle.primaryText)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .glassSurface(cornerRadius: 14)
+                        .padding(.top, 10)
+                        .allowsHitTesting(false)
+                }
+            }
     }
 }
 

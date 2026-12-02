@@ -2,58 +2,17 @@
 // the same datagrams alike, then the Mac's mapping, the permission and the whole way over a UDP pair.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import CoreGraphics
+import CryptoKit
 import Darwin
 import XCTest
 @testable import LuchEngine
 @testable import LuchMedia
 @testable import LuchNet
-import LuchProto
+@testable import LuchProto
 
-/// The receiver's side of the format: what luchd's tests encode with.
+/// The receiver's side of the format: what luchd's tests encode with (now LuchProto's own encoder).
 func encode(_ p: InputWire.Packet) -> [UInt8] {
-    var out: [UInt8] = [InputWire.kind, InputWire.version, 0, 0]
-    func be<T: FixedWidthInteger>(_ v: T, _ b: inout [UInt8]) { withUnsafeBytes(of: v.bigEndian) { b += $0 } }
-    be(p.seq, &out)
-    be(p.timeUS, &out)
-    be(p.token, &out)
-    for rec in p.records {
-        var b: [UInt8] = []
-        let type: UInt8
-        switch rec {
-        case let .touch(cs):
-            b.append(UInt8(cs.count))
-            for c in cs {
-                b += [c.id, c.tool.rawValue | (c.button ? 0x40 : 0) | (c.hover ? 0x80 : 0)]
-                for v in [c.x, c.y, c.pressure] { be(v, &b) }
-            }
-            type = InputWire.recTouch
-        case let .pointer(p):
-            b += [p.buttons, (p.abs != nil ? 1 : 0) | (p.smooth ? 2 : 0)]
-            be(p.abs?.x ?? 0, &b)
-            be(p.abs?.y ?? 0, &b)
-            for v in [p.rel.x, p.rel.y, p.wheel.y, p.wheel.x] { be(v, &b) }
-            type = InputWire.recPointer
-        case let .keys(k):
-            be(k.first, &b)
-            b.append(UInt8(k.events.count))
-            for e in k.events {
-                be(e.code, &b)
-                b.append(e.down ? 1 : 0)
-            }
-            b.append(UInt8(k.held.count))
-            for c in k.held { be(c, &b) }
-            type = InputWire.recKeys
-        case let .gamepad(g):
-            b += [g.index, g.connected ? 1 : 0]
-            be(g.buttons, &b)
-            for v in [g.left.x, g.left.y, g.right.x, g.right.y] { be(v, &b) }
-            be(g.triggers.left, &b)
-            be(g.triggers.right, &b)
-            type = InputWire.recGamepad
-        }
-        out += [type, UInt8(b.count)] + b
-    }
-    return out
+    InputWire.encode(p)
 }
 
 private func finger(_ id: UInt8, _ x: UInt16, _ y: UInt16) -> InputWire.Contact {
@@ -105,6 +64,76 @@ final class InputWireTests: XCTestCase {
         // A pointer record with too few bytes for its fields.
         let w = encode(InputWire.Packet(seq: 0, token: 0, records: [])) + [InputWire.recPointer, 2, 0, 0]
         XCTAssertThrowsError(try InputWire.parse(w)) { XCTAssertEqual($0 as? InputWire.ParseError, .badRecord) }
+    }
+
+    /// input-v1 B: the pen record's bytes, as the extension lays them out.
+    func testPenRecordBytesAreAsDocumented() throws {
+        let pen = InputWire.Pen(id: 2, valid: 0x0f, tiltX: -4500, tiltY: 9000, rotation: 35999, distance: 0x1234,
+                                penButtons: 0b1101)
+        let b = encode(InputWire.Packet(seq: 0, token: 0, records: [.pen([pen])]))
+        XCTAssertEqual(Array(b[InputWire.header...]),
+                       [5, 12, 1, 2, 0x0f, 0xee, 0x6c, 0x23, 0x28, 0x8c, 0x9f, 0x12, 0x34, 0x0d])
+        XCTAssertEqual(try InputWire.parse(b).records, [.pen([pen])])
+    }
+
+    /// input-v1 A: version 1, the header in the clear and bound, the records sealed with nonce 0x83|0|seq|0.
+    func testSealedDatagramsOpenOnlyWithTheirKeyAndHeader() throws {
+        let key = [UInt8](0..<16)
+        let seal = try XCTUnwrap(MediaSeal(key: key))
+        let p = sample()
+        let b = InputWire.encode(p, seal: seal)
+        XCTAssertEqual(b[1], InputWire.versionSealed)
+        XCTAssertEqual(Array(b[4..<20]), Array(encode(p)[4..<20]), "the header otherwise as plain")
+        XCTAssertEqual(b.count, encode(p).count + MediaSeal.tag)
+        XCTAssertEqual(try InputWire.parse(b, seal: seal), p)
+        XCTAssertThrowsError(try InputWire.parse(encode(p), seal: seal)) { XCTAssertEqual($0 as? InputWire.ParseError, .notSealed) }
+        XCTAssertThrowsError(try InputWire.parse(b)) { XCTAssertEqual($0 as? InputWire.ParseError, .unknownVersion) }
+        var moved = b
+        moved[7] ^= 1  // another sequence number: another nonce, and the header is bound
+        XCTAssertThrowsError(try InputWire.parse(moved, seal: seal)) { XCTAssertEqual($0 as? InputWire.ParseError, .doesNotOpen) }
+        XCTAssertThrowsError(try InputWire.parse(b, seal: MediaSeal(key: [UInt8](repeating: 1, count: 16))))
+
+        // The nonce, by hand: what another implementation must make.
+        var nonce = [UInt8](repeating: 0, count: 12)
+        nonce[0] = 0x83
+        nonce[4..<8] = b[4..<8]
+        let box = try AES.GCM.SealedBox(nonce: AES.GCM.Nonce(data: nonce), ciphertext: b[20..<(b.count - 16)],
+                                        tag: b.suffix(16))
+        let plain = try AES.GCM.open(box, using: SymmetricKey(data: key), authenticating: Array(b[0..<20]))
+        XCTAssertEqual(Array(plain), Array(encode(p)[20...]))
+    }
+
+    /// The pen's angles: upright is no tilt; leaning along +x or +y by 45°; flat; the roll in hundredths.
+    func testPenTiltFromAltitudeAndAzimuth() {
+        let deg = Double.pi / 180
+        XCTAssertTrue(PenAngles.tilt(altitude: 90 * deg, azimuth: 1.2) == (0, 0))
+        XCTAssertTrue(PenAngles.tilt(altitude: 45 * deg, azimuth: 0) == (4500, 0))
+        XCTAssertTrue(PenAngles.tilt(altitude: 45 * deg, azimuth: 90 * deg) == (0, 4500))
+        XCTAssertTrue(PenAngles.tilt(altitude: 45 * deg, azimuth: 180 * deg) == (-4500, 0))
+        XCTAssertTrue(PenAngles.tilt(altitude: 0, azimuth: 0) == (9000, 0), "flat on the glass, leaning right")
+        XCTAssertTrue(PenAngles.tilt(altitude: 60 * deg, azimuth: 270 * deg) == (0, -3000), "leaning up")
+        // 30° from the screen towards the lower right: atan2(cos45·cos30, sin30) = 50.77°.
+        let t = PenAngles.tilt(altitude: 30 * deg, azimuth: 45 * deg)
+        XCTAssertEqual(t.x, 5077)
+        XCTAssertEqual(t.y, 5077)
+        XCTAssertTrue(PenAngles.tilt(unitX: 0.5, unitY: -1) == (4500, -9000))
+        XCTAssertEqual(PenAngles.unit(-4500), -0.5)
+        XCTAssertEqual(PenAngles.rotation(.pi), 18000)
+        XCTAssertEqual(PenAngles.rotation(-.pi / 2), 27000)
+        XCTAssertEqual(PenAngles.rotation(2 * .pi), 0)
+    }
+
+    /// A pen record adds its tilt, rotation and distance to the touch record's stylus.
+    func testThePenRecordAddsToTheStylus() {
+        var t = InputTracker(token: 1)
+        let stylus = InputWire.Contact(id: 4, tool: .stylus, x: 65535, y: 0, pressure: 65535)
+        let ev = t.apply(InputWire.Packet(seq: 1, token: 1, records: [
+            .pen([InputWire.Pen(id: 4, valid: InputWire.Pen.tilt | InputWire.Pen.rotation, tiltX: 3000, tiltY: -1500,
+                                rotation: 9000)]),
+            .touch([stylus]),
+        ]), now: 0)
+        XCTAssertEqual(ev, [.pen(.init(x: 1, y: 0, pressure: 1, touching: true, eraser: false, button: false,
+                                       tilt: (30, -15), rotation: 90))])
     }
 
     func testSequenceComparisonWraps() {
@@ -392,17 +421,43 @@ final class InputInjectorTests: XCTestCase {
         ])
     }
 
-    func testAStylusOnTheGlassIsATouchAndHoveringMovesThePointer() {
+    /// A stylus is a tablet pen: near with its end, down, dragging with pressure, tilt and rotation, up, away.
+    func testAStylusIsATabletPenWithPressureTiltAndRotation() {
         let i = injector()
-        let pen = { (touching: Bool) in
-            InputEvent.Pen(x: 0.5, y: 0.5, pressure: touching ? 1 : 0, touching: touching, eraser: false, button: false)
+        let pen = { (touching: Bool, pressure: Double) in
+            InputEvent.Pen(x: 0.5, y: 0.5, pressure: pressure, touching: touching, eraser: false, button: false,
+                           tilt: (45, -9), rotation: 270)
         }
-        i.inject(.pen(pen(false)))
-        i.inject(.pen(pen(true)))
-        i.inject(.pen(pen(false)))
+        i.inject(.pen(pen(false, 0)))
+        i.inject(.pen(pen(true, 0.25)))
+        i.inject(.pen(pen(true, 0.75)))
+        i.inject(.pen(pen(false, 0)))
         i.inject(.penOut)
-        XCTAssertEqual(posted.map { if case .button = $0 { return "button" } else { return "move" } },
-                       ["move", "move", "button", "button", "move"])
+        let mid = CGPoint(x: 960, y: 540)
+        let t = { (p: Double, b: Int) in MacInput.Tablet(pressure: p, tiltX: 0.5, tiltY: -0.1, rotation: 270, buttons: b) }
+        XCTAssertEqual(posted, [
+            .proximity(enter: true, eraser: false),
+            .pen(at: mid, phase: .hover, tablet: t(0, 0)),
+            .pen(at: mid, phase: .down, tablet: t(0.25, 1)),
+            .pen(at: mid, phase: .drag, tablet: t(0.75, 1)),
+            .pen(at: mid, phase: .up, tablet: t(0, 0)),
+            .proximity(enter: false, eraser: false),
+        ])
+    }
+
+    /// Turning the pen over is another tool: out with the pen, in with the eraser; lifted first if it was down.
+    func testTheEraserEndComesInAsAnotherTool() {
+        let i = injector()
+        i.inject(.pen(InputEvent.Pen(x: 0, y: 0, pressure: 1, touching: true, eraser: false, button: false)))
+        i.inject(.pen(InputEvent.Pen(x: 0, y: 0, pressure: 1, touching: true, eraser: true, button: false)))
+        let kinds = posted.map { m -> String in
+            switch m {
+            case let .proximity(enter, eraser): return "\(enter ? "in" : "out")\(eraser ? " eraser" : "")"
+            case let .pen(_, phase, _): return "\(phase)"
+            default: return "other"
+            }
+        }
+        XCTAssertEqual(kinds, ["in", "down", "up", "out", "in eraser", "down"])
     }
 }
 
@@ -419,8 +474,13 @@ final class InputPermissionTests: XCTestCase {
         guard case let .input(input) = m else { return XCTFail("not an input: \(m.type)") }
         XCTAssertEqual(input.grant, "once")
         XCTAssertEqual(input.token, "00000000000000ab")
-        XCTAssertEqual(input.accept, ["touch", "pointer", "keyboard"])
+        XCTAssertEqual(input.accept, ["touch", "pointer", "keyboard", "pen"])
         XCTAssertEqual(input.area, [1920, 1080])
+        XCTAssertNil(input.sealed, "sealed input only when asked for")
+        guard case let .input(sealed) = InputGate.message(.always, token: 1, area: (1, 1), sealed: true) else {
+            return XCTFail("not an input")
+        }
+        XCTAssertEqual(sealed.sealed, true)
 
         var no = InputGate(canInject: true)
         XCTAssertEqual(no.request(), .ask)
@@ -482,9 +542,9 @@ final class InputFlowTests: XCTestCase {
         return (s, r, from)
     }
 
-    private func send(_ p: InputWire.Packet, from r: Int32, to: sockaddr_in) {
+    private func send(_ p: InputWire.Packet, from r: Int32, to: sockaddr_in, seal: MediaSeal? = nil) {
         var to = to
-        let b = encode(p)
+        let b = InputWire.encode(p, seal: seal)
         withUnsafePointer(to: &to) { p in
             p.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                 _ = Darwin.sendto(r, b, b.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
@@ -495,6 +555,44 @@ final class InputFlowTests: XCTestCase {
     private func wait(_ ok: () -> Bool) {
         let until = Date().addingTimeInterval(2)
         while !ok(), Date() < until { Thread.sleep(forTimeInterval: 0.02) }
+    }
+
+    /// input-v1 A: a receiver whose welcome says `input_sealed`, in a session with a key, is asked for sealed input;
+    /// then a plain datagram is dropped (no downgrade), a sealed one under another key too, and the right one lands.
+    func testSealedInputIsAskedForAndNothingElseIsTaken() throws {
+        let (video, r, to) = flow()
+        defer { close(r) }
+        let posted = Box<MacInput>(), sent = Box<Message>()
+        let control = InputControl(always: true, ask: { _, _, _ in XCTFail("not asked") }, remember: { _ in },
+                                   permission: InputPermission(allowed: { true }, request: {}),
+                                   post: posted.add, location: { .zero })
+        control.welcome(WelcomePayload(input: ["keyboard"], input_sealed: true), name: "Mac")
+        let key = [UInt8](repeating: 7, count: 16)
+        control.started(video: video, geometry: { InputGeometry(area: CGRect(x: 0, y: 0, width: 100, height: 100)) },
+                        key: key, send: sent.add)
+        let grant = try XCTUnwrap(sent.all.first)
+        XCTAssertEqual(grant["sealed"] as? Bool, true)
+        let token = try XCTUnwrap(UInt64(grant["token"] as? String ?? "", radix: 16))
+        let down = InputWire.Keys(first: 0, events: [(30, true)], held: [30])
+        send(InputWire.Packet(seq: 1, token: token, records: [.keys(down)]), from: r, to: to)
+        send(InputWire.Packet(seq: 2, token: token, records: [.keys(down)]), from: r, to: to,
+             seal: MediaSeal(key: [UInt8](repeating: 8, count: 16)))
+        Thread.sleep(forTimeInterval: 0.2)
+        XCTAssertTrue(posted.all.isEmpty, "plain, or sealed under another key: dropped")
+        send(InputWire.Packet(seq: 3, token: token, records: [.keys(down)]), from: r, to: to, seal: MediaSeal(key: key))
+        wait { !posted.all.isEmpty }
+        XCTAssertEqual(posted.all.first, .key(0x00, down: true, flags: []))
+        control.ended()
+
+        // Without `input_sealed` in the welcome, or without a key, nothing sealed is asked for.
+        let plain = InputControl(always: true, ask: { _, _, _ in }, remember: { _ in },
+                                 permission: InputPermission(allowed: { true }, request: {}), post: { _ in },
+                                 location: { .zero })
+        let none = Box<Message>()
+        plain.welcome(WelcomePayload(input: ["keyboard"]), name: "TV")
+        plain.started(video: video, geometry: { InputGeometry(area: .zero) }, key: key, send: none.add)
+        XCTAssertNil(none.all.first?["sealed"])
+        plain.ended()
     }
 
     func testRequestAnswerGrantAndInjection() throws {

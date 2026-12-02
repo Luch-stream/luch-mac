@@ -45,6 +45,9 @@ targets:
           - _luch._tcp
           - _luchsrc._tcp
         UILaunchScreen: {}
+        # One scene, made by SceneDelegate (LuchApp.swift): its root controller can lock the pointer.
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
         UISupportedInterfaceOrientations~ipad:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight

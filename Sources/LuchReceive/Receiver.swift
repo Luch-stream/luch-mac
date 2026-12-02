@@ -1,8 +1,12 @@
 // The macOS receiver: announces itself as `_luch._tcp`, speaks the JSON control channel, and runs one
-// mirror session at a time.
+// mirror session at a time. With a ReceiverTrust it is a v1 receiver (PROTOCOL.md 3a), as the TV, luch-recv and the
+// Windows receiver are: a TLS port announced as TXT `tls`, where a sender pairs once with the code shown here and is
+// let in by its certificate afterwards, and media sealed with a key of each session; the plain port stays for older
+// senders, each connection allowed here by the person. Without one (the iOS app for now) it is the v0 receiver it was.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
 import LuchProto
+import Network
 import VideoToolbox
 import dnssd
 
@@ -20,7 +24,9 @@ public final class Receiver: @unchecked Sendable {
     public let id: String
     public var accepting = true
     /// Provided by the app: it decides whether audio is played at all.
-    public var makeAudio: ((Int32) -> AudioSink?)?
+    /// Given the session's sound: from the sender only, opened with the session's key (AudioInput); a sink that is
+    /// not made leaves it to the receiver to close.
+    public var makeAudio: ((AudioInput) -> AudioSink?)?
     /// Codecs this receiver advertised in its welcome.
     public let audioCodecs: [String]
     /// The audio codec the current sender chose; nil when it sends no sound.
@@ -33,6 +39,10 @@ public final class Receiver: @unchecked Sendable {
     public var onSession: ((String?) -> Void)?
     public var onStats: ((VideoSession.Stats) -> Void)?
     public var onError: ((String) -> Void)?
+    /// A sender paired with this receiver (its name).
+    public var onPaired: ((String) -> Void)?
+    /// This receiver driving the sender (PROTOCOL.md 4i): the window or the screen feeds it what the person does.
+    public let input = ReceiverInput()
 
     private let sink: VideoSink
     private let server: ControlServer
@@ -40,11 +50,11 @@ public final class Receiver: @unchecked Sendable {
     /// `audioCodecs` is what this device can play: Opus by default, raw PCM where no decoder exists.
     /// `videoPreference` is the codec chosen in settings; nil keeps the hardware order.
     /// `port` is the control port to try first (any free one when taken; 0 for any); `announce` false keeps it off
-    /// Bonjour, for tests that reach it by address.
+    /// Bonjour, for tests that reach it by address. `trust`: the TLS port, pairing and sealed media (v1); nil: v0 only.
     public init(
         name: String, sink: VideoSink, audioCodecs: [String] = ["audio/opus"],
         videoPreference: String? = nil, port: UInt16 = Proto.controlPort, announce: Bool = true,
-        id: String? = nil
+        id: String? = nil, trust: ReceiverTrust? = nil, inputDevices: [String] = [], touchPoints: Int = 0
     ) {
         self.name = name
         self.id = id ?? ReceiveCaps.identifier()
@@ -53,7 +63,8 @@ public final class Receiver: @unchecked Sendable {
         self.sink = sink
         self.server = ControlServer(
             name: name, id: self.id, sink: sink, audioCodecs: audioCodecs,
-            videoPreference: videoPreference, port: port, announce: announce)
+            videoPreference: videoPreference, port: port, announce: announce, trust: trust,
+            inputDevices: inputDevices, touchPoints: touchPoints)
         server.owner = self
     }
 
@@ -70,6 +81,19 @@ public final class Receiver: @unchecked Sendable {
     /// The control port it listens on, once started.
     public var port: UInt16 { server.port }
 
+    /// The TLS port, once started; 0 without one (v0 only).
+    public var tlsPort: UInt16 { server.tlsPort }
+
+    /// SHA-256 of this receiver's certificate, which a paired sender pins; nil without TLS.
+    public var fingerprint: [UInt8]? { server.trust?.certificate?.fp }
+
+    /// The senders paired with this receiver, the most recently used first.
+    public var paired: [Gate.Sender] { server.trust?.gate.paired ?? [] }
+
+    /// Forgets a paired sender by its fingerprint, id or name, all with nil; how many went.
+    @discardableResult
+    public func forget(_ who: String?) -> Int { server.trust?.gate.forget(who) ?? 0 }
+
     public func stop() {
         server.stop()
     }
@@ -84,17 +108,39 @@ public final class Receiver: @unchecked Sendable {
     func failed(_ message: String) { onError?(message) }
 }
 
-/// One control connection from a sender.
-/// Guarded by its own socket; the Bonjour callbacks run on another thread and only touch it through
-/// the methods that serialise their work.
+/// One control connection from a sender, over either port.
+/// Its link is written from the connection's thread and the stats thread; the lock keeps whole lines together.
 final class Control: @unchecked Sendable {
-    let fd: Int32
+    let link: ReceiverLink
+    /// SHA-256 of the sender's certificate: a TLS connection's; nil on the plain port.
+    let fp: [UInt8]?
+    /// The sender's address, which refusals count against.
+    let address: String
     private let lock = NSLock()
     var mirroredID: String?
     /// The name the sender gave in its hello, so a panel can say whose screen this is.
     var senderName: String?
+    /// The id the sender gave in its hello; a sender pairing again under it replaces its old key.
+    var senderID: String?
+    /// "input" in the hello's `want`: the sender can be driven from here (PROTOCOL.md 4i).
+    var wantsInput = false
+    /// The hello's `app`: which sender it is ("luch/0.1 (macos)", "luchd/0.5").
+    var senderApp: String?
+    var greeted = false
+    /// Let in: paired (TLS), allowed here (plain), or any sender at all (a receiver without trust).
+    var allowed = false
+    /// The question about a plain sender, while it is up: what takes it down, and until when it waits.
+    var asking: (@Sendable () -> Void)?
+    var askingUntil = Date.distantFuture
+    /// The question of `asking` counts in the gate until it is over.
+    var holdsPrompt = false
+    var secure: Bool { fp != nil }
 
-    init(fd: Int32) { self.fd = fd }
+    init(link: ReceiverLink, fp: [UInt8]?, address: String) {
+        self.link = link
+        self.fp = fp
+        self.address = address
+    }
 
     func send(_ object: [String: Any]) {
         guard let data = try? JSONSerialization.data(withJSONObject: object) else {
@@ -105,13 +151,17 @@ final class Control: @unchecked Sendable {
         line.append(0x0A)
         lock.lock()
         defer { lock.unlock() }
-        _ = line.withUnsafeBytes { raw in
-            Darwin.send(fd, raw.baseAddress, raw.count, MSG_NOSIGNAL)
-        }
+        _ = link.write(line)
     }
 
-    func close() { Darwin.close(fd) }
+    func close() { link.close() }
 }
+
+/// What anyone may send before being let in (PROTOCOL.md 3).
+private let free: Set<String> = ["hello", "ping", "pong", "bye", "error"]
+/// How long a question waits for its answer, and the person has to type the code on the sender (PROTOCOL.md 3a).
+let askSeconds: TimeInterval = 60
+let codeSeconds: TimeInterval = 120
 
 /// Lives across threads: the Bonjour callbacks, the session's reader and the app all hold it.
 /// Its mutable state is reached from one place at a time, which is what the annotation records.
@@ -124,6 +174,9 @@ final class ControlServer: @unchecked Sendable {
     private let videoPreference: String?
     private var listenFD: Int32 = -1
     private var running = true
+    /// The session, its sound, its connection and its key change on the connections' threads, the stats thread and
+    /// the app's: always together, under `state`.
+    private let state = NSLock()
     private var session: VideoSession?
     private var audio: AudioSink?
     private var current: Control?
@@ -135,13 +188,22 @@ final class ControlServer: @unchecked Sendable {
     private let wantedPort: UInt16
     private let announce: Bool
     private(set) var port: UInt16 = 0
+    let trust: ReceiverTrust?
+    private var tlsListener: NWListener?
+    private(set) var tlsPort: UInt16 = 0
+    /// What the window or the screen captures for the sender (the welcome's `input`); empty: nothing.
+    private let inputDevices: [String]
+    private let touchPoints: Int
 
     private let audioCodecs: [String]
 
     init(
         name: String, id: String, sink: VideoSink, audioCodecs: [String],
-        videoPreference: String? = nil, port: UInt16 = Proto.controlPort, announce: Bool = true
+        videoPreference: String? = nil, port: UInt16 = Proto.controlPort, announce: Bool = true,
+        trust: ReceiverTrust? = nil, inputDevices: [String] = [], touchPoints: Int = 0
     ) {
+        self.inputDevices = inputDevices
+        self.touchPoints = touchPoints
         self.wantedPort = port
         self.announce = announce
         self.name = name
@@ -149,6 +211,7 @@ final class ControlServer: @unchecked Sendable {
         self.sink = sink
         self.audioCodecs = audioCodecs
         self.videoPreference = videoPreference
+        self.trust = trust
     }
 
     func start() throws {
@@ -186,6 +249,14 @@ final class ControlServer: @unchecked Sendable {
         listenFD = fd
         self.port = port
         log("viewer: listening on control port \(port)")
+        if let trust, trust.certificate != nil {
+            do {
+                try listenTLS(trust)
+            } catch {
+                // Older senders still get the plain port; a paired one refuses it, as it should.
+                logFailure("viewer", "no TLS port, older senders only: \(error)")
+            }
+        }
         if announce { advertise(port: port) }
         Thread.detachNewThread { [weak self] in self?.acceptLoop() }
     }
@@ -197,6 +268,8 @@ final class ControlServer: @unchecked Sendable {
             Darwin.close(listenFD)
             listenFD = -1
         }
+        tlsListener?.cancel()
+        tlsListener = nil
         if let ref = registerRef {
             DNSServiceRefDeallocate(ref)
             registerRef = nil
@@ -205,12 +278,20 @@ final class ControlServer: @unchecked Sendable {
 
     // MARK: - discovery
 
+    /// The TXT record of PROTOCOL.md 1a: `tls` says this receiver speaks v1 there.
+    static func txt(id: String, name: String, model: String, decoders: String, tlsPort: UInt16) -> [String] {
+        var entries = [
+            "v=\(LuchProto.Proto.version)", "id=\(id)", "name=\(name)", "model=\(model)", "dec=\(decoders)",
+        ]
+        if tlsPort > 0 { entries.append("tls=\(tlsPort)") }
+        return entries
+    }
+
     private func advertise(port: UInt16) {
         var txt: [UInt8] = []
-        let entries = [
-            "v=\(LuchProto.Proto.version)", "id=\(id)", "name=\(name)", "model=\(ReceiveCaps.model())",
-            "dec=\(ReceiveCaps.shortDecoderNames(ReceiveCaps.videoDecoders()))",
-        ]
+        let entries = Self.txt(
+            id: id, name: name, model: ReceiveCaps.model(),
+            decoders: ReceiveCaps.shortDecoderNames(ReceiveCaps.videoDecoders()), tlsPort: tlsPort)
         for entry in entries {
             let bytes = Array(entry.utf8)
             txt.append(UInt8(bytes.count))
@@ -230,7 +311,8 @@ final class ControlServer: @unchecked Sendable {
         if error != kDNSServiceErr_NoError {
             logFailure("viewer", "bonjour register failed: \(error)")
         } else if let ref = registerRef {
-            log("viewer: advertised \(Proto.receiverType) as \(name) on port \(port)")
+            log("viewer: advertised \(Proto.receiverType) as \(name) on port \(port)"
+                + (tlsPort > 0 ? ", TLS on \(tlsPort)" : ""))
             DispatchQueue.global(qos: .utility).async {
                 _ = DNSServiceProcessResult(ref)
             }
@@ -251,46 +333,134 @@ final class ControlServer: @unchecked Sendable {
             guard client >= 0 else { continue }
             var noSigPipe: Int32 = 1
             setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
-            let control = Control(fd: client)
+            var ip = addr.sin_addr
+            var text = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            inet_ntop(AF_INET, &ip, &text, socklen_t(INET_ADDRSTRLEN))
+            let control = Control(link: SocketLink(fd: client), fp: nil, address: String(cString: text))
             Thread.detachNewThread { [weak self] in self?.serve(control) }
         }
     }
 
-    private func serve(_ control: Control) {
-        var pending = Data()
-        var buffer = [UInt8](repeating: 0, count: 16 * 1024)
-        while running {
-            let n = recv(control.fd, &buffer, buffer.count, 0)
-            if n <= 0 { break }
-            pending.append(contentsOf: buffer[0..<n])
-            while let newline = pending.firstIndex(of: 0x0A) {
-                let line = pending[pending.startIndex..<newline]
-                pending.removeSubrange(pending.startIndex...newline)
-                guard let object = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any]
-                else { continue }
-                if !handle(object, control) {
-                    control.close()
-                    return
+    /// The TLS port: this receiver's certificate, and every sender asked for its own, whatever it is; who it is comes
+    /// from the pin (Gate), not from a signature. The handshake still proves the sender holds that certificate's key.
+    private func listenTLS(_ trust: ReceiverTrust) throws {
+        let queue = DispatchQueue(label: "luch.receiver.tls")
+        func make(_ port: UInt16) throws -> NWListener {
+            let tls = NWProtocolTLS.Options()
+            let sec = tls.securityProtocolOptions
+            sec_protocol_options_set_min_tls_protocol_version(sec, .TLSv12)
+            guard let certificate = trust.certificate, let me = sec_identity_create(certificate.identity) else {
+                throw CertificateError("no TLS identity of the receiver certificate")
+            }
+            sec_protocol_options_set_local_identity(sec, me)
+            sec_protocol_options_set_peer_authentication_required(sec, true)
+            sec_protocol_options_set_verify_block(sec, { _, _, complete in complete(true) }, queue)
+            let tcp = NWProtocolTCP.Options()
+            tcp.noDelay = true
+            let params = NWParameters(tls: tls, tcp: tcp)
+            params.allowLocalEndpointReuse = true
+            // IPv4, as the plain port and the media: the media is taken only from the control connection's family.
+            if let ip = params.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options { ip.version = .v4 }
+            return try NWListener(using: params, on: port == 0 ? .any : NWEndpoint.Port(rawValue: port) ?? .any)
+        }
+        func start(_ listener: NWListener) -> Bool {
+            let ready = DispatchSemaphore(value: 0)
+            let ok = Flag()
+            listener.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    ok.set()
+                    ready.signal()
+                case .failed, .cancelled:
+                    ready.signal()
+                default:
+                    break
                 }
             }
+            listener.newConnectionHandler = { [weak self] conn in self?.acceptTLS(conn) }
+            listener.start(queue: queue)
+            _ = ready.wait(timeout: .now() + 5)
+            if !ok.isSet { listener.cancel() }
+            return ok.isSet
         }
-        if current === control { endSession() }
+        var listener = try make(trust.tlsPort)
+        if !start(listener), trust.tlsPort != 0 {
+            listener = try make(0)
+            guard start(listener) else { throw POSIXError(.EADDRINUSE) }
+        }
+        tlsListener = listener
+        tlsPort = listener.port?.rawValue ?? 0
+        log("viewer: listening on TLS port \(tlsPort), certificate \(PairCheck.hex(Array((trust.certificate?.fp ?? []).prefix(8))))…")
+    }
+
+    private func acceptTLS(_ conn: NWConnection) {
+        let ready = DispatchSemaphore(value: 0)
+        conn.stateUpdateHandler = { state in
+            switch state {
+            case .ready, .failed, .cancelled: ready.signal()
+            default: break
+            }
+        }
+        conn.start(queue: DispatchQueue(label: "luch.receiver.tls.conn"))
+        Thread.detachNewThread { [weak self] in
+            // A client that never finishes the handshake does not keep a thread.
+            let address = Self.address(conn.endpoint)
+            guard ready.wait(timeout: .now() + 5) == .success, conn.state == .ready,
+                let fp = TLSServerLink.peerFingerprint(conn)
+            else {
+                log("viewer: \(address): TLS handshake failed or no sender certificate")
+                conn.cancel()
+                return
+            }
+            conn.stateUpdateHandler = nil
+            self?.serve(Control(link: TLSServerLink(conn), fp: fp, address: address))
+        }
+    }
+
+    private static func address(_ endpoint: NWEndpoint) -> String {
+        guard case let .hostPort(host, _) = endpoint else { return "\(endpoint)" }
+        switch host {
+        case let .ipv4(a): return a.rawValue.map(String.init).joined(separator: ".")
+        default: return "\(host)".split(separator: "%").first.map(String.init) ?? "\(host)"
+        }
+    }
+
+    private func serve(_ control: Control) {
+        let inbox = Inbox(control.link)
+        if trust == nil { control.allowed = true }
+        loop: while running {
+            switch inbox.next(timeout: 1) {
+            case .gone:
+                break loop
+            case .timeout:
+                if control.asking != nil, Date() > control.askingUntil {
+                    refusePlain(control, "not allowed on this Mac in time")
+                    break loop
+                }
+            case let .answer(answer):
+                if !answered(answer, control) { break loop }
+            case let .message(object):
+                if !handle(object, control, inbox) { break loop }
+            }
+        }
+        endAsking(control)
+        if isCurrent(control) { endSession() }
         control.close()
     }
 
     /// Returns false when the connection should close.
-    private func handle(_ message: [String: Any], _ control: Control) -> Bool {
+    private func handle(_ message: [String: Any], _ control: Control, _ inbox: Inbox) -> Bool {
         lastMessageAt = Date()
-        switch message["t"] as? String {
+        let t = message["t"] as? String ?? ""
+        if !control.allowed && !free.contains(t) {
+            control.send([
+                "t": "error", "code": "not_allowed", "for": t, "detail": "allow it on this Mac first",
+            ])
+            return true
+        }
+        switch t {
         case "hello":
-            let sender = message["name"] as? String ?? "sender"
-            control.senderName = sender
-            log("viewer: hello from \(sender)")
-            let welcome = ReceiveCaps.welcome(
-                name: name, id: id, accepting: owner?.accepting ?? true, audioCodecs: audioCodecs,
-                videoPreference: videoPreference)
-            log("viewer: welcome with \(welcome["bench"] ?? "no bench")")
-            control.send(welcome)
+            return hello(message, control, inbox)
         case "start":
             let video = message["video"] as? [String: Any] ?? [:]
             let codecText = video["codec"] as? String ?? "video/avc"
@@ -304,46 +474,439 @@ final class ControlServer: @unchecked Sendable {
                 owner?.onError?("Кодек \(refused) не поддерживается — нужен другой")
                 return true
             }
+            // Over TLS the media is sealed with a key of this session (PROTOCOL.md 4); never on the plain port.
+            var key: [UInt8]?
+            if control.secure {
+                guard let k = MediaSeal.newKey() else {
+                    control.send(["t": "error", "code": "start_failed", "detail": "no randomness for a key"])
+                    return true
+                }
+                key = k
+            }
+            let seal = key.flatMap { MediaSeal(key: $0) }
             let width = (video["width"] as? NSNumber)?.intValue ?? 1920
             let height = (video["height"] as? NSNumber)?.intValue ?? 1080
             let fps = (video["fps"] as? NSNumber)?.intValue ?? 60
+            guard mayTakeScreen(control, inbox) else { return true }
             endSession()
             do {
+                // The media only from the address the control connection came from (PROTOCOL.md 4).
                 let session = try VideoSession(
                     width: width, height: height, fps: fps,
-                    codec: AnnexB.Codec(mime: codecText) ?? .avc, sink: sink)
+                    codec: AnnexB.Codec(mime: codecText) ?? .avc, sink: sink, seal: seal, peer: control.address)
                 session.onNeedsKeyframe = { [weak control] in control?.send(["t": "keyframe"]) }
-                self.session = session
-                self.current = control
+                state.withLock {
+                    self.session = session
+                    self.current = control
+                }
                 control.mirroredID = message["mode"] as? String
-                control.send([
+                var ready: [String: Any] = [
                     "t": "ready", "video_port": Int(session.videoPort),
                     "audio_port": Int(session.audioPort),
-                ])
+                ]
+                if let key { ready.merge(MediaSeal.ready(key: key)) { $1 } }
+                control.send(ready)
+                owner?.input.begin(
+                    sender: senderName(from: control), wants: control.wantsInput && !inputDevices.isEmpty, seal: seal,
+                    senderID: control.senderID, app: control.senderApp,
+                    control: { [weak control] in control?.send($0) },
+                    datagram: { [weak session] in session?.sendBack($0) })
                 session.start()
-                if session.audioSocket >= 0, let audio = owner?.makeAudio?(session.audioSocket) {
-                    audio.start()
-                    self.audio = audio
+                if let input = session.audioInput() {
+                    if let audio = owner?.makeAudio?(input) {
+                        audio.start()
+                        state.withLock { self.audio = audio }
+                    } else {
+                        input.close()
+                    }
                 }
                 startStats()
                 owner?.sessionStarted(senderName(from: control))
-                log("viewer: start \(width)x\(height)@\(fps) \(codecText)")
+                log("viewer: start \(width)x\(height)@\(fps) \(codecText)\(seal == nil ? "" : ", sealed")")
             } catch {
                 control.send(["t": "error", "code": "start_failed", "detail": "\(error)"])
                 owner?.failed("could not open the media sockets")
                 return false
             }
         case "ping":
-            control.send(["t": "pong"])
+            var pong: [String: Any] = ["t": "pong"]
+            if let n = message["n"] { pong["n"] = n }
+            control.send(pong)
         case "stop":
-            if current === control { endSession() }
+            if isCurrent(control) { endSession() }
         case "bye":
-            if current === control { endSession() }
+            if isCurrent(control) { endSession() }
             return false
+        case "input":
+            // The grant, "no" or "off" for this session's input (PROTOCOL.md 4i); another connection's is not ours.
+            if isCurrent(control) { owner?.input.handle(message) }
+        case "pong", "error", "sender_stats", "now_playing":
+            break  // nothing to do with them here
         default:
-            break
+            // PROTOCOL.md 3: what this receiver does not know is said so, for the sender to stop asking.
+            control.send(["t": "error", "code": "unknown", "for": t])
         }
         return true
+    }
+
+    /// Who may take the screen (PROTOCOL.md 4): with nothing shown, or shown by this computer (the same id in its
+    /// hello, on any of its connections), at once; from another computer only if the person here allows it. Whatever
+    /// was shown then ends, its sender told it was replaced. False: refused, and the sender told `busy`.
+    private func mayTakeScreen(_ control: Control, _ inbox: Inbox) -> Bool {
+        guard let (_, other) = showing(), other !== control else { return true }
+        let me = control.senderName ?? control.address
+        let them = other.senderName ?? other.address
+        let sameComputer = control.senderID.map { !$0.isEmpty && $0 == other.senderID } ?? false
+        if !sameComputer, let trust {
+            guard
+                let dismiss = trust.prompt.ask(
+                    .allow(sender: me, why: .instead(of: them)), answer: { inbox.post(.answer($0)) })
+            else {
+                control.send(["t": "error", "code": "busy", "for": "start", "detail": "\(them) is showing its screen here"])
+                return false
+            }
+            let answer = waitForAnswer(control, inbox, seconds: askSeconds)
+            dismiss()
+            guard answer == .allow, isCurrent(other) else {
+                if answer == .allow { return true }  // it ended meanwhile: the screen is free
+                log("viewer: \(me) may not take the screen from \(them)")
+                control.send(["t": "error", "code": "busy", "for": "start", "detail": "\(them) is showing its screen here"])
+                return false
+            }
+        }
+        log("viewer: \(me) takes the screen from \(them)")
+        other.send(["t": "stop", "by": "receiver", "reason": "replaced"])
+        if isCurrent(other) { endSession() }
+        return true
+    }
+
+    // MARK: - who may come in (PROTOCOL.md 3a)
+
+    private func welcome(secure: Bool) -> [String: Any] {
+        var w = ReceiveCaps.welcome(
+            name: name, id: id, accepting: owner?.accepting ?? true, audioCodecs: audioCodecs,
+            videoPreference: videoPreference)
+        // v1 over TLS; an older sender on the plain port hears v0 and where the TLS port is.
+        w["v"] = secure ? 1 : 0
+        if tlsPort > 0 { w["tls_port"] = Int(tlsPort) }
+        if !inputDevices.isEmpty {
+            // What the person here can drive the sender with, and that it comes sealed when the sender asks.
+            w["input"] = inputDevices
+            w["input_sealed"] = true
+            if touchPoints > 0 { w["touch_points"] = touchPoints }
+        }
+        return w
+    }
+
+    /// The hello: a probe is answered and forgotten; otherwise the sender is let in, paired, or asked about. False:
+    /// refused, the connection closes.
+    private func hello(_ message: [String: Any], _ control: Control, _ inbox: Inbox) -> Bool {
+        if message["probe"] as? Bool == true {
+            var w = welcome(secure: control.secure)
+            w["probe"] = true
+            control.send(w)
+            return true
+        }
+        if control.greeted { return true }  // one hello per connection
+        control.greeted = true
+        let sender = (message["name"] as? String).map { String($0.prefix(64)) }.flatMap { $0.isEmpty ? nil : $0 }
+            ?? control.address
+        control.senderName = sender
+        control.senderID = message["id"] as? String
+        control.wantsInput = (message["want"] as? [String])?.contains("input") == true
+        control.senderApp = message["app"] as? String
+        log("viewer: hello from \(sender) app=\(message["app"] as? String ?? "?")"
+            + (control.secure ? " (TLS)" : " (plain)"))
+        guard let trust else {
+            control.send(welcome(secure: false))
+            return true
+        }
+        if control.secure {
+            guard admit(control, inbox, trust, repair: message["pair"] as? Bool == true) else { return false }
+            let w = welcome(secure: true)
+            log("viewer: welcome with \(w["bench"] ?? "no bench")")
+            control.send(w)
+            control.allowed = true
+            return true
+        }
+        // An older sender: the welcome as before, then the person decides here.
+        control.send(welcome(secure: false))
+        if trust.allowPlain {
+            control.allowed = true
+            return true
+        }
+        return askPlain(control, inbox, trust)
+    }
+
+    /// What a refused sender is told (section 3a), and how long it should wait.
+    static func refusal(_ reason: String, retryMs: UInt64 = 0) -> [String: Any] {
+        var m: [String: Any] = ["t": "pair_refused", "reason": reason]
+        if retryMs > 0 { m["retry_s"] = Int((retryMs + 999) / 1000) }
+        return m
+    }
+
+    /// A sender without TLS cannot pair: each of its connections is allowed here. False: not asked, refused.
+    private func askPlain(_ control: Control, _ inbox: Inbox, _ trust: ReceiverTrust) -> Bool {
+        let sender = control.senderName ?? control.address
+        let now = Gate.now()
+        let verdict = trust.gate.check(fp: nil, address: control.address, now: now)
+        guard verdict == .prompt else {
+            let wait = trust.gate.retryMs(fp: nil, address: control.address, now: now)
+            log("viewer: \(sender) \(control.address) without encryption, not asked: \(verdict)")
+            control.send([
+                "t": "error", "code": "not_allowed",
+                "detail": verdict == .banned
+                    ? "refused on this Mac; try again in \((wait + 59_999) / 60_000) min"
+                    : "this Mac is asking about someone else; try again in \((wait + 999) / 1000) s",
+            ])
+            return false
+        }
+        control.holdsPrompt = true
+        guard
+            let dismiss = trust.prompt.ask(
+                .allow(sender: sender, why: .withoutEncryption),
+                answer: { inbox.post(.answer($0)) })
+        else {
+            endAsking(control)
+            refusePlain(control, "nobody can allow it on this Mac; pair over TLS instead")
+            return false
+        }
+        control.asking = dismiss
+        control.askingUntil = Date().addingTimeInterval(askSeconds)
+        return true
+    }
+
+    /// The person's answer about a plain sender. False: refused, the connection closes.
+    private func answered(_ answer: PromptAnswer, _ control: Control) -> Bool {
+        guard control.asking != nil, let trust else { return true }
+        let sender = control.senderName ?? control.address
+        endAsking(control)
+        switch answer {
+        case .allow:
+            log("viewer: \(sender) \(control.address) without encryption: allowed here")
+            control.allowed = true
+            return true
+        case .deny:
+            trust.gate.strike(fp: nil, address: control.address, now: Gate.now())
+            refusePlain(control, "refused on this Mac")
+        case .dismissed:
+            refusePlain(control, "not allowed on this Mac")
+        }
+        return false
+    }
+
+    private func refusePlain(_ control: Control, _ why: String) {
+        log("viewer: \(control.senderName ?? "?") \(control.address) without encryption: \(why)")
+        control.send(["t": "error", "code": "not_allowed", "detail": why])
+    }
+
+    /// Takes the question about a plain sender down, and frees the gate for the next one.
+    private func endAsking(_ control: Control) {
+        control.asking?()
+        control.asking = nil
+        if control.holdsPrompt {
+            control.holdsPrompt = false
+            trust?.gate.promptEnded()
+        }
+    }
+
+    /// A TLS sender's way in: paired, or asked about here and paired with the code shown. False: refused (and told).
+    /// `repair`: the sender has no pin for this receiver ("pair" in its hello): it pairs even if it is known here.
+    private func admit(_ control: Control, _ inbox: Inbox, _ trust: ReceiverTrust, repair: Bool) -> Bool {
+        guard let senderFP = control.fp else { return false }
+        let fp = PairCheck.hex(senderFP)
+        let ip = control.address
+        let sender = control.senderName ?? ip
+        let gate = trust.gate
+        let now = Gate.now()
+        switch gate.check(fp: fp, address: ip, now: now, repair: repair) {
+        case .paired:
+            return true
+        case .banned:
+            log("viewer: pairing from \(sender) \(ip) not asked: banned")
+            control.send(Self.refusal("banned", retryMs: gate.retryMs(fp: fp, address: ip, now: now)))
+            return false
+        case .busy:
+            log("viewer: pairing from \(sender) \(ip) not asked: busy")
+            control.send(Self.refusal("busy", retryMs: gate.retryMs(fp: fp, address: ip, now: now)))
+            return false
+        case .prompt:
+            break
+        }
+        let ended = Flag()
+        let endPrompt = {
+            if !ended.isSet {
+                ended.set()
+                gate.promptEnded()
+            }
+        }
+        defer { endPrompt() }
+        guard let code = PairCheck.newCode() else {
+            control.send(Self.refusal("busy"))
+            return false
+        }
+        // Something plays: a stranger cannot flash a code over it; Allow first, then the code.
+        if let (_, playing) = showing(), playing !== control,
+            let dismiss = trust.prompt.ask(
+                .allow(sender: sender, why: .pairWhileShowing), answer: { inbox.post(.answer($0)) })
+        {
+            control.send(["t": "pair", "step": "allow"])
+            let answer = waitForAnswer(control, inbox, seconds: askSeconds)
+            dismiss()
+            switch answer {
+            case .allow?:
+                break
+            case .deny?:
+                gate.strike(fp: fp, address: ip, now: Gate.now())
+                control.send(Self.refusal("denied"))
+                return false
+            case .dismissed?:
+                control.send(Self.refusal("dismissed"))
+                return false
+            case nil:
+                control.send(Self.refusal("timeout"))
+                return false
+            }
+        }
+        let shown = String(decoding: code, as: UTF8.self)
+        guard
+            let dismiss = trust.prompt.ask(
+                .code(sender: sender, code: shown), answer: { inbox.post(.answer($0)) })
+        else {
+            log("viewer: pairing from \(sender) \(ip): nobody here to show the code to")
+            control.send(Self.refusal("busy"))
+            return false
+        }
+        defer { dismiss() }
+        log("viewer: pairing with \(sender) \(ip): the code is on this Mac")
+        control.send(["t": "pair", "step": "code", "digits": PairCheck.digits])
+        switch rounds(control, inbox, code: code, sender: senderFP, me: trust.certificate?.fp ?? []) {
+        case .paired:
+            gate.pair(fp: fp, id: control.senderID ?? "", name: sender, now: Gate.now())
+            control.send(["t": "paired"])
+            log("viewer: paired with \(sender) \(ip)")
+            owner?.onPaired?(sender)
+            return true
+        case .wrongCode:
+            let now = Gate.now()
+            gate.strike(fp: fp, address: ip, now: now)
+            // The question is over, so what the sender is told to wait is only a ban's.
+            endPrompt()
+            log("viewer: pairing with \(sender) \(ip): wrong code")
+            control.send(Self.refusal("wrong_code", retryMs: gate.retryMs(fp: fp, address: ip, now: now)))
+        case let .answered(answer):
+            if answer == .deny {
+                gate.strike(fp: fp, address: ip, now: Gate.now())
+                control.send(Self.refusal("denied"))
+            } else {
+                control.send(Self.refusal("dismissed"))
+            }
+        case let .timedOut(why):
+            log("viewer: pairing with \(sender) \(ip): \(why)")
+            control.send(Self.refusal("timeout"))
+        case .gone:
+            log("viewer: pairing with \(sender) \(ip): the sender left")
+        }
+        return false
+    }
+
+    /// The person's answer to the question up for this connection; nil when none came in `seconds` or the sender left.
+    private func waitForAnswer(_ control: Control, _ inbox: Inbox, seconds: TimeInterval) -> PromptAnswer? {
+        let until = Date().addingTimeInterval(seconds)
+        while true {
+            let left = until.timeIntervalSinceNow
+            if left <= 0 { return nil }
+            switch inbox.next(timeout: left) {
+            case let .answer(a):
+                return a
+            case let .message(m):
+                if m["t"] as? String == "ping" { control.send(["t": "pong", "n": m["n"] ?? 0]) }
+                if m["t"] as? String == "bye" { return nil }
+            case .timeout, .gone:
+                return nil
+            }
+        }
+    }
+
+    enum Rounds: Equatable {
+        case paired
+        case wrongCode
+        /// Deny or closed on this Mac while the code was up.
+        case answered(PromptAnswer)
+        case timedOut(String)
+        /// The sender left or broke the order.
+        case gone
+    }
+
+    /// The code check, one round per digit, the sender committing and opening first (PROTOCOL.md 3a).
+    private func rounds(_ control: Control, _ inbox: Inbox, code: [UInt8], sender: [UInt8], me: [UInt8]) -> Rounds {
+        for (round, digit) in code.enumerated() {
+            // The first commitment comes once the person has typed the code; the rest follow at once.
+            let first = expect(control, inbox, "pair_commit", round: round, seconds: round == 0 ? codeSeconds : 5)
+            guard case let .success(c) = first else { return failure(first, round: round, "pair_commit") }
+            guard let nonce = PairCheck.random(PairCheck.nonceSize) else { return .gone }
+            let mine = PairCheck.commitment(
+                role: PairCheck.receiver, round: round, digit: digit, nonce: nonce, sender: sender, receiver: me)
+            control.send(["t": "pair_commit", "round": round, "c": PairCheck.hex(mine)])
+            let opened = expect(control, inbox, "pair_open", round: round, seconds: 5)
+            guard case let .success(o) = opened else { return failure(opened, round: round, "pair_open") }
+            guard let theirs = (c["c"] as? String).flatMap(PairCheck.unhex),
+                let n = (o["n"] as? String).flatMap(PairCheck.unhex), n.count == PairCheck.nonceSize,
+                PairCheck.commitment(
+                    role: PairCheck.sender, round: round, digit: digit, nonce: n, sender: sender, receiver: me)
+                    == theirs
+            else { return .wrongCode }
+            control.send(["t": "pair_open", "round": round, "n": PairCheck.hex(nonce)])
+        }
+        return .paired
+    }
+
+    private enum Expected {
+        case success([String: Any])
+        case answer(PromptAnswer)
+        case timeout
+        case gone
+    }
+
+    private func failure(_ e: Expected, round: Int, _ t: String) -> Rounds {
+        switch e {
+        case .success: return .gone
+        case let .answer(a): return .answered(a)
+        case .timeout:
+            return .timedOut(round == 0 && t == "pair_commit" ? "nobody typed the code in time" : "the sender went quiet")
+        case .gone: return .gone
+        }
+    }
+
+    private func expect(_ control: Control, _ inbox: Inbox, _ t: String, round: Int, seconds: TimeInterval)
+        -> Expected
+    {
+        let until = Date().addingTimeInterval(seconds)
+        while true {
+            let left = until.timeIntervalSinceNow
+            if left <= 0 { return .timeout }
+            switch inbox.next(timeout: left) {
+            case let .message(m):
+                let kind = m["t"] as? String ?? ""
+                if kind == "ping" {
+                    control.send(["t": "pong", "n": m["n"] ?? 0])
+                } else if kind == "pong" {
+                    continue
+                } else if kind == t, (m["round"] as? NSNumber)?.intValue == round {
+                    return .success(m)
+                } else {
+                    if kind != "bye" { log("viewer: pairing: expected \(t) \(round), got \(kind)") }
+                    return .gone
+                }
+            case let .answer(a):
+                // Allow is not a question while the code is up; anything else ends pairing.
+                if a != .allow { return .answer(a) }
+            case .timeout:
+                return .timeout
+            case .gone:
+                return .gone
+            }
+        }
     }
 
     /// What this device cannot decode, or nil when both codecs are fine.
@@ -360,24 +923,38 @@ final class ControlServer: @unchecked Sendable {
     }
 
     func stopSession() {
-        if let control = current {
+        if let (_, control) = showing() {
             control.send(["t": "stop"])
         }
         endSession()
     }
 
     func requestKeyframe() {
-        current?.send(["t": "keyframe"])
+        showing()?.1.send(["t": "keyframe"])
     }
+
+    /// The session running now and its connection.
+    private func showing() -> (VideoSession, Control)? {
+        state.withLock {
+            guard let session, let current else { return nil }
+            return (session, current)
+        }
+    }
+
+    private func isCurrent(_ control: Control) -> Bool {
+        state.withLock { current === control }
+    }
+
 
     // MARK: - session
 
     private func startStats() {
-        guard statsThread == nil else { return }
         let thread = Thread { [weak self] in
-            while self?.running == true, let server = self, server.session != nil {
+            // However it ends (the watchdog's returns too), the next session starts a thread of its own again.
+            defer { self?.state.withLock { self?.statsThread = nil } }
+            while self?.running == true, let server = self, server.showing() != nil {
                 Thread.sleep(forTimeInterval: 1)
-                guard let session = server.session, let control = server.current else { break }
+                guard let (session, control) = server.showing() else { break }
                 let stats = session.takeStats()
                 server.owner?.onStats?(stats)
 
@@ -415,18 +992,26 @@ final class ControlServer: @unchecked Sendable {
                     "decoder": stats.decoder,
                 ])
             }
-            self?.statsThread = nil
         }
-        statsThread = thread
-        thread.start()
+        let first = state.withLock { () -> Bool in
+            guard statsThread == nil else { return false }
+            statsThread = thread
+            return true
+        }
+        if first { thread.start() }
     }
 
     private func endSession() {
+        let (audio, session) = state.withLock {
+            let taken = (self.audio, self.session)
+            self.audio = nil
+            self.session = nil
+            current = nil
+            return taken
+        }
+        owner?.input.end()
         audio?.stop()
-        audio = nil
         session?.stop()
-        session = nil
-        current = nil
         owner?.sessionEnded()
     }
 }

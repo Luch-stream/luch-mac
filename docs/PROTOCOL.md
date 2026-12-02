@@ -159,12 +159,15 @@ Every message has `t` (type). Unknown fields are ignored; an unknown `t` is answ
 ```
 sender   → {"t":"hello","v":0,"id":"<uuid>","name":"<host>","app":"luchd/0.1","want":["mirror","media","photo"]}
 receiver → {"t":"welcome","v":0,"id":"<uuid>","name":"<display>","model":"<model>",
-            "decoders":["video/avc","video/hevc"],"max":"3840x2160","modes":[]}
+            "decoders":["video/avc","video/hevc","video/av01"],"max":"3840x2160","modes":[]}
 either   → {"t":"ping","n":<int>}          answer {"t":"pong","n":<same>}
 either   → {"t":"bye"}                     then close
 ```
 
 - The receiver answers `hello` within 2 s or closes. `modes` lists what it can do now; v0 sends `[]`.
+- `decoders`: the video MIME types the receiver decodes in hardware, of `video/avc` (H.264), `video/hevc`,
+  `video/av01` (AV1) and `video/x-vnd.on2.vp9` (VP9, not sent by any sender yet). A receiver without the list (an
+  old one) takes H.264.
 - Either side pings every 10 s while idle; 30 s without any line = dead, close.
 - One sender at a time may hold a *session* later; v0 allows any number of connected senders.
 - On the TLS port the receiver answers `hello` with `welcome` (`"v":1`) when the sender is paired, else with the
@@ -186,7 +189,7 @@ sender   → {"t":"hello","v":1,...,"pair":true}         "pair": the sender has 
 receiver → {"t":"welcome","v":1,...}                    a paired sender: in, nothing on screen
          or {"t":"pair","step":"allow"}                 asking "allow?" on the TV first (something is playing)
          or {"t":"pair","step":"code","digits":6}       the code is on the TV (at once when idle, or after "allow")
-         or {"t":"pair_refused","reason":R,"retry_s":N} then the connection is closed
+         or {"t":"pair_refused","reason":R,"retry_s":N,"detail":"..."} then the connection is closed
 sender   → {"t":"pair_commit","round":i,"c":"<hex>"}    one round per digit, i = 0..5
 receiver → {"t":"pair_commit","round":i,"c":"<hex>"}
 sender   → {"t":"pair_open","round":i,"n":"<hex nonce>"}
@@ -195,8 +198,10 @@ receiver → {"t":"paired"}, then {"t":"welcome",...}
 ```
 
 `R` is `denied` (Deny on the TV), `dismissed` (Back), `timeout` (nobody answered in 60 s, or no code typed in
-2 min), `wrong_code`, `banned` (`retry_s` until it is asked about again) or `busy` (another prompt is up or too many
-came lately; `retry_s`).
+2 min), `wrong_code` (with `retry_s` only when this refusal banned the sender), `banned` (`retry_s` until it is asked
+about again) or `busy` (another prompt is up or too many came lately; `retry_s`). `retry_s` and `detail` are optional.
+A ban comes with a `detail` for the person, saying that someone at the TV can lift it sooner (see Limits below);
+a sender shows it as it is, or says the same in its own words.
 
 **The code check.** The TV shows six digits; the person types them on the sender. A commitment is
 `SHA-256("luch-pair-1" | role | round | digit | nonce | sender fp | receiver fp)`: `role` is the byte `S` or `R`,
@@ -214,9 +219,12 @@ a refusal. Without the "display over other apps" permission it is a notification
 
 **Limits.** A sender chooses its own `id` and key, so the receiver trusts neither alone. Refusals (Deny, a wrong
 code) count against the key and against the address: after 3 within an hour, both are not asked about for an hour
-(`banned`). One prompt at a time, and at most 5 in 10 minutes from all senders together (`busy`). At most 20
+(`banned`). The ban is kept in memory only. The TV's status screen (its settings on a phone) lists each banned sender,
+its name and address, with Unblock: that forgets the refusals of that address and key, and the next request is asked
+about as usual. One prompt at a time, and at most 5 in 10 minutes from all senders together (`busy`). At most 20
 senders are paired; the least recently used one goes. A sender pairing again under its `id` with a new key replaces
-its old key.
+its old key. A paired sender whose hello says `"pair":true` (it has lost its pin) is asked about and shown a code like
+a new one, under the same limits; its pairing stays until the right code renews it.
 
 **Home and guest.** At home (the default) pairings stay. In guest mode they last one TV session: they are
 forgotten when the TV goes to standby, and 24 hours after pairing in any case, so the next visit asks for the code
@@ -224,7 +232,8 @@ again. The status screen switches the mode and forgets all pairings.
 
 **Older senders** (the plain port) cannot pair. Each of their connections is asked about with Allow and Deny (the
 card says the sender has no encryption); Allow lets that connection in, nothing is remembered; refusals count
-against the address as above. They get no crash reports and their media is not sealed. A sender that has paired
+against the address as above; while banned, a connection is answered `not_allowed` with the same `detail` as
+`banned` (how long, and that the TV can unblock it) and closed. They get no crash reports and their media is not sealed. A sender that has paired
 with a receiver never falls back to the plain port for it: no TLS where there was TLS is refused as another device
 under that receiver's name.
 
@@ -234,7 +243,8 @@ Modelled on Sunshine and Moonlight: UDP, no jitter buffer, loss answered with a 
 
 ```
 sender   → {"t":"start","mode":"mirror","video":{"codec":"video/hevc","width":1920,"height":1080,"fps":60},
-            "audio":{"codec":"audio/opus","rate":48000,"channels":2,"frame_ms":5,"sync":false}}
+            "audio":{"codec":"audio/opus","rate":48000,"channels":2,"frame_ms":5,"sync":false},
+            "watch_device":true}                             optional: the heat badge on the TV (section 5)
 receiver → {"t":"ready","video_port":P,"audio_port":Q,       or {"t":"error","code":"start_failed","detail":"..."}
             "crypt":"aes-128-gcm","key":"<base64, 16 bytes>"}  over TLS only: the media key of this session
 receiver → {"t":"keyframe"}                                 an IDR is needed (start, or after a loss)
@@ -244,7 +254,17 @@ receiver → {"t":"stats","decode_ms":..,"host_ms":..,"fps":..,"lost":..,"droppe
            may also carry "battery" (percent), "charging", "thermal"
            ("none|light|moderate|severe|critical|emergency|shutdown"), "power_save", "interactive"
 sender   → {"t":"sender_stats","rtt_ms":..,"host_ms":..,"fps":..,"mbps":..,"encoder":"..","res":"WxH"}
+receiver → {"t":"display","current":"WxH@Hz","rotation":deg} how the picture's screen stands now: once it is up, and
+                                                             again whenever a phone turned it the other way
 ```
+
+**Turning.** On a phone or tablet the picture's screen turns with the device (as the person's auto-rotate allows); a
+TV's never does. `display` gives the screen's size the way it stands (`current`, as in the welcome's, section 5) once
+the picture is up and again each time it turns between on its side and upright. A sender that draws a screen of the
+receiver's own (a virtual screen at the receiver's mode) makes it again the same way up, with a new `start` on the same
+connection, once the turning has settled; a sender that shows its own screen as it is need do nothing, the receiver
+fits the picture. Until the first `display` a sender takes the receiver to be on its side: the welcome's `current` is
+how the receiver's own screens stood, which may be upright on a phone held on its side.
 
 The receiver ends a session itself with `reason` `back` (Back on the remote) or `screen_closed` (Home, another app
 on top, or the screen staying off; on Android 8+ the session first goes on without the screen, muted, and ends with
@@ -287,8 +307,23 @@ the sequence never repeats under one key.
 | 20 | u16 | host latency, capture to send, in 0.1 ms |
 | 22 | u16 | playout delay D in 0.1 ms (section 4k); 0 = as soon as possible, what older senders send |
 
-**Video**: one access unit per frame, Annex-B (H.264/HEVC), no B-frames, one reference frame, an IDR only when asked
-for, parameter sets inside every IDR access unit.
+**Video**: `codec` in `start` is `video/avc` (H.264), `video/hevc` or `video/av01` (AV1), one the receiver lists in
+`decoders`. One access unit per frame, no B-frames, one reference frame, an IDR only when asked for (flags bit0 set
+on it and only on it).
+
+- H.264 and HEVC: Annex-B (start codes), parameter sets (VPS/SPS/PPS) inside every IDR access unit.
+- AV1: one *temporal unit* per frame, in the low-overhead bitstream format of the AV1 spec (section 5, what IVF and
+  WebRTC carry; not the length-prefixed Annex B of the spec, and not the AV1CodecConfigurationRecord `av1C` of
+  MP4): OBUs one after another, each with `obu_has_size_field` = 1. Main profile (`seq_profile` 0), 8-bit 4:2:0.
+  A temporal delimiter OBU may open the unit (encoders put one there; the receiver drops it). The "IDR" is a key
+  frame (`frame_type` KEY_FRAME, shown: it resets every reference; an intra-only frame is not one), and its unit
+  carries the sequence header OBU, after the temporal delimiter and before the frame: `TD, SEQUENCE_HEADER, FRAME`
+  (a frame header and tile groups instead of the FRAME OBU are fine too). Every unit holds exactly one shown frame,
+  as it is to be drawn: no hidden frames for later (alt-ref), no `show_existing_frame`, no frames put off (lag in
+  frames 0), so no extra delay; tiles, metadata OBUs and padding are fine. An encoder that hands the sequence header out separately (a
+  codec-config buffer, often an `av1C` record: `0x81`, three bytes, then the OBUs) still sends it in every key
+  frame's unit. The receiver keeps the last sequence header it saw and gives it to a decoder it makes again (a new
+  surface) in front of a key frame that came without one, but senders must not count on that.
 **Audio**: Opus, one packet per datagram. A codec-config packet (flags bit1) carries the 19-byte OpusHead; it comes
 first and again with every video IDR.
 
@@ -302,7 +337,9 @@ one and mirrors on another). That computer wants something else shown, so the ol
 another of its connections gets `{"t":"stop","by":"receiver","reason":"replaced"}`. The same connection's same kind
 (another quality of a video, the screen switched within a session) replaces itself as before. From another computer
 the TV asks its person (the card of section 3a, with its own question); Allow ends what is shown, with that stop to
-its sender, and lets the new one in; Deny, Back or no answer is `{"t":"error","code":"busy","for":"<t>"}`.
+its sender, and lets the new one in; Deny, Back or no answer is `{"t":"error","code":"busy","for":"<t>"}`. The TV asks
+one thing at a time: while a pairing (3a) or another question is up the request is `busy` at once, with nothing shown,
+and a question goes away when its sender disconnects.
 
 ## 4a. Photos
 
@@ -350,7 +387,10 @@ sender   → {"t":"media_cmd","do":"play"|"pause"|"toggle"|"seek"|"skip"|"rate"|
 either   → {"t":"stop"}                   receiver adds "by":"receiver","reason":"back"|"ended" when it ends by itself
 ```
 
-- **What is played.** `src` lists the same content in one or more forms (the `<source>`s of a page, or the variants a
+- **What is played.** `welcome` lists the MIME types `media` plays in `media_types`; a receiver that plays DASH lists
+  `application/dash+xml` there (and Smooth Streaming `application/vnd.ms-sstr+xml`). A sender casts a DASH manifest
+  only to a receiver that lists it; older receivers (MediaPlayer) do not. `src` lists the same content in one or
+  more forms (the `<source>`s of a page, or the variants a
   site offers); the receiver plays the best one it can: a MIME type it can play, a codec it can decode (`decoders`),
   no bigger than its `max`, then the biggest. An HLS or DASH playlist is one `src`: the receiver picks its variant
   itself, up to its own screen, which is what makes a 4K video play in 4K from a sender with a 1080p screen.
@@ -359,13 +399,16 @@ either   → {"t":"stop"}                   receiver adds "by":"receiver","reaso
   sender must not make the TV reach into its network), with `bad_link`. `headers` (only `Referer`, `User-Agent`,
   `Origin`, `Cookie`, `Authorization`; others are ignored) go with every request. `via:"sender"`: every link points at
   the sender's address, as for photos (section 4a): local files, or a stream the sender relays (a page behind a VPN, a
-  site that needs the browser's cookies, Wi-Fi Direct). The sender serves HTTP/1.1 with `Range`, so the receiver can seek.
+  site that needs the browser's cookies, Wi-Fi Direct). A relayed HLS playlist or DASH manifest comes with its links
+  pointing at the sender too (a manifest gets a `BaseURL` of a folder the sender relays, as its pieces' names are
+  templates). The sender serves HTTP/1.1 with `Range`, so the receiver can seek.
 - **State.** The receiver owns the playback; a sender (and the page, the remote, a phone) only asks. `media_state`
   goes to the sender that started it on every change of `state`, `rate`, tracks or a seek, and every 5 s while
   playing; between them the sender moves `pos` on by `rate` × elapsed time. `"do":"state"` asks for one now. `by` says who caused the change (the
   remote or a `media_cmd`), so a sender can show "paused on the TV". `dur` is `null` for a live stream (`live:true`).
   While it waits for data in the middle of playing, the state is `loading` again, so a sender's clock stops too. A
-  live stream ignores `start` and `seek` (the position a page's player had in its own window of it).
+  live stream ignores `start` and `seek` (the position a page's player had in its own window of it), and its `pos`
+  is how far it has played since it started on this receiver.
 - **On the TV.** OK or Play/Pause toggles, left/right skip 10 s (held: the target moves on, 30 s steps after a while,
   and the seek happens when the key is let go), up shows the controls, down opens the list of speeds, the menu key or a
   long OK opens speed, sound track and subtitles, Back stops. The controls hide after 3 s.
@@ -484,11 +527,11 @@ sender: a tablet showing a laptop's desktop, a TV with a keyboard or a gamepad p
 decides first.
 
 ```
-receiver → welcome … "input":["touch","stylus","keyboard","mouse","gamepad"],"touch_points":10
+receiver → welcome … "input":["touch","stylus","keyboard","mouse","gamepad"],"touch_points":10,"input_sealed":true
 sender   → hello  … "want":[…,"input"]
 receiver → {"t":"input_request","devices":["touch"]}
 sender   → {"t":"input","grant":"once"|"always","token":"<16 hex digits>","accept":["touch","pointer","keyboard","gamepad","pen"],
-            "area":[2560,1440]}
+            "area":[2560,1440],"sealed":true}
            or {"t":"input","grant":"no"}
 sender   → {"t":"input","grant":"off"}            control taken back during the session
 ```
@@ -505,7 +548,7 @@ sender   → {"t":"input","grant":"off"}            control taken back during th
 - **The grant.** `token` goes into every input datagram; `accept` is what the sender can inject now (a sender
   that has no touch screen device turns touches into the pointer itself; `pen` with pressure needs uinput on Linux,
   see luch-linux `docs/input.md`). `area` is the size of the shown area in the sender's logical pixels, for relative
-  motion. A grant ends with the session.
+  motion. `sealed`: the sender takes sealed input (version 1, below). A grant ends with the session.
 - **The remote stays the receiver's.** Keys of the TV remote (D-pad, OK, Back, Home, media keys) keep their meaning
   on the receiver; only full keyboards, mice, gamepads, the touch screen and the stylus go to the sender. Back from
   the system (a phone's gesture or button) still ends the session.
@@ -518,12 +561,12 @@ as in section 4, but the header is the input one:
 | Offset | Size | Field |
 |---|---|---|
 | 0 | u8 | kind: 3 input |
-| 1 | u8 | version: 0 |
+| 1 | u8 | version: 0 in the clear, 1 sealed (below) |
 | 2 | u16 | reserved, 0 |
 | 4 | u32 | packet sequence, +1 per packet; older or repeated ones are dropped (compared with wrap-around) |
 | 8 | u32 | time of the newest change in it, µs on the receiver's clock (low 32 bits) |
 | 12 | u64 | token from the grant (16 hex digits = 8 bytes, big-endian) |
-| 20 | … | records: u8 type, u8 length of what follows, then that many bytes; unknown types are skipped |
+| 20 | … | records: u8 type, u8 length of what follows, then that many bytes; unknown types are skipped. Version 1: the records sealed, then the 16-byte GCM tag |
 
 All numbers are big-endian. Positions are normalized to the picture: `x`, `y` are 0…65535 from the left/top edge
 to the right/bottom edge of the video frame as sent (the receiver's own bars and crop are taken out). The records
@@ -535,6 +578,7 @@ carry **state, not events**, so a lost datagram loses nothing but one in-between
 | 2 | pointer | u8 buttons (bit 0 left, 1 right, 2 middle, 3 back, 4 forward), u8 flags (bit 0 `x`/`y` valid, bit 1 the wheel is smooth: a touchpad), u16 x, u16 y, i32 rel x, i32 rel y (running totals of relative motion since the session began, 1/16 of a logical pixel of `area`), i32 wheel y, i32 wheel x (running totals, 120 per wheel notch, positive = down / right) |
 | 3 | keys | u16 number of the first event, u8 n, n × {u16 code, u8 1 down / 0 up}, then u8 h, h × u16 code held now. Codes are Linux evdev `KEY_*`/`BTN_*` numbers. |
 | 4 | gamepad | u8 index (0…3), u8 flags (bit 0 connected; 0 = unplugged), u32 buttons, i16 left x, left y, right x, right y (−32768…32767, y positive down), u16 left trigger, right trigger (0…65535) |
+| 5 | pen | u8 n, then n × {u8 id, u8 valid, i16 tilt x, i16 tilt y, u16 rotation, u16 distance, u8 buttons}: `id` is the type-1 contact it adds to. `valid` bits: 0 tilt, 1 rotation, 2 distance, 3 buttons. `tilt x`/`tilt y`: the pen's tilt from the screen's normal towards +x (right) / +y (down), hundredths of a degree, −9000…9000 (the convention of Linux `ABS_TILT_X/Y`, Windows `tiltX/tiltY`, W3C PointerEvent `tiltX/tiltY`). `rotation`: the barrel's rotation about its own axis, hundredths of a degree 0…35999 (Apple Pencil Pro roll, Wacom Art Pen). `distance`: height above the screen while hovering, 0 touching … 65535 at the edge of detection. `buttons`: bit 0 barrel button (same as type 1's +0x40), bit 1 second barrel button, bit 2 squeeze (Apple Pencil Pro), bit 3 double-tap (a 100 ms pulse). |
 
 - **Running totals and event numbers** make loss harmless: the sender moves the pointer by the difference to the
   last totals it saw, and applies key events whose number is newer than the last it applied (u16, wrap-around).
@@ -547,12 +591,72 @@ carry **state, not events**, so a lost datagram loses nothing but one in-between
   While anything is held or moving (a contact, a button, a key, a gamepad off centre) the state is sent again every
   50 ms, and three more times after everything is let go. Each datagram carries every record of a device used in
   the session (several gamepad records when several are plugged in).
+- **The pen.** Record 1 keeps the stylus's position, pressure, tool, button and hover flag; record 5 carries the rest
+  for the contacts of type 1 that are a stylus or eraser. Senders that do not know type 5 skip it (unknown types are
+  skipped already).
 - **The sender's watchdog.** No datagram for 500 ms while something is held: everything is let go (the Wi-Fi went,
   the receiver crashed). A datagram from another address or port, with a wrong token or before the grant, is dropped.
-- The token keeps out a blind injection on the LAN; it travels in the clear like the rest of the control channel.
+- The token keeps out a blind injection on the LAN. It reaches the sender over the control channel, which is TLS on
+  the TLS port (section 3a) and in the clear only on the plain port of older senders; a version-0 datagram itself
+  is readable on the LAN, token and keys typed alike. Sealed input (below) closes that.
+
+**Sealed input (version 1).** Input in the clear lets keystrokes typed on the receiver (passwords) cross the LAN
+readable. With sealed media (a `key` in `ready`, section 4) input is sealed too:
+
+- A receiver that can seal input lists `"input_sealed":true` in its welcome. The sender says it takes sealed input in
+  its grant, `"sealed":true`, only when the receiver's welcome lists `input_sealed` and the session has a `key`.
+- A receiver that sees `"sealed":true` sends **version 1** datagrams: the 20-byte header as above (kind 3, version 1,
+  reserved, sequence, time, token), then the records sealed with AES-128-GCM under the session's media `key`, then
+  the 16-byte GCM tag. Nonce (12 bytes): `0x83 | 0 0 0 | input packet sequence (u32, big-endian) | 0 0 0 0`. Media
+  nonces start with the media kind 1…3 (section 4, "Sealed media (v1)"); 0x83 (high bit = receiver → sender, low
+  bits = input) can never equal one under the same key, and the input sequence never repeats within a session.
+  AAD: the 20-byte input header exactly as sent (version byte = 1). A datagram that does not open is dropped (it is
+  not counted for the 500 ms watchdog).
+- A sender that granted `"sealed":true` drops version-0 datagrams in that session (no downgrade) and drops a
+  version-1 datagram whose tag does not verify. A receiver that did not see `"sealed":true` (an older sender) sends
+  version 0 as before. An older receiver ignores the unknown grant field and sends version 0: a sender that wants
+  sealed input would then get nothing usable, hence it asks only a receiver whose welcome lists `input_sealed`.
+
+Known vector (checked with Java's and Node's (OpenSSL) AES-GCM; the Android receiver's `InputSealedTest`):
+
+```
+key      000102030405060708090a0b0c0d0e0f
+header   03 01 0000 00000000 00012345 0123456789abcdef       kind 3, version 1, sequence 0, time 0x12345, token
+records  01 09 01 00 42 8000 4000 c000                        touch: 1 contact, id 0, stylus + button, x, y, pressure
+         05 0c 01 00 0d 0bb8 fc18 0000 0000 01                pen: id 0, valid tilt|distance|buttons, tilt x 30.00°,
+                                                              tilt y −10.00°, rotation 0, distance 0, barrel button
+nonce    83 000000 00000000 00000000
+AAD      the header (20 bytes)
+sealed   eec1a2af2f230475c0202de8e605a11d332331b6da28a45621
+tag      508ed90b0203a282fcd9665ec82e2f92
+datagram 0301000000000000000123450123456789abcdef eec1a2af2f230475c0202de8e605a11d332331b6da28a45621
+         508ed90b0203a282fcd9665ec82e2f92
+```
+
+**The pen on each platform** (record 5):
+
+- Receivers. iPad + Apple Pencil: `force`/`maximumPossibleForce` → type-1 pressure; `altitudeAngle` +
+  `azimuthAngle(in:)` → tilt x/y (tiltX = atan2(cos(az)·cos(alt), sin(alt)), tiltY = atan2(sin(az)·cos(alt),
+  sin(alt)), in degrees × 100; check the sign against the picture's axes); `rollAngle` (iPadOS 17.5+, Pencil Pro) →
+  rotation; hover (UIHoverGestureRecognizer, `zOffset` on iPad Pro M2+/M4) → type-1 hover flag + distance; squeeze
+  and double-tap (UIPencilInteraction) → buttons bits 2/3. Coalesced and predicted touches: send the newest real
+  sample each datagram, but use coalesced samples so no stroke detail is lost between datagrams (send at the display
+  rate, 120 Hz on ProMotion, or every change). Android: MotionEvent `AXIS_TILT` + `AXIS_ORIENTATION` → tilt x/y;
+  `AXIS_DISTANCE` → distance; `BUTTON_STYLUS_PRIMARY`/`SECONDARY` → buttons. Mac receiver: a Wacom-style tablet's
+  NSEvent tilt/rotation if one is used in the window.
+- Senders. Linux luchd (uinput pen device): `ABS_PRESSURE`, `ABS_TILT_X`/`ABS_TILT_Y` (with resolution so −90…90°),
+  `ABS_DISTANCE`, `ABS_WHEEL` or `ABS_Z` for rotation (whichever libinput maps to tablet tool rotation; libinput uses
+  `ABS_Z` for rotation on the Wacom Art Pen: check), `BTN_TOOL_PEN`/`BTN_TOOL_RUBBER`, `BTN_TOUCH`,
+  `BTN_STYLUS`/`BTN_STYLUS2`; a proper `INPUT_PROP_DIRECT` tablet so GNOME/KDE treat it as a pen (libinput tablet
+  tool), mapped to the shown monitor/window area; pressure over the full 16-bit range, not 4095. Mac sender: CGEvent
+  tablet pointer/proximity events (kCGTabletEvent… pressure, tiltX/Y −1…1, rotation) so Krita, Affinity and
+  Photoshop see a real pen. Windows sender: `InjectSyntheticPointerInput` with `PT_PEN` (pressure 0…1024,
+  tiltX/tiltY −90…90, rotation 0…359, `PEN_FLAG_BARREL`/`ERASER`, hover via `POINTER_FLAG_INRANGE` without
+  `INCONTACT`).
 
 **On the receiver** (Android): *direct* mode puts a touch where it is seen (real multitouch, the stylus with its
-pressure); *touchpad* mode moves the pointer by finger motion (`rel`), a tap clicks, a two-finger tap right-clicks, two
+pressure, and record 5 from `AXIS_TILT` + `AXIS_ORIENTATION` as tilt x/y, `AXIS_DISTANCE` scaled to its range as
+distance, `BUTTON_STYLUS_PRIMARY`/`SECONDARY` as buttons; Android has no barrel rotation); *touchpad* mode moves the pointer by finger motion (`rel`), a tap clicks, a two-finger tap right-clicks, two
 fingers scroll (`wheel`, smooth), a tap and then a drag holds the left button. A mouse is captured (Android 8+) and
 sends relative motion, so only the sender's cursor (in the picture) is seen; before Android 8 its position goes as
 `x`/`y`. A three-finger tap opens the receiver's own panel, where the mode is chosen.
@@ -605,7 +709,8 @@ The QR code is byte mode, error correction L, the smallest version that holds th
 | `s` | the picture surface, `WxH@HzHz` |
 | `g` | `1` when the low-latency display mode was asked for |
 
-The receiver draws its pattern with `S` = 0.3 of the screen height, the box 0.03 of the height from the right and
+The receiver draws its pattern with `S` = 0.3 of the screen's shorter side (its height on a TV; the width on a phone
+held upright, where the height would push the box off the screen), the box 0.03 of that side from the right and
 bottom edges. The sender's page (`LUCH1;S;...`) puts its own at the left with `S` = 0.38, so on a 16:9 TV the two
 never overlap, whatever the computer's screen shape.
 
@@ -651,8 +756,9 @@ sender   → {"t":"offset","ms":<signed>}       this receiver's own correction, 
   `sync_err_ms`: the median of presented − due over the last second (the sound's when it plays sound, else the
   picture's; `out.video_err_ms` is the picture's). `out.audio_ms`: arrival (scheduled: decode plus the track) to the
   ear, from `AudioTrack.getTimestamp` (`audio_src` `timestamp`) or the playback head and a 20 ms guess (`head`);
-  `out.video_ms`: decoder input to the display, from the render callbacks; `out.video_pts_ms`: pts to the display,
-  what an interactive sender waits the sound for.
+  `out.video_ms`: decoder input to the display, from the render callbacks (none before Android 6, and some 6.0 and 7.x
+  systems never call them: decode time plus a refresh period there, and no `video_pts_ms` or `video_err_ms`);
+  `out.video_pts_ms`: pts to the display, what an interactive sender waits the sound for.
 - **D.** Watching: one D for all, the largest `need_ms` plus 2 ms, at least 150 ms; it rises at once and falls by 1 ms
   a second after 30 s well below. Interactive: the picture at once (D = 0 on video packets) and the sound at the later
   of its own need and the TVs' `video_pts_ms`; only a speaker slower than the picture plus `tolerance_ms` holds the
@@ -745,8 +851,9 @@ receiver → {"t":"direct","ssid":"DIRECT-xy-Luch-abcd","pass":"<8..63 chars>","
 
    `denied`: Deny or Back on the TV, or the same sender (key or Bluetooth device) was denied in the last 10 minutes.
    `no_p2p`: no Wi-Fi Direct, Android before 10, Wi-Fi off, the group could not be made, or the permission is missing
-   (the detail says which). `not_allowed`: not over TLS. `busy`: the TV is asking about another sender's request, or
-   Wi-Fi Direct is busy with something else. `timeout`: nobody answered in 60 s, or the group did not come up in 20 s.
+   (the detail says which). `not_allowed`: not over TLS. `busy`: the TV is asking about another sender's request
+   or anything else (a pairing, a takeover), or Wi-Fi Direct is busy with something else. `timeout`: nobody answered
+   in 60 s, or the group did not come up in 20 s.
    The welcome lists `"direct"` in `modes` only when the receiver can make a group; a request also works over TLS on
    the LAN. An older receiver answers `unknown` (section 3).
 5. **The group.** Made on demand with a fresh random name (`DIRECT-xy-Luch-abcd`) and passphrase (16 letters and
@@ -772,11 +879,15 @@ the card or used for discovery.
   `1080p60`, `1080p120`, `2160p30`, `2160p60`, `10bit`, `low_latency` (booleans). `audio`: MIME types with any
   decoder. `display`: `modes` ("WxH@Hz"), `hdr`, `game_mode` (minimal post-processing / ALLM). `device`: a snapshot
   of `battery`, `charge_mah`, `charging`, `thermal`, `power_save`, `interactive` when available.
-  `display` also carries `current` (rotated WxH@Hz), `rotation` (degrees), `refresh` (Hz), and `type` (tv/tablet/phone).
+  `display` also carries `current` (rotated WxH@Hz), `rotation` (degrees), `refresh` (Hz), `type` (tv/tablet/phone)
+  and `density` (pixels per Android dp at `current`, 2.4375 on a phone drawing at 1080x2404): a sender that draws a
+  desktop for a phone or tablet makes it that many times smaller in points, the size of the phone's own apps.
 
 - `bench`: measured, or `null` until done. Per video MIME type `{ms, p95, frames, decoder}` (or `{error}`): decode
   latency at 1920x1080, 60 fps, low-latency configuration, queueInputBuffer → output. `prefer`: the MIME type to
-  encode for: the fastest measured decoder, with codecs within 0.5 ms of the fastest treated as tied.
+  encode for: the fastest measured decoder, with codecs within 0.5 ms of the fastest treated as tied, and AV1
+  within 2 ms (the same picture in fewer bits is time saved on the network, and AV1 is wanted wherever both ends
+  have it in hardware; a decoder further behind, like an MStar projector's at 15 ms to HEVC's 9.3, loses).
   Ties favour compression efficiency: AV1, HEVC, VP9, then H.264. This is decode latency only; the sender
   must account for its own encode latency and available encoders before choosing the stream codec.
 
@@ -786,11 +897,20 @@ change**. A sender must keep the last value it saw and must not assume the field
 
 `battery` (percent) and `charge_mah` (milliamp-hours, when the device exposes a charge counter) are sent
 with a hysteresis: only when the counter moved by 100 mAh (or 3 percentage points if there is no counter).
+A device without a battery (Android's `EXTRA_PRESENT` false: most TVs on mains power, which still report a level)
+sends no `battery` at all. `charging` means on power: plugged in whatever the battery's status says (full, "not
+charging"), or no battery. A sender counts the device on battery only with `battery` present and `charging` false.
 `charging` is sent immediately when the cable goes in or out, and `thermal`, `power_save` and `interactive`
 on every change, all in the same `stats` line that already flows once a second.
 `thermal_headroom` in `stats` (and `headroom` in `hw.device`) is optional and cached for ten seconds:
-0 means low thermal load, 1 means the severe throttling threshold, and values can exceed 1.
-The heat badge appears at 0.7 or higher, or at a thermal status of moderate or worse.
+0 means low thermal load, 1 means the severe throttling threshold, and values can exceed 1: higher is hotter.
+The device counts as hot at 0.7 or higher, or at a thermal status of moderate or worse; senders use the same rule.
+
+**Watching the device is opt-in.** The receiver reports the fields above to every sender (reporting costs nothing),
+but shows its heat badge (🔥 in a corner over the picture) only in a session whose `start` carried
+`"watch_device":true`. Missing or false means no badge, which is what older senders get. Senders keep it off unless
+their person turns on "Watch the TV's heat and battery", and with it off say nothing about the TV's battery or heat
+in their menus and status lines (numbers in a details view or a command's raw stats are fine).
 
 The receiver measures by itself after install, an app update or a firmware update, and at a sender's first hello
 when there is no result yet, but only while nothing plays (a video would lose its decoder); then it sends
@@ -805,8 +925,10 @@ when there is no result yet, but only while nothing plays (a video would lose it
   request to the display), `wifi_low_latency` (before Android 10), `hdr_info` (before 7: HDR support unknown),
   `display_modes` (Android 5: only the current display mode is listed). Unknown limits are to be shown as is.
 
-Senders: encode `bench.prefer` when they can, else `video/avc`. On Android 5 the AVC decoder may only take the
-Baseline profile (emulators do; real TVs usually decode High in hardware): the bench then reports an
+Senders: encode `bench.prefer` when they can, in hardware for AV1 (a software AV1 encoder is too slow for a screen);
+else the first of AV1, HEVC, H.264 that is in `decoders` and that they can encode; else `video/avc`. With no
+`bench` yet the same order applies, so two ends with AV1 in hardware use it. On Android 5 the AVC decoder may only
+take the Baseline profile (emulators do; real TVs usually decode High in hardware): the bench then reports an
 error for `video/avc` and prefers another codec.
 
 ## 6. Crash and error reports

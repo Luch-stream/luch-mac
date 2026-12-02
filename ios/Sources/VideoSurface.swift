@@ -1,6 +1,7 @@
 // Слой, в который приходят уже декодированные кадры.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import AVFoundation
+import LuchProto
 import LuchReceive
 import SwiftUI
 import UIKit
@@ -13,7 +14,29 @@ final class VideoSurfaceView: UIView, @preconcurrency VideoSink {
     private let layerQueue = DispatchQueue(label: "dev.luch.video-surface")
     private var enqueuedCount = 0
     private var status = ""
+    private var frameSize = CGSize.zero
     var onBroken: (() -> Void)?
+
+    // The person driving the sender from this screen (SurfaceInput.swift).
+    /// The receiver's input; nil while no receiver runs.
+    var input: ReceiverInput?
+    /// The control switch in the stream's toolbar: touches, the Pencil, keys and the pointer go to the sender.
+    var controlEnabled = false {
+        didSet { controlChanged(from: oldValue) }
+    }
+    /// Contacts down now, by touch: their wire id.
+    var contactIDs: [ObjectIdentifier: UInt8] = [:]
+    var contactTouches: [ObjectIdentifier: UITouch] = [:]
+    /// The Pencil hovering (iPad Pro M2 and later): its contact while near.
+    var hovering: (contact: InputWire.Contact, pen: InputWire.Pen)?
+    /// Squeeze held and a double-tap's pulse (UIPencilInteraction), for the pen record's buttons.
+    var pencilButtons: UInt8 = 0
+    var pointerButtons: UInt8 = 0
+    /// The pointer is locked: a mouse or trackpad goes as relative motion (PointerLock.swift), not as touches here.
+    var pointerLocked = false
+    var scrollLast = CGPoint.zero
+    var hoverRecognizer: UIHoverGestureRecognizer?
+    var scrollRecognizer: UIPanGestureRecognizer?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -21,6 +44,8 @@ final class VideoSurfaceView: UIView, @preconcurrency VideoSink {
         displayLayer.videoGravity = .resizeAspect
         displayLayer.backgroundColor = UIColor.black.cgColor
         layer.addSublayer(displayLayer)
+        isMultipleTouchEnabled = true
+        setUpInput()
     }
 
     required init?(coder: NSCoder) { nil }
@@ -39,10 +64,14 @@ final class VideoSurfaceView: UIView, @preconcurrency VideoSink {
     var enqueued: Int { layerQueue.sync { enqueuedCount } }
     var lastStatus: String { layerQueue.sync { status } }
     var displayLayerFrame: CGRect { layerQueue.sync { displayLayer.frame } }
+    /// The video frame as sent, from the last picture: what input positions are measured against.
+    var pictureSize: CGSize { layerQueue.sync { frameSize } }
 
     func enqueue(_ sample: CMSampleBuffer) {
         var broke = false
+        let dims = CMSampleBufferGetFormatDescription(sample).map(CMVideoFormatDescriptionGetDimensions)
         layerQueue.sync {
+            if let dims { frameSize = CGSize(width: Int(dims.width), height: Int(dims.height)) }
             enqueuedCount += 1
             status =
                 displayLayer.status == .failed

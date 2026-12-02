@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import CoreMedia
 import Foundation
+import LuchProto
 import LuchReceive
 import Observation
 import UIKit
@@ -34,6 +35,32 @@ final class Viewer {
     private(set) var lostFrames = 0
     /// Senders this device can see right now, from mDNS. Mirrored here so the UI observes it.
     private(set) var senders: [SenderBrowser.Sender] = []
+    /// The receiver's questions (a pairing code, Allow or Deny), the oldest first; the first is on screen.
+    private(set) var questions: [PendingQuestion] = []
+    /// The control switch: what is done on the picture goes to the sender (PROTOCOL.md 4i).
+    var controlOn = false {
+        didSet {
+            surface?.controlEnabled = controlOn
+            updatePointerLock()
+        }
+    }
+    /// Where control over the sender stands.
+    private(set) var control: ReceiverInput.Status = .unavailable
+    @ObservationIgnored private var gamepads: Gamepads?
+    @ObservationIgnored private let lockedMouse = LockedMouse()
+    /// "⌘ как Ctrl": a Mac keyboard's ⌘C is Ctrl+C on a sender that is not a Mac (kept per sender).
+    var commandAsControl: Bool {
+        get {
+            _ = control  // observed with the status: a new session brings its sender's choice
+            _ = swapChanged
+            return receiver?.input.commandAsControl ?? false
+        }
+        set {
+            receiver?.input.commandAsControl = newValue
+            swapChanged += 1
+        }
+    }
+    private var swapChanged = 0
 
     @ObservationIgnored let relay = VideoRelay()
     /// Weak: SwiftUI owns the view, and a session must not keep a dismantled one alive.
@@ -69,14 +96,35 @@ final class Viewer {
 
     private func begin(deviceName: String) {
         guard receiver == nil else { return }
+        // A v1 receiver, as the TV is: senders pair once with the code shown here and connect over TLS, their media
+        // sealed; one that cannot pair is asked about each time. Without its certificate only the asking is left.
+        let prompt = PromptBridge(self)
+        var trust: ReceiverTrust?
+        do {
+            trust = try ReceiverTrust.load(dir: Home.support, prompt: prompt)
+        } catch {
+            logFailure("receive", "no TLS, older senders only: \(error.localizedDescription)")
+        }
         let receiver = Receiver(
             name: deviceName, sink: relay, audioCodecs: CodecSettings.audio.codecs,
-            videoPreference: CodecSettings.video.codec)
-        receiver.makeAudio = { [weak self] fd in
+            videoPreference: CodecSettings.video.codec, trust: trust ?? ReceiverTrust.askOnly(prompt),
+            inputDevices: ["touch", "stylus", "keyboard", "mouse", "gamepad"], touchPoints: InputState.maxContacts)
+        receiver.input.onStatus = { [weak self] status in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.controlChanged(status) }
+            }
+        }
+        surface?.input = receiver.input
+        let pads = Gamepads()
+        pads.onChange = { [weak self] index, pad in
+            MainActor.assumeIsolated { self?.gamepad(index, pad) }
+        }
+        gamepads = pads
+        receiver.makeAudio = { [weak self] input in
             // The sender names the audio codec in its start message; Opus needs the decoder path.
             let sink: AudioSink =
                 receiver.audioCodec?.contains("opus") == true
-                ? OpusSink(fd: fd) : PcmSink(fd: fd)
+                ? OpusSink(input: input) : PcmSink(input: input)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { self?.audio = sink }
             }
@@ -116,6 +164,8 @@ final class Viewer {
     func attach(_ view: VideoSurfaceView) {
         surface = view
         relay.view = view
+        view.input = receiver?.input
+        view.controlEnabled = controlOn
         view.onBroken = { [weak self] in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { self?.receiver?.requestKeyframe() }
@@ -153,6 +203,73 @@ final class Viewer {
         case .error:
             phase = .failed
         }
+    }
+
+    // MARK: - control over the sender
+
+    private func controlChanged(_ s: ReceiverInput.Status) {
+        control = s
+        // A session without control (or its end) turns the switch off.
+        if s == .unavailable { controlOn = false }
+        updatePointerLock()
+    }
+
+    /// The pointer locked while controlling with the switch on; a mouse then moves the sender's pointer itself.
+    private func updatePointerLock() {
+        let lock = PointerLock.shared
+        lock.wanted = controlOn && control == .controlling
+        if lock.onChange == nil {
+            lock.onChange = { [weak self] locked in self?.pointerLockChanged(locked) }
+        }
+        pointerLockChanged(lock.isLocked)
+    }
+
+    private func pointerLockChanged(_ locked: Bool) {
+        let on = locked && controlOn && control == .controlling
+        surface?.pointerLocked = on
+        if !on { lockedMouse.reset() }
+        lockedMouse.input = on ? receiver?.input : nil
+    }
+
+    /// A gamepad: it goes to the sender while it is controlled; its first press asks, with the switch on.
+    private func gamepad(_ index: Int, _ pad: InputWire.Pad) {
+        guard controlOn, let input = receiver?.input else { return }
+        if input.status == .paused { input.resume() }
+        if input.controlling {
+            input.pad(index, pad)
+        } else if pad.buttons != 0 {
+            input.use(.gamepad)
+        }
+    }
+
+    /// The words under the switch.
+    var controlLine: String {
+        let who = senderName.isEmpty ? "отправителем" : senderName
+        switch control {
+        case .unavailable: return ""
+        case .idle, .paused: return controlOn ? "Коснитесь картинки, чтобы управлять: \(who)" : ""
+        case .asking: return "Ждём разрешения на управление: \(who)…"
+        case .controlling: return controlOn ? "Управление: \(who)" : ""
+        case .refused: return "\(who) не разрешил управление"
+        case .takenBack: return "\(who) забрал управление"
+        }
+    }
+
+    // MARK: - the receiver's questions
+
+    func present(_ q: PendingQuestion) {
+        questions.append(q)
+    }
+
+    /// The receiver is done with a question (answered, timed out, or the sender left).
+    func withdraw(_ id: UUID) {
+        questions.removeAll { $0.id == id }
+    }
+
+    /// The person answered the question on screen.
+    func answer(_ q: PendingQuestion, _ a: PromptAnswer) {
+        withdraw(q.id)
+        q.answer(a)
     }
 
     // MARK: - actions

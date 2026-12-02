@@ -1,5 +1,7 @@
 // The Mac as a Luch receiver, with its window: announces `_luch._tcp`, takes one sender at a time and shows its
-// screen. Luch.app runs it from "Receive on This Mac"; LuchViewer.app is the same thing on its own.
+// screen. Luch.app runs it from "Receive on This Mac"; LuchViewer.app is the same thing on its own. It is a v1
+// receiver: a sender pairs once with the code this Mac shows (PairPanel), then connects over TLS with its media
+// sealed; an older sender that cannot pair is asked about each time.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import AppKit
 import LuchAudio
@@ -24,8 +26,16 @@ public final class MacReceiver {
     private let defaults = UserDefaults.standard
     private var receiver: Receiver?
     private let sink = LayerSink()
+    private let prompt = PanelPrompt()
     private var window: NSWindow?
     private var statsLabel: NSTextField?
+    private var videoView: VideoView?
+    /// Whether the sender may be driven from here, and how: the status line at the bottom of the window.
+    private var controlLabel: NSTextField?
+    /// The words of that line now (empty: no line).
+    public private(set) var controlLine = ""
+    /// Gamepads plugged into this Mac, for the sender while it is controlled.
+    private var gamepads: Gamepads?
 
     /// Made anywhere (the menu app makes it with its delegate); everything else runs on the main thread.
     public nonisolated init() {
@@ -59,9 +69,30 @@ public final class MacReceiver {
     /// Announces this Mac and waits for a sender.
     public func start() throws {
         guard !isOn else { return }
-        let receiver = Receiver(name: name, sink: sink)
+        // The receiver's own certificate and paired senders, next to the sender's (LUCH_HOME moves both).
+        var trust: ReceiverTrust?
+        do {
+            trust = try ReceiverTrust.load(dir: Home.support, prompt: prompt)
+        } catch {
+            logFailure("receive", "no TLS, older senders only: \(error.localizedDescription)")
+        }
+        // The window drives the sender too (PROTOCOL.md 4i): its keyboard, its mouse, a tablet's pen, gamepads.
+        let receiver = Receiver(name: name, sink: sink, trust: trust ?? .askOnly(prompt),
+                                inputDevices: ["keyboard", "mouse", "gamepad"])
+        receiver.input.onStatus = { @Sendable [weak self] status in
+            Task { @MainActor in self?.control(status) }
+        }
+        videoView?.input = receiver.input
+        if gamepads == nil {
+            let pads = Gamepads()
+            pads.onChange = { [weak self] index, pad in
+                MainActor.assumeIsolated { self?.gamepad(index, pad) }
+            }
+            gamepads = pads
+        }
         // Called on the receiver's threads: nonisolated closures, which hop to the main actor themselves.
-        receiver.makeAudio = { @Sendable fd in AudioSession(fd: fd) }
+        receiver.makeAudio = { @Sendable input in AudioSession(input: input) }
+        receiver.onPaired = { @Sendable sender in log("receive: paired with \(sender)") }
         receiver.onStats = { @Sendable [weak self] stats in
             let line = String(
                 format: "%.0f fps · decode %.1f ms · lost %d · dropped %d", stats.fps, stats.decodeMs,
@@ -84,6 +115,7 @@ public final class MacReceiver {
         guard isOn else { return }
         receiver?.stop()
         receiver = nil
+        videoView?.input = nil
         isOn = false
         sender = nil
         statsLine = ""
@@ -96,6 +128,16 @@ public final class MacReceiver {
     /// Tells the sender to stop; this Mac stays announced.
     public func endSession() {
         receiver?.stopSession()
+    }
+
+    /// The senders paired with this Mac, by name, the most recently used first.
+    public var pairedSenders: [String] { receiver?.paired.map(\.name) ?? [] }
+
+    /// Forgets every paired sender: each pairs again with a new code.
+    public func forgetPairedSenders() {
+        let n = receiver?.forget(nil) ?? 0
+        log("receive: forgot \(n) paired sender(s)")
+        onChange?()
     }
 
     /// Whether new senders are let in (one that is showing goes on).
@@ -125,7 +167,22 @@ public final class MacReceiver {
         let container = NSView(frame: frame)
         let video = VideoView(frame: container.bounds, sink: sink)
         video.autoresizingMask = [.width, .height]
+        video.input = receiver?.input
         container.addSubview(video)
+        videoView = video
+
+        let control = NSTextField(labelWithString: controlLine)
+        control.font = .systemFont(ofSize: 12, weight: .medium)
+        control.textColor = .white
+        control.alignment = .center
+        control.wantsLayer = true
+        control.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.6).cgColor
+        control.layer?.cornerRadius = 6
+        control.frame = NSRect(x: (frame.width - 520) / 2, y: 12, width: 520, height: 20)
+        control.autoresizingMask = [.minXMargin, .maxXMargin, .maxYMargin]
+        control.isHidden = controlLine.isEmpty
+        container.addSubview(control)
+        controlLabel = control
 
         let label = NSTextField(labelWithString: statsLine)
         label.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
@@ -172,6 +229,50 @@ public final class MacReceiver {
             }
         }
         onChange?()
+    }
+
+    /// The status line of control over the sender.
+    private func control(_ status: ReceiverInput.Status) {
+        let who = sender ?? receiver?.input.sender ?? "the sender"
+        controlLine = Self.controlLine(status, sender: who)
+        controlLabel?.stringValue = controlLine
+        controlLabel?.isHidden = controlLine.isEmpty
+        onChange?()
+    }
+
+    /// What the window says about controlling `sender` (PROTOCOL.md 4i).
+    public static func controlLine(_ status: ReceiverInput.Status, sender: String) -> String {
+        switch status {
+        case .unavailable: return ""
+        case .idle: return "Click the picture to control \(sender)"
+        case .asking: return "Waiting for \(sender) to allow control…"
+        case .controlling: return "Controlling \(sender) · press ⌃⌥ to give the keyboard and mouse back"
+        case .paused: return "Click the picture to control \(sender)"
+        case .refused: return "\(sender) did not allow control"
+        case .takenBack: return "\(sender) took control back · click the picture to ask again"
+        }
+    }
+
+    /// Whether the sender shown now can be driven from this window.
+    public var canControl: Bool { (receiver?.input.status ?? .unavailable) != .unavailable }
+
+    /// "Send ⌘ as Ctrl": on by default for a sender that is not a Mac, kept per sender.
+    public var commandAsControl: Bool {
+        get { receiver?.input.commandAsControl ?? false }
+        set {
+            receiver?.input.commandAsControl = newValue
+            onChange?()
+        }
+    }
+
+    /// A gamepad changed: it goes to the sender while this window controls it; its first press asks.
+    private func gamepad(_ index: Int, _ pad: InputWire.Pad) {
+        guard let input = receiver?.input, window?.isKeyWindow == true, NSApp.isActive else { return }
+        if input.controlling {
+            input.pad(index, pad)
+        } else if pad.buttons != 0, [.idle, .takenBack].contains(input.status) {
+            input.use(.gamepad)
+        }
     }
 
     private func stats(_ line: String) {

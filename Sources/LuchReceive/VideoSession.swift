@@ -25,13 +25,22 @@ public final class VideoSession: @unchecked Sendable {
     private let height: Int
     private let fps: Int
     private let codec: AnnexB.Codec
+    /// The session's media key (a TLS sender's, PROTOCOL.md 4): every frame is opened with it before anything in it
+    /// counts. Nil: plain media, from the plain port.
+    private let seal: MediaSeal?
+    /// The header of the frame being put together, for its seal.
+    private var frameHeader: [UInt8] = []
     /// The MIME type this session decodes, for the benchmark memory.
     public var codecMime: String { codec.mime }
 
     private var videoFD: Int32 = -1
     private var audioFD: Int32 = -1
-    /// The audio socket, handed to the audio session so it can read it.
-    var audioSocket: Int32 { audioFD }
+    /// The sender's address (network order): datagrams from anywhere else are dropped; 0 takes any.
+    private let peer: in_addr_t
+    private let peerText: String?
+    /// Where the video comes from (the sender's address and port): the receiver's input goes back there, from this
+    /// socket, as the answer of the flow the sender opened (PROTOCOL.md 4i).
+    private var source: sockaddr_in?
     private var running = true
 
     private let decoder = VideoDecoder()
@@ -63,13 +72,22 @@ public final class VideoSession: @unchecked Sendable {
     private var datagrams = 0
     private var completed = 0
 
-    public init(width: Int, height: Int, fps: Int, codec: AnnexB.Codec, sink: VideoSink) throws {
+    public init(
+        width: Int, height: Int, fps: Int, codec: AnnexB.Codec, sink: VideoSink, seal: MediaSeal? = nil,
+        peer: String? = nil
+    ) throws {
+        self.seal = seal
+        self.peerText = peer
+        self.peer = peer.flatMap(AudioInput.ipv4) ?? 0
         self.width = width
         self.height = height
         self.fps = fps
         self.codec = codec
         self.sink = sink
         let video = try VideoSession.openSocket()
+        // DSCP EF (the Wi-Fi voice queue) for what goes back on it: the receiver's input.
+        var tos: Int32 = 0xB8
+        setsockopt(video.fd, IPPROTO_IP, IP_TOS, &tos, socklen_t(MemoryLayout<Int32>.size))
         self.videoFD = video.fd
         self.videoPort = video.port
         let audio = try Self.openSocket()
@@ -129,10 +147,39 @@ public final class VideoSession: @unchecked Sendable {
             close(videoFD)
             videoFD = -1
         }
-        if audioFD >= 0 {
-            close(audioFD)
-            audioFD = -1
+        if let audio = takeAudioFD() { close(audio) }
+    }
+
+    /// A datagram back to the sender on the video flow (the receiver's input); false before any video came, or when
+    /// it did not go out.
+    @discardableResult
+    public func sendBack(_ bytes: [UInt8]) -> Bool {
+        lock.lock()
+        let to = source
+        let fd = videoFD
+        lock.unlock()
+        guard var to, fd >= 0 else { return false }
+        let n = withUnsafePointer(to: &to) { p in
+            p.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                sendto(fd, bytes, bytes.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
         }
+        return n == bytes.count
+    }
+
+    /// The session's sound, for its sink: the socket, from the sender only, opened with the session's key. Handed
+    /// over once; the sink's `AudioInput` then closes it.
+    public func audioInput() -> AudioInput? {
+        takeAudioFD().map { AudioInput(fd: $0, seal: seal, peer: peerText) }
+    }
+
+    private func takeAudioFD() -> Int32? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard audioFD >= 0 else { return nil }
+        let fd = audioFD
+        audioFD = -1
+        return fd
     }
 
     // MARK: - sockets
@@ -184,8 +231,12 @@ public final class VideoSession: @unchecked Sendable {
     private func readLoop() {
         var datagram = [UInt8](repeating: 0, count: 64 * 1024)
         while running, videoFD >= 0 {
-            let n = datagram.withUnsafeMutableBytes { raw in
-                recv(videoFD, raw.baseAddress, raw.count, 0)
+            var from = sockaddr_in()
+            let n = MediaSource.receive(videoFD, &datagram, from: peer, source: &from)
+            if n > 0, from.sin_port != 0 {
+                lock.lock()
+                source = from
+                lock.unlock()
             }
             if n <= 0 {
                 if !running { break }
@@ -212,6 +263,7 @@ public final class VideoSession: @unchecked Sendable {
                 lost()  // a whole frame never came, so the next ones decode against a picture we do not have
             }
             lastSeq = seq
+            frameHeader = Array(bytes[0..<Proto.headerSize])
             buffer = Array(payload)
             frameSeq = seq
             frameLen = length
@@ -260,8 +312,17 @@ public final class VideoSession: @unchecked Sendable {
     }
 
     private func complete() {
-        let data = buffer
+        var data = buffer
         buffer = []
+        // The frame is its shards joined and cut to its length (PROTOCOL.md 4); a sealed one opens, or it is lost.
+        if frameLen > 0, data.count > frameLen { data.removeLast(data.count - frameLen) }
+        if let seal {
+            guard let plain = seal.open(header: frameHeader, sealed: data) else {
+                lost()
+                return
+            }
+            data = plain
+        }
         let isIDR = frameIsIDR
         let started = frameStart
         lock.lock()

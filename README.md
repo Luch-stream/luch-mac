@@ -261,6 +261,36 @@ Showing**; **Receiver Window** has Show Window, Full Screen, Always on Top, Show
 time, lost and dropped frames) and Take New Senders. The choice is kept across launches. This Mac's own receiver is
 left out of its list of receivers.
 
+It is a receiver as the TV is (PROTOCOL.md 3a, 4): beside its plain port it announces a TLS port (`tls=` in its TXT,
+47802 when free) with a certificate of its own (`receiver-cert.pem`, `receiver-key.pem`, made once next to the
+sender's). A sender that pairs (luchd, luch-win, another Mac) shows nothing the first time but asks for the code this
+Mac shows in a small panel, with Deny; both sides then pin each other's certificate (`receiver-paired.json` here) and
+later connections need nothing. Each session's frames come sealed with a key of that session and are opened before
+anything in them counts. A sender that cannot pair is asked about with Allow and Deny each time; three refusals within
+an hour leave its key and address unasked for an hour. **Forget Paired Senders** under Receiver Window makes each of
+them pair again.
+
+**Controlling the shown computer** (PROTOCOL.md 4i): when the sender can be driven (luchd, Luch for Windows,
+another Mac; it says "input" in its hello), a line at the bottom of the window says "Click the picture to control …".
+The first click (or key) asks the sender; its person allows it once or always. Then the window sends:
+
+- the mouse at its place in the picture (the bars around it are taken out), its five buttons, the wheel (a
+  trackpad's scrolling is smooth);
+- the keyboard by key position; key repeat is the sender's own. To a sender that is not a Mac (its hello's `app`
+  says so) ⌘ goes as Ctrl and Ctrl as the Super/Windows key, so ⌘C, ⌘V and ⌘Z do there what they do here;
+  **Send ⌘ as Ctrl** under Receiver Window turns that off or on, kept per sender;
+- a drawing tablet's pen with pressure, tilt and rotation;
+- gamepads (GameController), while the window is in front.
+
+**⌃⌥** (Control and Option together) gives the keyboard and the mouse back to this Mac, and so does the window losing
+focus; a click on the picture takes control again without asking. macOS keeps its own shortcuts (⌘Tab, ⌘Space,
+Mission Control, ⌃←/→): they never reach an app. When the session is sealed and the sender asks for it, the input
+datagrams are sealed too (input-v1).
+
+Another computer that wants the screen while one is shown is asked about too (Allow ends the show, its sender hears it
+was replaced); the same computer on another connection takes it at once. Media is taken only from the address of the
+control connection, and a message the receiver does not know is answered with an error naming it.
+
 Video is decoded by `VTDecompressionSession` (H.264, HEVC, and AV1 on M3 and later) and handed to the display layer
 already decoded, so
 the receiver reports an honest `decode_ms`; those measurements are remembered and offered back to senders as
@@ -297,6 +327,13 @@ Receiving needs Local Network access (Bonjour and the control channel), not Scre
 
 - **receiver**: announces itself as `_luch._tcp`, decodes with VideoToolbox, plays Opus or raw PCM, lays itself out
   for wide screens and foldables (a split view on iPad, the two halves on either side of a fold);
+- the receiver drives the sender: the hand in the stream's toolbar turns control on; then fingers are multitouch, the
+  Apple Pencil a pen (pressure, tilt, roll on the Pencil Pro, hover height on iPad Pro M2 and later, squeeze and
+  double-tap), a hardware keyboard (⌘ as Ctrl to a sender that is not a Mac; held, the hand has the switch), a
+  mouse or trackpad and gamepads go to the sender. Full screen with a pointer connected, the pointer is locked and
+  moves the sender's by relative motion, as a mouse plugged into it; otherwise it is where it is in the picture;
+- the receiver pairs as the Mac's does (a TLS port, the code shown in a card, sealed media, Allow and Deny for a
+  sender that cannot pair or another computer that wants the screen);
 - **sender**: a broadcast extension (ReplayKit) sends the screen to a Luch receiver; the codec is chosen by
   scoring both sides, as the Mac does, and the extension stays inside its memory cap (1280 wide, 30 fps);
 - a decoder bench of its own, so its welcome prefers the codec it really decodes fastest. The bench encodes its own

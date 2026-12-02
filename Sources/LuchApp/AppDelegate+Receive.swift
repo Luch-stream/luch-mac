@@ -107,6 +107,26 @@ extension AppDelegate {
         }
         accept.state = receiving.accepting ? .on : .off
         m.addItem(accept)
+        if receiving.canControl {
+            // A Mac person's ⌘C on Linux or Windows: Ctrl+C there (PROTOCOL.md 4i keys go by position).
+            let swap = NSMenuItem.run("Send ⌘ as Ctrl") { [weak self] in
+                guard let self else { return }
+                self.receiving.commandAsControl.toggle()
+            }
+            swap.state = receiving.commandAsControl ? .on : .off
+            swap.toolTip = "While controlling \(receiving.sender ?? "the sender"): ⌘ goes as Ctrl and Ctrl as the Super key"
+            m.addItem(swap)
+        }
+        // Senders pair once with the code this Mac shows; forgotten, each shows a new code the next time.
+        let paired = receiving.pairedSenders
+        if !paired.isEmpty {
+            m.addItem(.separator())
+            let forget = NSMenuItem.run("Forget Paired Senders") { [weak self] in
+                self?.receiving.forgetPairedSenders()
+            }
+            forget.toolTip = "Paired: " + paired.joined(separator: ", ")
+            m.addItem(forget)
+        }
         window.submenu = m
         items.append(window)
         return items

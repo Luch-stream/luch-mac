@@ -509,7 +509,7 @@ public final class Engine: @unchecked Sendable {
         try await startMedia()
         let frame = CGSize(width: plan.width, height: plan.height)
         input?.started(video: vtx, geometry: { [weak self] in InputGeometry.of(self?.capture?.shown, frame: frame) },
-                       send: { message in Task { await ctl.send(message) } })
+                       key: try? MediaSeal.key(ready: ready), send: { message in Task { await ctl.send(message) } })
         startTimers()
         watchNowPlaying()
         log("streaming; Ctrl-C to stop")
@@ -784,7 +784,10 @@ public final class Engine: @unchecked Sendable {
             MediaKeys.post(key.key ?? "")
         case let .error(e):
             log("<- error: \(e.code ?? "error"): \(e.detail ?? "")")
-            Failures.report("receiver", "\(e.code ?? "error"): \(e.detail ?? "")")
+            // "unknown": a receiver that does not do what this Mac asked for in passing (PROTOCOL.md 3), not a failure.
+            if e.code != "unknown" {
+                Failures.report("receiver", "\(e.code ?? "error"): \(e.detail ?? "")")
+            }
         case .stop, .bye:
             log("<- \(msg.type)")
             await stop(reason: "receiver stopped")

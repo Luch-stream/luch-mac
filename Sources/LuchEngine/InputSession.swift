@@ -51,17 +51,21 @@ public struct InputGate {
         return a
     }
 
-    /// The `input` message for an answer.
-    public static func message(_ a: InputAnswer, token: UInt64, area: (Int, Int)) -> Message {
+    /// The `input` message for an answer. `sealed`: the receiver sends sealed input (input-v1 A); asked only when its
+    /// welcome says `input_sealed` and the session has a media key.
+    public static func message(_ a: InputAnswer, token: UInt64, area: (Int, Int), sealed: Bool = false) -> Message {
         guard a != .no else { return .input(InputPayload(grant: "no")) }
         return .input(InputPayload(accept: InputInjector.accepts, area: [Double(area.0), Double(area.1)],
-                                   grant: a.rawValue, token: String(format: "%016llx", token)))
+                                   grant: a.rawValue, sealed: sealed ? true : nil,
+                                   token: String(format: "%016llx", token)))
     }
 }
 
 /// The datagrams of one picture's flow: read off the video socket on a thread of their own, tracked, injected.
 public final class InputLink {
     public let token: UInt64
+    /// The session's media key when sealed input was asked for: version-0 datagrams are then dropped (no downgrade).
+    public let seal: MediaSeal?
     private let socket: UdpSender
     private let injector: InputInjector
     private let lock = NSLock()
@@ -69,7 +73,8 @@ public final class InputLink {
     private var stopped = false
 
     public init(socket: UdpSender, injector: InputInjector,
-                token: UInt64 = UInt64.random(in: 1...UInt64.max)) {
+                token: UInt64 = UInt64.random(in: 1...UInt64.max), seal: MediaSeal? = nil) {
+        self.seal = seal
         self.socket = socket
         self.injector = injector
         self.token = token
@@ -112,7 +117,7 @@ public final class InputLink {
                 // Another kind on this flow, or before the grant: dropped.
                 if pkt.first == InputWire.kind, InputWire.token(of: pkt) == token, granted {
                     do {
-                        tracker.apply(try InputWire.parse(pkt), now: now()).forEach(injector.inject)
+                        tracker.apply(try InputWire.parse(pkt, seal: seal), now: now()).forEach(injector.inject)
                     } catch {
                         log("input: dropped a datagram (\(error))")
                     }
@@ -163,6 +168,9 @@ public final class InputControl {
     private var receiverName = "The TV"
     /// The receiver said "input" in its welcome.
     private var receiverCan = false
+    /// It said `"input_sealed":true` too: with a media key, its input comes sealed.
+    private var receiverSeals = false
+    private var sealed: Bool { link?.seal != nil }
 
     /// `always`: the person said so for this receiver before. `remember` keeps an "always".
     public init(always: Bool, ask: @escaping Ask, remember: @escaping @Sendable (InputAnswer) -> Void,
@@ -187,13 +195,15 @@ public final class InputControl {
     public func welcome(_ msg: WelcomePayload, name: String) {
         q.sync {
             receiverCan = !(msg.input ?? []).isEmpty
+            receiverSeals = msg.input_sealed == true
             receiverName = name
         }
     }
 
     /// A picture started (`ready`): input comes back on its video flow. The grant of this session (a new token
     /// for the new flow), or an "always" from before, goes out at once.
-    public func started(video: UdpSender, geometry: @escaping () -> InputGeometry,
+    /// `key`: the session's media key (`ready`), which a receiver that seals its input seals it with.
+    public func started(video: UdpSender, geometry: @escaping () -> InputGeometry, key: [UInt8]? = nil,
                         send: @escaping (Message) -> Void) {
         q.sync {
             link?.stop()
@@ -201,13 +211,14 @@ public final class InputControl {
             guard receiverCan else { return }
             let injector = InputInjector(geometry: geometry, location: location, post: post,
                                          clock: { ProcessInfo.processInfo.systemUptime })
-            let l = InputLink(socket: video, injector: injector)
+            let l = InputLink(socket: video, injector: injector,
+                              seal: receiverSeals ? key.flatMap { MediaSeal(key: $0) } : nil)
             l.start()
             link = l
             area = geometry().areaSize
             if gate.answered == nil, permission.allowed() { _ = gate.remembered(always: always) }
             l.granted = gate.granted
-            if let a = gate.answered, a != .no { send(InputGate.message(a, token: l.token, area: area)) }
+            if let a = gate.answered, a != .no { send(InputGate.message(a, token: l.token, area: area, sealed: sealed)) }
         }
     }
 
@@ -228,7 +239,7 @@ public final class InputControl {
                 return
             }
             switch gate.request() {
-            case let .reply(a): send(InputGate.message(a, token: l.token, area: area))
+            case let .reply(a): send(InputGate.message(a, token: l.token, area: area, sealed: sealed))
             case .wait: break
             case .ask:
                 ask(receiverName, request.devices ?? []) { [weak self] a in self?.answered(a) }
@@ -263,7 +274,7 @@ public final class InputControl {
             q.async { [self] in
                 gate.answer(final)
                 link?.granted = gate.granted
-                send(InputGate.message(final, token: link?.token ?? 0, area: area))
+                send(InputGate.message(final, token: link?.token ?? 0, area: area, sealed: sealed))
             }
         }
     }

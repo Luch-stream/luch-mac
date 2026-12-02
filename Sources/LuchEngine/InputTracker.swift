@@ -2,6 +2,7 @@
 // luchd's input/state.rs, so both senders read the same datagrams the same way.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
+import LuchProto
 
 public enum InputEvent: Equatable {
     /// Positions are normalized to the picture, 0..1.
@@ -34,6 +35,34 @@ public enum InputEvent: Equatable {
         public var touching: Bool
         public var eraser: Bool
         public var button: Bool
+        /// From its type-5 record (input-v1 B), when the receiver knows them: tilt in degrees towards +x / +y, the
+        /// barrel's rotation in degrees, the height while hovering 0…1.
+        public var tilt: (x: Double, y: Double)? = nil
+        public var rotation: Double? = nil
+        public var distance: Double? = nil
+        /// The second barrel button.
+        public var button2 = false
+
+        public init(x: Double, y: Double, pressure: Double, touching: Bool, eraser: Bool, button: Bool,
+                    tilt: (x: Double, y: Double)? = nil, rotation: Double? = nil, distance: Double? = nil,
+                    button2: Bool = false) {
+            self.x = x
+            self.y = y
+            self.pressure = pressure
+            self.touching = touching
+            self.eraser = eraser
+            self.button = button
+            self.tilt = tilt
+            self.rotation = rotation
+            self.distance = distance
+            self.button2 = button2
+        }
+
+        public static func == (a: Pen, b: Pen) -> Bool {
+            a.x == b.x && a.y == b.y && a.pressure == b.pressure && a.touching == b.touching && a.eraser == b.eraser
+                && a.button == b.button && a.tilt?.x == b.tilt?.x && a.tilt?.y == b.tilt?.y
+                && a.rotation == b.rotation && a.distance == b.distance && a.button2 == b.button2
+        }
     }
 }
 
@@ -74,12 +103,17 @@ public struct InputTracker {
         lastSeq = p.seq
         lastRx = now
         var out: [InputEvent] = []
+        // A pen record adds to the touch record's stylus in the same datagram, wherever it comes.
+        let pens = p.records.reduce(into: [UInt8: InputWire.Pen]()) { m, r in
+            if case let .pen(v) = r { for pen in v { m[pen.id] = pen } }
+        }
         for r in p.records {
             switch r {
-            case let .touch(cs): touch(cs, &out)
+            case let .touch(cs): touch(cs, pens: pens, &out)
             case let .pointer(ptr): pointer(ptr, &out)
             case let .keys(k): keys(k, &out)
             case let .gamepad(g): pad(g, &out)
+            case .pen: break
             }
         }
         return out
@@ -105,7 +139,8 @@ public struct InputTracker {
         return out
     }
 
-    private mutating func touch(_ cs: [InputWire.Contact], _ out: inout [InputEvent]) {
+    private mutating func touch(_ cs: [InputWire.Contact], pens: [UInt8: InputWire.Pen] = [:],
+                                _ out: inout [InputEvent]) {
         var now: [UInt8: (UInt16, UInt16)] = [:]
         for c in cs where c.tool == .finger { now[c.id] = (c.x, c.y) }
         for id in fingers.keys.sorted() where now[id] == nil { out.append(.touchUp(slot: UInt32(id))) }
@@ -121,9 +156,16 @@ public struct InputTracker {
         fingers = now
         // One stylus at a time: the first one listed.
         let next = cs.first { $0.tool != .finger }.map { c in
-            InputEvent.Pen(x: Self.norm(c.x), y: Self.norm(c.y),
-                           pressure: c.hover ? 0 : c.pressure == 0 ? 0.5 : Self.norm(c.pressure),
-                           touching: !c.hover, eraser: c.tool == .eraser, button: c.button)
+            var p = InputEvent.Pen(x: Self.norm(c.x), y: Self.norm(c.y),
+                                   pressure: c.hover ? 0 : c.pressure == 0 ? 0.5 : Self.norm(c.pressure),
+                                   touching: !c.hover, eraser: c.tool == .eraser, button: c.button)
+            if let r = pens[c.id] {
+                if r.valid & InputWire.Pen.tilt != 0 { p.tilt = (Double(r.tiltX) / 100, Double(r.tiltY) / 100) }
+                if r.valid & InputWire.Pen.rotation != 0 { p.rotation = Double(r.rotation) / 100 }
+                if r.valid & InputWire.Pen.distance != 0 { p.distance = Self.norm(r.distance) }
+                if r.valid & InputWire.Pen.buttons != 0 { p.button2 = r.penButtons & InputWire.Pen.barrel2 != 0 }
+            }
+            return p
         }
         switch (pen, next) {
         case (.some, .none): out.append(.penOut)

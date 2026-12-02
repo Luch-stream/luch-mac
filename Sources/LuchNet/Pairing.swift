@@ -1,29 +1,21 @@
 // Pairing with receivers (PROTOCOL.md 3a): the sender's half of the code check, and the receivers' certificates
 // pinned once paired. The same bytes and files as luchd's pair.rs.
 // SPDX-License-Identifier: GPL-3.0-or-later
-import CryptoKit
 import Foundation
 import LuchProto
 import Security
 
 public enum Pairing {
-    public static let digits = 6
-    static let nonceSize = 16
-    static let label = Array("luch-pair-1".utf8)
-    static let sender = UInt8(ascii: "S")
-    static let receiver = UInt8(ascii: "R")
+    public static let digits = PairCheck.digits
+    static let nonceSize = PairCheck.nonceSize
+    static let sender = PairCheck.sender
+    static let receiver = PairCheck.receiver
 
     /// SHA-256 of "luch-pair-1" | role | round | digit (ASCII) | nonce (16) | sender fp (32) | receiver fp (32): the
-    /// same bytes as the receiver's Pairing.hash.
+    /// same bytes as the receiver's (LuchProto's PairCheck, which this Mac's own receiver uses).
     static func commitment(role: UInt8, round: Int, digit: UInt8, nonce: [UInt8], sender: Fingerprint,
                            receiver: Fingerprint) -> [UInt8] {
-        var h = SHA256()
-        h.update(data: label)
-        h.update(data: [role, UInt8(round), digit])
-        h.update(data: nonce)
-        h.update(data: sender)
-        h.update(data: receiver)
-        return Array(h.finalize())
+        PairCheck.commitment(role: role, round: round, digit: digit, nonce: nonce, sender: sender, receiver: receiver)
     }
 
     /// The code as typed: six digits; spaces and dashes are let through ("123 456").

@@ -1,11 +1,12 @@
 // A self-signed TLS identity made here, without the keychain: a P-256 key and an X.509 v3 certificate written in DER
 // by hand (the names it is for in subjectAltName), signed with that key. The web receiver serves its page with one,
 // as luchd's web_tls.rs does with rcgen; the tests' fake Chromecast has one, as a real one does. The DER
-// writer is LuchNet's, the one the sender certificate is made with.
+// writer is LuchProto's, the one the sender's and the receiver's certificates are made with.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Darwin
 import Foundation
 import LuchNet
+import LuchProto
 import Network
 import Security
 

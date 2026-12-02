@@ -1,0 +1,110 @@
+// The receiver's questions on the phone (PROTOCOL.md 3a, 4), as the TV's card asks them: the code a sender pairs
+// with, with Deny; Allow and Deny for a sender that cannot pair, one that wants to pair while something is shown, or
+// another computer that wants the screen. A card over whatever is on screen, which nothing waits on here.
+// SPDX-License-Identifier: GPL-3.0-or-later
+import LuchReceive
+import SwiftUI
+
+/// A question up on the screen, and where its answer goes.
+struct PendingQuestion: Identifiable {
+    let id = UUID()
+    let question: PromptQuestion
+    let answer: @Sendable (PromptAnswer) -> Void
+}
+
+/// The receiver's side: questions come on its threads and are handed to the viewer on the main thread.
+final class PromptBridge: ReceiverPrompt, @unchecked Sendable {
+    private weak var viewer: Viewer?
+
+    init(_ viewer: Viewer) { self.viewer = viewer }
+
+    func ask(_ question: PromptQuestion, answer: @escaping @Sendable (PromptAnswer) -> Void)
+        -> (@Sendable () -> Void)?
+    {
+        let pending = PendingQuestion(question: question, answer: answer)
+        let id = pending.id
+        DispatchQueue.main.async { [weak viewer] in
+            MainActor.assumeIsolated { viewer?.present(pending) }
+        }
+        return { [weak viewer] in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { viewer?.withdraw(id) }
+            }
+        }
+    }
+}
+
+/// The code in halves, as the TV shows it ("042 117").
+func spacedCode(_ code: String) -> String {
+    code.count == 6 ? "\(code.prefix(3)) \(code.suffix(3))" : code
+}
+
+struct PairCard: View {
+    let pending: PendingQuestion
+    let onAnswer: (PromptAnswer) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(title)
+                .font(.headline)
+                .foregroundStyle(LuchStyle.primaryText)
+                .fixedSize(horizontal: false, vertical: true)
+            if case let .code(_, code) = pending.question {
+                Text(spacedCode(code))
+                    .font(.system(size: 44, weight: .semibold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(LuchStyle.primaryText)
+                    .frame(maxWidth: .infinity)
+                    .textSelection(.enabled)
+                    .accessibilityLabel("Код \(code.map(String.init).joined(separator: " "))")
+            }
+            Text(detail)
+                .font(.subheadline)
+                .foregroundStyle(LuchStyle.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 10) {
+                Spacer()
+                Button("Отклонить") { onAnswer(.deny) }
+                    .buttonStyle(.bordered)
+                if case .allow = pending.question {
+                    Button("Разрешить") { onAnswer(.allow) }
+                        .buttonStyle(.borderedProminent)
+                        .tint(LuchStyle.accent)
+                        .foregroundStyle(.black)
+                }
+            }
+        }
+        .padding(20)
+        .frame(maxWidth: 420)
+        .glassSurface()
+        .padding(.horizontal, 20)
+    }
+
+    private var title: String {
+        switch pending.question {
+        case let .code(sender, _):
+            return "\(sender) хочет показать свой экран"
+        case let .allow(sender, why):
+            switch why {
+            case .withoutEncryption: return "\(sender) хочет подключиться без шифрования"
+            case .pairWhileShowing: return "\(sender) хочет связаться с этим устройством"
+            case let .instead(other): return "\(sender) хочет показать свой экран вместо \(other)"
+            }
+        }
+    }
+
+    private var detail: String {
+        switch pending.question {
+        case .code:
+            return "Введите этот код на отправителе. После этого он подключается с шифрованием и больше не спрашивает."
+        case let .allow(_, why):
+            switch why {
+            case .withoutEncryption:
+                return "Это старая версия Luch, она не умеет связываться: показанное может увидеть любой в этой сети."
+            case .pairWhileShowing:
+                return "Разрешите, и здесь появится код."
+            case let .instead(other):
+                return "Разрешите, и показ \(other) закончится."
+            }
+        }
+    }
+}
