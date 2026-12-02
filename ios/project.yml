@@ -33,6 +33,8 @@ targets:
         product: LuchReceive
       - package: Luch
         product: LuchProto
+      - package: Luch
+        product: LuchWays
       - target: LuchBroadcast
         embed: true
     info:

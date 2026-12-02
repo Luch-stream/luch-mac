@@ -2,6 +2,7 @@
 // NavigationSplitView; a narrow (vertical) screen stacks them — status first, collection below.
 // Both layouts are made of standard parts: List rows for the status, an adaptive grid for devices.
 // SPDX-License-Identifier: GPL-3.0-or-later
+import LuchWays
 import SwiftUI
 import UIKit
 
@@ -304,11 +305,7 @@ struct HomeView: View {
                             chosen = target
                             prepare(target)
                         } label: {
-                            deviceCard(
-                                symbol: "display",
-                                title: target.name,
-                                subtitle: "Luch",
-                                selected: chosen?.id == target.id)
+                            wayCard(target, selected: chosen?.id == target.id)
                         }
                         .buttonStyle(.plain)
                     }
@@ -327,6 +324,46 @@ struct HomeView: View {
         ContentUnavailableView(
             title, systemImage: symbol, description: Text(message))
             .padding(.top, 60)
+    }
+
+    /// A receiver found here: the way it is reached (Luch, the only one this app speaks), what that way can and
+    /// why, in the icons and words every Luch app uses (LuchWays).
+    private func wayCard(_ target: SendTarget, selected: Bool) -> some View {
+        let way = Way.luch
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                if let icon = Ways.image(way.icon, size: 24) {
+                    Image(uiImage: icon)
+                        .foregroundStyle(LuchStyle.accent)
+                }
+                Spacer()
+                ForEach(Ways.badges(way, can: ["mirror", "audio"]), id: \.self) { badge in
+                    if let image = Ways.image(badge.icon, size: 14) {
+                        Image(uiImage: image)
+                            .foregroundStyle(LuchStyle.secondaryText)
+                            .accessibilityLabel(Ways.badgeName(badge, .ru))
+                    }
+                }
+            }
+            Text(target.name)
+                .font(.headline)
+                .foregroundStyle(LuchStyle.primaryText)
+                .lineLimit(1)
+            Text(Ways.line(way, can: ["mirror", "audio"], .ru))
+                .font(.caption)
+                .foregroundStyle(LuchStyle.secondaryText)
+                .lineLimit(2)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(LuchStyle.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(
+                    selected ? LuchStyle.accent : LuchStyle.separator,
+                    lineWidth: selected ? 2 : 1)
+        }
+        .contentShape(Rectangle())
     }
 
     private func deviceCard(
