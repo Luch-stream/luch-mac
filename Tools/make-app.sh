@@ -83,10 +83,13 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <string>Luch asks for your administrator password to put its command line on the PATH, only when you choose to.</string>
     <key>NSLocationWhenInUseUsageDescription</key>
     <string>Luch reads the name of your Wi-Fi network only when you connect directly to a TV, to come back to it after.</string>
+    <!-- Every service type the app browses or publishes: macOS lets Local Network traffic through for these only
+         (BonjourServicesTests compares this list with the code). -->
     <key>NSBonjourServices</key>
     <array>
         <string>_luch._tcp</string>
         <string>_luchsrc._tcp</string>
+        <string>_googlecast._tcp</string>
     </array>
     <!-- Finder's Quick Actions / Services for selected files (Sources/LuchApp/ShowFiles.swift). -->
     <key>NSServices</key>
