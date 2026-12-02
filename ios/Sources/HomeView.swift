@@ -9,6 +9,8 @@ struct HomeView: View {
     let viewer: Viewer
     @Binding var pageIndex: Int
     let onSettings: () -> Void
+    /// Only this device as a screen: the TVs tab chooses where to send (MainView).
+    var receiveOnly = false
 
     @State private var receiverBrowser = ReceiverBrowser()
     @State private var targets: [SendTarget] = []
@@ -30,7 +32,13 @@ struct HomeView: View {
 
     var body: some View {
         Group {
-            if wideLayout {
+            if receiveOnly {
+                NavigationStack {
+                    receiveScreen
+                        .navigationTitle("Приём")
+                        .navigationBarTitleDisplayMode(sideBySide ? .inline : .large)
+                }
+            } else if wideLayout {
                 splitHome
             } else {
                 tabsHome
@@ -47,6 +55,8 @@ struct HomeView: View {
             }
         }
         .task {
+            // The TVs tab finds the receivers and answers the broadcast extension then.
+            guard !receiveOnly else { return }
             configServer.onStatus = { line in sendStatus = line }
             configServer.start()
             browseTask = Task { @MainActor in
