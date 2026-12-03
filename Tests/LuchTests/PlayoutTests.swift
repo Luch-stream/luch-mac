@@ -111,6 +111,29 @@ final class PlayoutTests: XCTestCase {
         check(pcm) { _, st in XCTAssertEqual(st.repaired, 0, "PCM carries no copies") }
     }
 
+    /// Copies on a network that loses nothing change nothing: no gap, so no copy is played and the target never
+    /// waits for one; what is heard is what plain Opus plays over the same arrivals, to the sample. (A sound check
+    /// on a Mac once showed more concealment with copies: its sender's timer, not the copies; see the next test.)
+    func testCopiesOnALosslessNetworkPlayExactlyAsPlainOpus() {
+        var s = Scenario(name: "lossless, 20 ms frames, sender's timer up to 9 ms late", seconds: 20,
+                         jitterMean: 0.3, jitterSd: 0.3, deviceFrames: 128)
+        s.frameMs = 20
+        s.timerLateMs = 9
+        var red = s
+        red.red = true
+        let plainReceiver = PlayoutReceiver(s), redReceiver = PlayoutReceiver(red)
+        let plain = Sim.run(s, plainReceiver, playout: plainReceiver.playout)
+        let copies = Sim.run(red, redReceiver, playout: redReceiver.playout)
+        let a = plain.stats ?? Playout.Stats(), b = copies.stats ?? Playout.Stats()
+        note("opus      \(s.name): \(plain.line), plc \(a.plc)")
+        note("opus+red  \(s.name): \(copies.line), plc \(b.plc), repaired \(b.repaired)")
+        XCTAssertEqual(b.repaired, 0, "nothing was lost")
+        XCTAssertEqual(b.plc, a.plc)
+        XCTAssertEqual(b.targetMs, a.targetMs)
+        XCTAssertEqual(copies.discontinuities, plain.discontinuities)
+        XCTAssertEqual(copies.latencyP99Ms, plain.latencyP99Ms)
+    }
+
     /// PCM cut from 20 ms buffers goes four 5 ms frames at a time: the first of each four waits 15 ms longer than
     /// the last, and the sender's timer was up to 9 ms late (as a sound check measured). Before (the target from
     /// packets one by one, nothing held, half a millisecond to spare) 18 were concealed in 30 s here, about one a

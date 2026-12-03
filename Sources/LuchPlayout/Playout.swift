@@ -25,8 +25,11 @@ public final class Playout: @unchecked Sendable {
         public var quantile = 0.95
         /// How far back lateness is looked at.
         public var windowSeconds = 2.0
-        /// Kept in the ring on top of the quantile and the device's cycles.
-        public var safetySeconds = 0.001
+        /// Kept in the ring on top of the quantile and the device's cycles. What is measured is the ring as a
+        /// packet comes, anywhere in the device's cycle: its lowest is half a cycle under that, and concealment
+        /// keeps half a tick for itself; of these 2 ms, 1.5 are left for a packet later than the quantile. (With 1
+        /// ms, half a millisecond was: a sound check concealed packets 1 ms late.)
+        public var safetySeconds = 0.002
         public var maxTargetSeconds = 0.3
         /// Beyond the target by this much the ring is skipped down to it at once.
         public var hardSeconds = 0.04
@@ -46,6 +49,13 @@ public final class Playout: @unchecked Sendable {
         public var maxConcealSeconds = 0.2
         /// For this long after a gap in the numbers the target also covers the wait for a copy of a lost frame.
         public var copyWaitSeconds = 30.0
+        /// A packet that came too late (it was concealed) is covered by the target for this long, as by the Windows
+        /// and Android receivers: what was late once comes again (a sender's timer, its card's periods), and past the
+        /// quantile it would be concealed every time. Then it falls by `holdFall` seconds a second. Only up to
+        /// `holdMax` past the quantile: a stall or a long tail is concealment's, not a delay kept for a minute.
+        public var holdSeconds = 60.0
+        public var holdFall = 0.001
+        public var holdMax = 0.005
         public init() {}
     }
 
@@ -147,6 +157,9 @@ public final class Playout: @unchecked Sendable {
     private var highest: UInt32?
     private var lastGap = -Double.infinity
     private var copyBack = 0.0
+    /// The lateness of the last packet that came too late, and when (`holdSeconds`).
+    private var held = 0.0
+    private var heldAt = -Double.infinity
     /// Frames lately put in from a copy, by number modulo the slots: the frame itself coming after all is no repair.
     private var copied = [UInt32?](repeating: nil, count: 64)
 
@@ -199,6 +212,7 @@ public final class Playout: @unchecked Sendable {
         lastOffset = nil
         jitter.reset()
         highest = nil
+        held = 0
         for i in copied.indices { copied[i] = nil }
     }
 
@@ -220,9 +234,17 @@ public final class Playout: @unchecked Sendable {
         } else {
             highest = seq
         }
+        let quantile = jitter.lateness(quantile: config.quantile)
+        let slot = Int(seq % UInt32(copied.count))
+        if let n = nextSeq, case let behind = Int32(bitPattern: seq &- n), behind < 0, behind >= -64,
+           copied[slot] != seq {
+            // Too late: its turn went by, it was concealed. Its lateness is held, and covered from this packet on.
+            held = max(heldLateness(now: now), min(lateBy, quantile + config.holdMax))
+            heldAt = now
+        }
         let copies = now - lastGap < config.copyWaitSeconds ? copyBack : 0
-        let target = min(config.maxTargetSeconds,
-                         jitter.lateness(quantile: config.quantile) + 1.5 * device + config.safetySeconds + copies)
+        let late = max(quantile, heldLateness(now: now))
+        let target = min(config.maxTargetSeconds, late + 1.5 * device + config.safetySeconds + copies)
         shared.store(S.targetUs, Int64(target * 1e6))
         if let trace {
             trace(String(format: "p %u %.4f pts %u late %.2f level %.2f next %d target %.2f copies %.1f", seq, now,
@@ -257,7 +279,6 @@ public final class Playout: @unchecked Sendable {
             measured = level + gap + lateBy
             if let b = base { base = b + Double(frames) / rate }
         }
-        let slot = Int(seq % UInt32(copied.count))
         if copied[slot] == seq {
             // Its copy came first: not lost after all, and nothing to play twice.
             copied[slot] = nil
@@ -290,6 +311,11 @@ public final class Playout: @unchecked Sendable {
     /// concealed before the device runs dry.
     public func tick(now: Double) {
         concealDue(now: now)
+    }
+
+    /// The held lateness now: whole for `holdSeconds`, then falling.
+    private func heldLateness(now: Double) -> Double {
+        max(0, held - config.holdFall * max(0, now - heldAt - config.holdSeconds))
     }
 
     private func mediaTime(pts: UInt32?, seq: UInt32) -> Double {
@@ -337,7 +363,7 @@ public final class Playout: @unchecked Sendable {
     /// The next packet is concealed when the device's next cycle would run the ring dry without it.
     private func concealDue(now: Double) {
         guard started, nextSeq != nil else { return }
-        let due = Double(deviceFrames) / rate + config.safetySeconds / 2
+        let due = Double(deviceFrames) / rate + config.tickSeconds / 2
         while level < due {
             guard Double(concealRun) / rate < config.maxConcealSeconds else {
                 // The sender has stopped: let the sound fade out, and start again from whatever comes.
