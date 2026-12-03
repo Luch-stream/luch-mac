@@ -96,11 +96,16 @@ Microsoft's adapters; most other TVs do Miracast over Wi-Fi Direct only and are 
 3. MPEG-TS per WFD Annex D over RTP/UDP, one clock for picture, sound and PCR, paced in bursts. The sink stalls on a
    still screen, so the last captured picture is encoded again at the agreed rate (`wantsConstantRate`).
    `LUCH_WFD_LEAD_MS` and `LUCH_WFD_FLOOR_KBPS` tune the lead and the minimum rate as on Linux.
-4. **PIN mode is not done.** A sink set to ask for a PIN wants MS-MICE's secure way: DTLS carried inside the TCP
-   messages. macOS does DTLS only on its own UDP connections (Network.framework), with no way to feed it bytes by
-   hand; a relay through a local UDP socket would be a hack. Such a sink closes the connection after SOURCE_READY and
-   the menu says: turn the PIN off on the TV. The PIN messages and the PIN hash are built and tested (MS-MICE
-   3.1.5.6.1), ready for when a DTLS that takes bytes exists (e.g. a bundled library).
+4. **A TV set to ask for a PIN** closes the plain invitation; Luch then takes MS-MICE's secure way (3.2.5.4), as
+   luchd does: SESSION_REQUEST with both security options, a DTLS 1.2 handshake carried in SECURITY_HANDSHAKE
+   messages, the PIN the TV shows typed in Luch's "Pair with …" window and proved with PIN_CHALLENGE/PIN_RESPONSE
+   (the TV's own proof checked too), then SOURCE_READY and every later MICE message sealed. macOS's own DTLS runs only
+   over its UDP sockets, so `DTLS.swift` is our own client, ported from luchd's `dtls.rs` on CryptoKit: ECDHE P-256,
+   ECDSA or RSA (PKCS #1, PSS; Security.framework) for the TV's key exchange, AES-128-GCM records, the TLS 1.2 PRF,
+   the cookie round, fragment reassembly and a certificate request answered with a self-signed P-256 certificate.
+   Neither certificate is trusted; the PIN is what proves the TV. The TV is remembered as asking for a PIN until Luch
+   quits, so the next Mirror asks at once. A wrong PIN ends that try; mirroring again gets a new one. As on Linux, the
+   stream itself is not encrypted (the spec does not say how the DTLS key protects RTP).
 
 ## Tested without hardware
 
@@ -118,7 +123,12 @@ Microsoft's adapters; most other TVs do Miracast over Wi-Fi Direct only and are 
 - `MiceTests`, `WFDTests`, `TSTests`, `MiracastSessionTests` (`FakeMiceSink.swift`, luchd's fake sink): MS-MICE
   messages byte for byte against the spec's examples; the Samsung, LG, Roku, Microsoft and 4K M3 answers; the TS
   format; whole sessions on loopback (start to stop, an older sink's shorter M3, keep-alives refused or not sent, the
-  sink ending or stopping it, pause and play, a PIN sink, one that never connects or cannot be reached).
+  sink ending or stopping it, pause and play, one that never connects or cannot be reached); a PIN sink: the right
+  PIN opens a sealed session that plays (with and without a certificate request), a wrong one is refused and the next
+  Mirror asks at once, no PIN or not 8 digits ends it.
+- `DTLSTests`: the PRF against its known vector, a whole handshake with a cookie round and a fragmented certificate
+  request against the test server (`DTLSServer.swift`, luchd's), sealed messages both ways, tampered records and a
+  forged Finished refused, a wrongly signed key exchange refused, ECDSA and RSA (PKCS #1, PSS) certificate keys.
 - `TVMirroringTests`: the way Mirror Screen takes, the menu's line, the end in words, the AirPlay device matched, a
   Miracast pick kept out of file casts.
 
@@ -131,6 +141,7 @@ Microsoft's adapters; most other TVs do Miracast over Wi-Fi Direct only and are 
 - Miracast: a real `_display._tcp` sink (a Samsung or LG TV with "Screen Mirroring" on the network, a Microsoft
   adapter) accepting the invitation and the RTSP connection back (the macOS firewall may ask about Luch once);
   Constrained Baseline from VideoToolbox as the sink wants it; packet pacing on Mac Wi-Fi; clock re-syncs.
+  The PIN way against a real TV's DTLS stack (cipher suite, fragment sizes, whether it asks for a certificate).
   Not covered by tests: RTSP accepted only from the sink's address, re-sync after a clock jump, the rate floor.
 
 ## Real-device test plan
@@ -151,7 +162,7 @@ Mac and TVs on one network; Luch.app from this branch; Console.app filtered on `
    on this macOS. The TV's PIN or "Allow" is macOS's dialog.
 4. **Miracast**: a TV that shows up with the Miracast (MICE) icon. Mirror Screen: "Connecting to …", the TV asks to
    allow this Mac (allow it), the picture within ~5 s; the menu line gives mode and Mbit/s. Leave the screen still
-   for a minute: the picture stays live. Stop from the TV's remote: "Stopped on …". With the TV's PIN on: the menu
-   says to turn it off. If nothing connects within 30 s: allow Luch in the macOS firewall.
+   for a minute: the picture stays live. Stop from the TV's remote: "Stopped on …". With the TV's PIN on: "Pair with
+   …" asks for the PIN on the TV; the right one plays, a wrong one says so and Mirror again shows a new one. If nothing connects within 30 s: allow Luch in the macOS firewall.
 5. **Ways**: on a TV with Cast and Miracast, pick Miracast under "Other ways…" and mirror; then Show File… still
    goes over Cast.
