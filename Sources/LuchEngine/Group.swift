@@ -126,6 +126,8 @@ public final class GroupSession: @unchecked Sendable {
     private var plan: CodecPlan?
     /// The one format the group's sound goes in (SoundFormat.agree), nil for none: every speaker gets the same packets.
     private var sound: String?
+    /// Every member with sound reads copies of earlier frames (`hw.audio_red`): agreed on as the format is.
+    private var redundant = false
     private var encoder: VideoEncoder?
     private var audio: OpusAudio?
     private var capture: ScreenCapture?
@@ -422,6 +424,8 @@ public final class GroupSession: @unchecked Sendable {
         guard let first = speakers.first else { return }
         let choice = store.effectiveSoundFormat(first.receiver.id)
         sound = choice.agree(speakers.map { $0.caps?.audio ?? [] })
+        redundant = Self.copiesAgreed(speakers.map(\.caps), sound: sound)
+        if redundant { log("group: every member reads copies of earlier frames: each sound packet carries them") }
         if let chosen = choice.codec, let sound, chosen != sound {
             log("group: not every member plays \(chosen): the sound goes in \(sound)")
         }
@@ -429,6 +433,14 @@ public final class GroupSession: @unchecked Sendable {
             if soundOnly { throw EngineError.refused("\(p.receiver.name) cannot play this group's sound (\(sound ?? "none"))") }
             log("group: \(p.receiver.name) plays no \(sound ?? "sound"): no sound for it")
         }
+    }
+
+    /// Copies of earlier frames go in the group's sound packets when every member that plays its format reads them
+    /// (`hw.audio_red`): the members get the same packets, as they get the same format.
+    static func copiesAgreed(_ members: [ReceiverCaps?], sound: String?) -> Bool {
+        guard let sound else { return false }
+        let playing = members.filter { $0?.audio.contains(sound) == true }
+        return !playing.isEmpty && playing.allSatisfy { $0?.audioRed == true }
     }
 
     private func startAll() async throws {
@@ -472,6 +484,8 @@ public final class GroupSession: @unchecked Sendable {
             p.audio = UdpSender.open(kind: .audio, ip: r.address, port: port, interfaceIndex: r.interfaceIndex,
                                      dscp: 48, seal: seal)
             if p.audio == nil { throw EngineError.socket }
+            // A member that joins later gets copies only when the group has them and it reads them.
+            if redundant, caps.audioRed { p.audio?.sendCopies(frameMs: frameMs) }
         }
         log("group: \(r.name) ready (\(p.role.rawValue))")
     }

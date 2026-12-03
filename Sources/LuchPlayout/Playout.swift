@@ -8,6 +8,8 @@
 //   is spread over every sample (Resampler), never a whole frame at once.
 // - A packet is waited for until the ring is about to run dry without it (it may only be late, or overtaken), then
 //   concealed: Opus's PLC, or a repeated period of PCM. When it comes after all it is dropped, its place played.
+// - A copy of a frame in a later packet (PROTOCOL.md 4, redundancy) goes in the frame's place when the frame is not
+//   here, before it is concealed. While losses come, the target also covers the wait for those copies.
 // - Far too much in the ring is skipped at once, crossfaded over 3 ms on the audio thread.
 // - An empty ring ramps to silence from the last sample instead of stopping on it, and the sound fades back in.
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -41,6 +43,8 @@ public final class Playout: @unchecked Sendable {
         public var tickSeconds = 0.001
         /// Concealed in a row at most: past this the sender has stopped, and the sound fades out instead.
         public var maxConcealSeconds = 0.2
+        /// For this long after a gap in the numbers the target also covers the wait for a copy of a lost frame.
+        public var copyWaitSeconds = 30.0
         public init() {}
     }
 
@@ -55,6 +59,8 @@ public final class Playout: @unchecked Sendable {
         public var repeated = 0
         public var resyncs = 0
         public var packets = 0
+        /// Frames played from a copy in a later packet.
+        public var repaired = 0
         /// Arrival to the ear, ms: median and 99th percentile of the packets of the last two seconds.
         public var audioMsP50 = 0.0
         public var audioMsP99 = 0.0
@@ -65,7 +71,7 @@ public final class Playout: @unchecked Sendable {
         /// As the receiver's `stats` message carries it (`audio`).
         public var json: [String: Any] {
             ["underruns": underruns, "overflow_dropped": overflowDropped, "plc": plc, "late": late,
-             "dropped": dropped, "repeated": repeated, "resyncs": resyncs,
+             "dropped": dropped, "repeated": repeated, "resyncs": resyncs, "repaired": repaired,
              "audio_ms_p50": (audioMsP50 * 10).rounded() / 10, "audio_ms_p99": (audioMsP99 * 10).rounded() / 10,
              "target_ms": (targetMs * 10).rounded() / 10]
         }
@@ -94,7 +100,7 @@ public final class Playout: @unchecked Sendable {
     private enum S {
         static let underruns = 0, starvedFrames = 1, overflowDropped = 2, plc = 3, late = 4, dropped = 5
         static let repeated = 6, resyncs = 7, packets = 8, skipRequest = 9, starved = 10, deviceFrames = 11
-        static let outputLatencyUs = 12, targetUs = 13, count = 14
+        static let outputLatencyUs = 12, targetUs = 13, repaired = 14, count = 15
     }
     private let shared = AtomicCounters(count: S.count)
     /// Arrival-to-ear samples, for the stats: the network thread writes, the stats thread reads.
@@ -129,6 +135,13 @@ public final class Playout: @unchecked Sendable {
     private var lastNow: Double?
     private var fadeIn = 0
     private var started = false
+    /// The highest number seen, and when a packet last came past a gap: while losses come, the target waits for
+    /// copies `copyBack` seconds behind their frame.
+    private var highest: UInt32?
+    private var lastGap = -Double.infinity
+    private var copyBack = 0.0
+    /// Frames lately put in from a copy, by number modulo the slots: the frame itself coming after all is no repair.
+    private var copied = [UInt32?](repeating: nil, count: 64)
 
     // MARK: audio thread
 
@@ -178,6 +191,8 @@ public final class Playout: @unchecked Sendable {
         lastPts = nil
         lastOffset = nil
         jitter.reset()
+        highest = nil
+        for i in copied.indices { copied[i] = nil }
     }
 
     /// One packet off the network. `pts` is the header's (µs on the sender's clock, nil to count by numbers); `now`
@@ -191,8 +206,16 @@ public final class Playout: @unchecked Sendable {
         jitter.add(at: now, offset: offset)
         let lateBy = max(0, offset - jitter.minimum)
         let device = Double(deviceFrames) / rate
+        if let h = highest {
+            let ahead = Int32(bitPattern: seq &- h)
+            if ahead > 1, ahead <= 64 { lastGap = now }
+            if ahead > 0 { highest = seq }
+        } else {
+            highest = seq
+        }
+        let copies = now - lastGap < config.copyWaitSeconds ? copyBack : 0
         let target = min(config.maxTargetSeconds,
-                         jitter.lateness(quantile: config.quantile) + 1.5 * device + config.safetySeconds)
+                         jitter.lateness(quantile: config.quantile) + 1.5 * device + config.safetySeconds + copies)
         shared.store(S.targetUs, Int64(target * 1e6))
 
         // What the ring would hold now for this packet had it and those before it come on time: the ones before it
@@ -218,9 +241,32 @@ public final class Playout: @unchecked Sendable {
             measured = level + gap + lateBy
             if let b = base { base = b + Double(frames) / rate }
         }
-        accept(seq: seq, media: media, packet: packet, now: now)
+        let slot = Int(seq % UInt32(copied.count))
+        if copied[slot] == seq {
+            // Its copy came first: not lost after all, and nothing to play twice.
+            copied[slot] = nil
+            shared.add(S.repaired, -1)
+        } else {
+            accept(seq: seq, media: media, packet: packet, now: now)
+        }
         concealDue(now: now)
         regulate(measured: measured, target: target, now: now)
+    }
+
+    /// A copy of frame `seq` that came in packet `carrier` (PROTOCOL.md 4, redundancy): it goes in the frame's place
+    /// when the frame is not here and its turn has not gone by. Call before `push` of the packet that carried it.
+    public func pushCopy(seq: UInt32, pts: UInt32?, packet: [UInt8], carrier: UInt32, now: Double) {
+        // Copies are of the eight frames before their packet at most (AudioRed.maxBack).
+        let back = Int32(bitPattern: carrier &- seq)
+        guard started, back > 0, back <= 8 else { return }
+        copyBack = max(copyBack, Double(back) * frameSeconds)
+        guard let n = nextSeq else { return }
+        let ahead = Int32(bitPattern: seq &- n)
+        guard ahead >= 0, ahead <= 64, waiting[seq] == nil else { return }
+        waiting[seq] = Waiting(packet: packet, arrival: now, media: mediaTime(pts: pts, seq: seq))
+        copied[Int(seq % UInt32(copied.count))] = seq
+        shared.add(S.repaired)
+        drain(now: now)
     }
 
     /// The network thread looks in between packets (every `tickSeconds`): a packet that is due and not here is
@@ -457,6 +503,7 @@ public final class Playout: @unchecked Sendable {
         s.repeated = Int(shared.load(S.repeated))
         s.resyncs = Int(shared.load(S.resyncs))
         s.packets = Int(shared.load(S.packets))
+        s.repaired = Int(shared.load(S.repaired))
         s.targetMs = target * 1000
         let recent = latencyLock.withLock { () -> [Double] in
             let n = min(latencyCount, latencies.count)

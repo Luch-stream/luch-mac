@@ -122,7 +122,12 @@ public final class AudioSession: AudioSink, @unchecked Sendable {
                 continue
             }
             if let opus, !opus.ready { continue }
-            playout.push(seq: frame.seq, pts: frame.pts, packet: frame.bytes, now: Self.now())
+            let now = Self.now()
+            // Copies of earlier frames first: one that fills a gap plays before this packet's own frame.
+            for c in frame.copies {
+                playout.pushCopy(seq: c.seq, pts: c.pts, packet: c.bytes, carrier: frame.seq, now: now)
+            }
+            playout.push(seq: frame.seq, pts: frame.pts, packet: frame.bytes, now: now)
             let n = lock.withLock { () -> Int in
                 packets += 1
                 return packets
@@ -130,9 +135,9 @@ public final class AudioSession: AudioSink, @unchecked Sendable {
             if n % 2000 == 0 {
                 let s = playout.stats()
                 log(String(format: "viewer: %d %@ packets, %.1f/%.1f ms (p50/p99), target %.1f ms, plc %d, " +
-                           "underruns %d, late %d, dropped %d, repeated %d, resyncs %d",
+                           "underruns %d, late %d, dropped %d, repeated %d, resyncs %d, repaired %d",
                            n, pcm ? "PCM" : "opus", s.audioMsP50, s.audioMsP99, s.targetMs, s.plc, s.underruns,
-                           s.late, s.dropped, s.repeated, s.resyncs))
+                           s.late, s.dropped, s.repeated, s.resyncs, s.repaired))
             }
         }
     }

@@ -25,6 +25,8 @@ public struct ReceiverCaps {
     public var modes: [String]
     public var decoders: [String]
     public var audio: [String]
+    /// It reads copies of earlier frames in each sound packet (`hw.audio_red`, PROTOCOL.md 4).
+    public var audioRed = false
     public var video: [String: VideoCapability]
     public var benchRes: String?
     public var prefer: String?
@@ -65,6 +67,7 @@ public struct ReceiverCaps {
         decoders = w.decoders ?? []
         let hw = w.hw
         audio = hw?.audio ?? []
+        audioRed = hw?.extra["audio_red"]?.decode(Bool.self) ?? false
         benchRes = w.bench?.res
         prefer = w.bench?.prefer
         let display = hw?.display

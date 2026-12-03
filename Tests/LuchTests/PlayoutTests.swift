@@ -23,7 +23,8 @@ final class PlayoutTests: XCTestCase {
         let receiver = PlayoutReceiver(s)
         let r = Sim.run(s, receiver, playout: receiver.playout)
         let st = r.stats ?? Playout.Stats()
-        note("\(s.pcm ? "pcm " : "opus") \(s.name): \(r.line), plc \(st.plc), underruns \(st.underruns)")
+        note("\(s.pcm ? "pcm " : "opus")\(s.red ? "+red" : "") \(s.name): \(r.line), plc \(st.plc), " +
+             "repaired \(st.repaired), underruns \(st.underruns)")
         judge(r, st)
     }
 
@@ -85,6 +86,29 @@ final class PlayoutTests: XCTestCase {
         }
     }
 
+    /// Opus with copies of earlier frames (PROTOCOL.md 4, redundancy) over the lossy network: nearly every lost frame
+    /// is played from its copy instead of concealed, and what libopus's PLC would have shown is gone. PCM's 5 ms
+    /// frames are too large for a copy to fit a datagram: the same packets, nothing repaired.
+    func testCopiesRepairWhatTheNetworkLoses() {
+        let s = Scenario(name: "all", seconds: 20, senderPpm: 200, loss: 0.01, jitterMean: 5, jitterSd: 10)
+        var red = s
+        red.red = true
+        var results: [(SimResult, Playout.Stats)] = []
+        for scenario in [s, red] {
+            check(scenario) { r, st in results.append((r, st)) }
+        }
+        let (without, plain) = results[0], (with, copies) = results[1]
+        XCTAssertGreaterThan(copies.repaired, 30, "about 40 of the 4000 packets are lost: most repaired")
+        XCTAssertLessThan(copies.plc, plain.plc / 4)
+        XCTAssertLessThan(with.discontinuities, max(1, without.discontinuities / 4))
+        XCTAssertEqual(copies.underruns, 0)
+        XCTAssertLessThan(with.latencyP99Ms, 60, "the copies' wait is in the target, and no more")
+
+        var pcm = red
+        pcm.pcm = true
+        check(pcm) { _, st in XCTAssertEqual(st.repaired, 0, "PCM carries no copies") }
+    }
+
     /// A Wi-Fi stall of 150 ms: concealed while it lasts, the packets that come at once after it are dropped as late,
     /// and the delay is back within a second or two instead of staying 150 ms behind.
     func testAStallDoesNotLeaveTheSoundBehind() {
@@ -121,6 +145,16 @@ final class PlayoutTests: XCTestCase {
                     note("    after stats: underruns \(st.underruns) plc \(st.plc) late \(st.late) " +
                           "dropped \(st.dropped) repeated \(st.repeated) resyncs \(st.resyncs) " +
                           "overflow \(st.overflowDropped) target \(String(format: "%.1f", st.targetMs)) ms")
+                }
+                // The lossy networks again with copies of earlier frames in each packet (PCM's never fit).
+                guard s.loss > 0 else { continue }
+                s.red = true
+                let red = PlayoutReceiver(s)
+                let copies = Sim.run(s, red, playout: red.playout)
+                note("    with RED:   \(copies.line)")
+                if let st = copies.stats {
+                    note("    RED stats:  underruns \(st.underruns) plc \(st.plc) repaired \(st.repaired) " +
+                          "late \(st.late) resyncs \(st.resyncs) target \(String(format: "%.1f", st.targetMs)) ms")
                 }
             }
         }

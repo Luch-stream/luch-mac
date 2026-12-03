@@ -503,8 +503,9 @@ public final class Engine: @unchecked Sendable {
         self.encoder = encoder
         wireVideo(encoder)
 
-        if audioTx != nil {
+        if let audioTx {
             audio = OpusAudio(bitrate: options.audioBps, frameMs: options.audioFrameMs, pcm: pcm)
+            redundancy(audioTx, caps: caps)
             wireAudio()
         }
 
@@ -529,6 +530,13 @@ public final class Engine: @unchecked Sendable {
         return codec
     }
 
+    /// Copies of earlier frames in each sound packet, for a receiver that reads them (PROTOCOL.md 4, `hw.audio_red`).
+    private func redundancy(_ tx: UdpSender, caps: ReceiverCaps) {
+        guard caps.audioRed, let audio else { return }
+        tx.sendCopies(frameMs: audio.frameMs)
+        log("audio: copies of earlier frames in each packet (\(AudioRed.distances(frameMs: audio.frameMs)) back)")
+    }
+
     /// Sound only: an `audio` block and no `video`; the receiver shows what plays instead of a picture.
     private func startSound(_ ctl: AsyncControlChannel, caps: ReceiverCaps, receiver r: Receiver) async throws {
         guard caps.modes.contains("audio"), let codec = soundCodec(caps) else { throw EngineError.noSoundOnly }
@@ -550,6 +558,7 @@ public final class Engine: @unchecked Sendable {
         }
         audioTx = tx
         self.audio = audio
+        redundancy(tx, caps: caps)
         // No IDR will ask for it, so the decoder's config goes out before the first packet.
         needHead.set()
         wireAudio()

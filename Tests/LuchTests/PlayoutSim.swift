@@ -50,6 +50,8 @@ struct Scenario {
     var seed: UInt64 = 1
     /// The sender repeats the OpusHead this often (it does with every video IDR).
     var headEvery = 2.0
+    /// Each packet carries copies of earlier frames (AudioRed: n−2 and n−4), as to a receiver with `hw.audio_red`.
+    var red = false
 }
 
 struct Packet {
@@ -58,6 +60,8 @@ struct Packet {
     let bytes: [UInt8]
     let config: Bool
     let sent: Double
+    /// Earlier frames again, as the datagram carried them.
+    var copies: [Packet] = []
 }
 
 /// Anything the simulation can drive as a receiver's sound.
@@ -109,6 +113,7 @@ enum Sim {
         var seq: UInt32 = 1000
         var nextHead = 0.0
         var current = 0
+        var red = AudioRed(frameMs: 5)
         audio.onPacket = { data, _ in
             let sent = Double(current * frame) / (rate * step)
             if !s.pcm, sent >= nextHead {
@@ -116,8 +121,19 @@ enum Sim {
                                   config: true, sent: sent))
                 nextHead += s.headEvery
             }
-            out.append(Packet(seq: seq, pts: UInt32(truncatingIfNeeded: current * 5000), bytes: [UInt8](data),
-                              config: false, sent: sent))
+            let pts = UInt32(truncatingIfNeeded: current * 5000)
+            var packet = Packet(seq: seq, pts: pts, bytes: [UInt8](data), config: false, sent: sent)
+            if s.red {
+                // The datagram as the sender makes it, and its copies as the receiver reads them.
+                var d = Proto.header(kind: .audio, flags: .red, shard: 0, shards: 1, seq: seq, ptsUS: pts,
+                                     frameLen: UInt32(data.count), hostLat: 0) + [UInt8](data)
+                red.append(to: &d, seq: seq)
+                packet.copies = AudioRed.copies(in: d, frameEnd: Proto.headerSize + data.count, end: d.count).map {
+                    Packet(seq: d.be32($0.header.lowerBound + 8), pts: d.be32($0.header.lowerBound + 12),
+                           bytes: Array(d[$0.payload]), config: false, sent: sent)
+                }
+            }
+            out.append(packet)
             seq &+= 1
         }
         for k in 0..<count {
@@ -290,6 +306,9 @@ final class PlayoutReceiver: SimReceiver {
             return
         }
         if let opus, !opus.ready { return }
+        for c in p.copies {
+            playout.pushCopy(seq: c.seq, pts: c.pts, packet: c.bytes, carrier: p.seq, now: now)
+        }
         playout.push(seq: p.seq, pts: p.pts, packet: p.bytes, now: now)
     }
 

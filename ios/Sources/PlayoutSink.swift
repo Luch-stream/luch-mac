@@ -97,6 +97,10 @@ class PlayoutSink: AudioSink, @unchecked Sendable {
             }
             if let opus, !opus.ready { continue }
             let now = Double(DispatchTime.now().uptimeNanoseconds) / 1e9
+            // Copies of earlier frames first: one that fills a gap plays before this packet's own frame.
+            for c in frame.copies {
+                playout.pushCopy(seq: c.seq, pts: c.pts, packet: c.bytes, carrier: frame.seq, now: now)
+            }
             playout.push(seq: frame.seq, pts: frame.pts, packet: frame.bytes, now: now)
         }
     }

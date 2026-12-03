@@ -14,6 +14,10 @@ public final class UdpSender {
     private let seal: MediaSeal?
     private let lock = NSLock()
     private var seq: UInt32 = 0
+    /// A sealed OpusHead's own numbers: the top half, so that the frames' numbers run on without a gap.
+    private var configSeq: UInt32 = 0
+    /// Nothing sent yet: the first packet of a group's stream says its timeline starts.
+    private var first = true
     /// The playout delay D (0.1 ms) every packet from now on carries; 0 outside a group (PROTOCOL.md 4k).
     private var delay: UInt16 = 0
     /// A group's stream: its first frame says its pts start anew.
@@ -22,6 +26,8 @@ public final class UdpSender {
     private var framesSent: UInt64 = 0
     private var latencySum: UInt64 = 0
     private var warned = false
+    /// Copies of earlier sound frames in each packet, for a receiver that reads them (`hw.audio_red`, AudioRed).
+    private var red: AudioRed?
 
     public struct Snapshot {
         public var frames: UInt64
@@ -90,15 +96,28 @@ public final class UdpSender {
     public func send(frame: [UInt8], flags: PacketFlags, ptsUS: UInt32, hostLat: UInt16) -> Int {
         guard !frame.isEmpty else { return 0 }
         lock.lock()
-        let sq = seq
-        seq &+= 1
+        // An OpusHead is no frame of the sound (PROTOCOL.md 4): a number of the frames' own would be a gap the
+        // receiver stands in for. Sealed it still needs one for its nonce, from the top half; plain it has 0.
+        let head = kind == .audio && flags.contains(.config)
+        let sq: UInt32
+        if head {
+            sq = seal == nil ? 0 : 0x8000_0000 | configSeq
+            if seal != nil { configSeq = (configSeq &+ 1) & 0x7fff_ffff }
+        } else {
+            sq = seq
+            seq &+= 1
+        }
         let d = delay
-        let flags = sq == 0 && timeline ? flags.union(.timeline) : flags
+        var flags = first && timeline ? flags.union(.timeline) : flags
+        first = false
         lock.unlock()
 
         // Sealed, the frame on the wire is the ciphertext and its tag, and every header says that length.
         let length = frame.count + (seal == nil ? 0 : MediaSeal.tag)
         let shards = UInt16((length + Proto.shardSize - 1) / Proto.shardSize)
+        // A sound frame in one datagram carries copies; the flag is in the header the seal binds.
+        let copies = red != nil && kind == .audio && shards == 1 && !flags.contains(.config)
+        if copies { flags.insert(.red) }
         func header(_ shard: Int) -> [UInt8] {
             Proto.header(kind: kind, flags: flags, shard: UInt16(shard), shards: shards,
                          seq: sq, ptsUS: ptsUS, frameLen: UInt32(length), hostLat: hostLat, delay: d)
@@ -117,6 +136,7 @@ public final class UdpSender {
             packet.removeAll(keepingCapacity: true)
             packet.append(contentsOf: header(i))
             packet.append(contentsOf: chunk)
+            if copies { red?.append(to: &packet, seq: sq) }
             let n = packet.withUnsafeBytes { Darwin.send(fd, $0.baseAddress, $0.count, 0) }
             if n < 0 {
                 if !warned {
@@ -153,6 +173,15 @@ public final class UdpSender {
         delay = units
         lock.unlock()
     }
+
+    /// Every sound packet from now on carries copies of earlier frames of `frameMs` (PROTOCOL.md 4): only for a
+    /// receiver whose welcome has `hw.audio_red`. Called before the first frame, on the thread that sends.
+    public func sendCopies(frameMs: Int) {
+        red = AudioRed(frameMs: frameMs)
+    }
+
+    /// Whether sound packets carry copies.
+    public var sendsCopies: Bool { red != nil }
 
     /// This stream plays to a group: its first frame carries the new-timeline flag.
     public func startTimeline() {

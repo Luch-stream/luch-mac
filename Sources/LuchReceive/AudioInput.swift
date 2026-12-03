@@ -14,6 +14,9 @@ public struct AudioFrame: Sendable {
     /// The header's pts: µs on the sender's clock, the low 32 bits. The playout reads lateness from it.
     public var pts: UInt32 = 0
     public let bytes: [UInt8]
+    /// Earlier frames again, as this packet carried them (flags bit5, AudioRed), already opened: each is played in
+    /// its place when that frame never came.
+    public var copies: [AudioFrame] = []
     /// A codec-config frame (an OpusHead).
     public var isConfig: Bool { flags & PacketFlags.config.rawValue != 0 }
 }
@@ -106,7 +109,25 @@ public final class AudioInput: @unchecked Sendable {
             guard let plain = seal.open(header: header, sealed: joined) else { return nil }
             joined = plain
         }
-        return AudioFrame(flags: header[1], seq: seq, pts: header.be32(12), bytes: joined)
+        var frame = AudioFrame(flags: header[1], seq: seq, pts: header.be32(12), bytes: joined)
+        if shards == 1, length > 0, header[1] & PacketFlags.red.rawValue != 0 {
+            frame.copies = copies(datagram, frameEnd: Proto.headerSize + length, end: n)
+        }
+        return frame
+    }
+
+    /// The copies after a frame, each opened with its own header (a copy that does not open is left out).
+    private func copies(_ datagram: [UInt8], frameEnd: Int, end: Int) -> [AudioFrame] {
+        AudioRed.copies(in: datagram, frameEnd: frameEnd, end: end).compactMap { c in
+            let header = Array(datagram[c.header])
+            guard header[1] & PacketFlags.config.rawValue == 0 else { return nil }
+            var bytes = Array(datagram[c.payload])
+            if let seal {
+                guard let plain = seal.open(header: header, sealed: bytes) else { return nil }
+                bytes = plain
+            }
+            return AudioFrame(flags: header[1], seq: header.be32(8), pts: header.be32(12), bytes: bytes)
+        }
     }
 
     private var isClosed: Bool { lock.withLock { closed } }
