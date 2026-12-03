@@ -1,0 +1,473 @@
+// The receiver's sound between the network and the audio device (luch-android sync/AudioPlayout.java is the model):
+//
+// - The network thread puts packets in order, decodes them and writes the sound into a lock-free ring; the audio thread
+//   only copies out of it. Nothing on the audio thread locks, allocates or waits.
+// - The ring holds a target taken from arrival: the 95th percentile of how late packets came over the last two seconds,
+//   plus one and a half device cycles and a millisecond (the device takes a whole cycle at once). A higher target is reached at once (concealed sound put in); a lower one
+//   only by playing at most 0.1 % fast, which is also how the sender's clock is followed against the DAC's. The rate
+//   is spread over every sample (Resampler), never a whole frame at once.
+// - A packet is waited for until the ring is about to run dry without it (it may only be late, or overtaken), then
+//   concealed: Opus's PLC, or a repeated period of PCM. When it comes after all it is dropped, its place played.
+// - Far too much in the ring is skipped at once, crossfaded over 3 ms on the audio thread.
+// - An empty ring ramps to silence from the last sample instead of stopping on it, and the sound fades back in.
+// SPDX-License-Identifier: GPL-3.0-or-later
+import Foundation
+import os
+
+public final class Playout: @unchecked Sendable {
+    public struct Config: Sendable {
+        public var rate = 48_000
+        public var channels = 2
+        /// The quantile of lateness the ring is to cover.
+        public var quantile = 0.95
+        /// How far back lateness is looked at.
+        public var windowSeconds = 2.0
+        /// Kept in the ring on top of the quantile and the device's cycles.
+        public var safetySeconds = 0.001
+        public var maxTargetSeconds = 0.3
+        /// Beyond the target by this much the ring is skipped down to it at once.
+        public var hardSeconds = 0.04
+        /// Below the target by this much (past a device cycle) sound is put in at once.
+        public var growSeconds = 0.0025
+        /// The fastest the sound is played fast or slow: 0.1 %.
+        public var maxRate = 0.001
+        /// The most two clocks are taken to differ by: 400 ppm (crystals are within ±100 ppm, each).
+        public var maxDrift = 0.0004
+        public var kp = 0.3
+        public var ki = 0.02
+        public var fadeSeconds = 0.003
+        /// How often the network thread looks in without a packet (`tick`): shorter than a device cycle, so that a
+        /// packet concealed when the ring holds less than one cycle is in before the device asks.
+        public var tickSeconds = 0.001
+        /// Concealed in a row at most: past this the sender has stopped, and the sound fades out instead.
+        public var maxConcealSeconds = 0.2
+        public init() {}
+    }
+
+    /// The numbers for the receiver's stats.
+    public struct Stats: Sendable, Equatable {
+        public var underruns = 0
+        public var starvedFrames = 0
+        public var overflowDropped = 0
+        public var plc = 0
+        public var late = 0
+        public var dropped = 0
+        public var repeated = 0
+        public var resyncs = 0
+        public var packets = 0
+        /// Arrival to the ear, ms: median and 99th percentile of the packets of the last two seconds.
+        public var audioMsP50 = 0.0
+        public var audioMsP99 = 0.0
+        public var targetMs = 0.0
+
+        public init() {}
+
+        /// As the receiver's `stats` message carries it (`audio`).
+        public var json: [String: Any] {
+            ["underruns": underruns, "overflow_dropped": overflowDropped, "plc": plc, "late": late,
+             "dropped": dropped, "repeated": repeated, "resyncs": resyncs,
+             "audio_ms_p50": (audioMsP50 * 10).rounded() / 10, "audio_ms_p99": (audioMsP99 * 10).rounded() / 10,
+             "target_ms": (targetMs * 10).rounded() / 10]
+        }
+    }
+
+    public let config: Config
+    public let ring: AudioRing
+    private let codec: PlayoutCodec
+    private let fadeFrames: Int
+
+    /// The device's cycle in frames: the sink says once it knows.
+    public var deviceFrames: Int {
+        get { Int(shared.load(S.deviceFrames)) }
+        set { shared.store(S.deviceFrames, Int64(max(1, newValue))) }
+    }
+    /// The output's own latency past the ring, seconds: in `audio_ms`.
+    public var outputLatency: Double {
+        get { Double(shared.load(S.outputLatencyUs)) / 1e6 }
+        set { shared.store(S.outputLatencyUs, Int64(newValue * 1e6)) }
+    }
+    /// What the ring is aiming at now, seconds.
+    public var target: Double { Double(shared.load(S.targetUs)) / 1e6 }
+
+    // MARK: shared, lock-free
+
+    private enum S {
+        static let underruns = 0, starvedFrames = 1, overflowDropped = 2, plc = 3, late = 4, dropped = 5
+        static let repeated = 6, resyncs = 7, packets = 8, skipRequest = 9, starved = 10, deviceFrames = 11
+        static let outputLatencyUs = 12, targetUs = 13, count = 14
+    }
+    private let shared = AtomicCounters(count: S.count)
+    /// Arrival-to-ear samples, for the stats: the network thread writes, the stats thread reads.
+    private let latencyLock = OSAllocatedUnfairLock()
+    private var latencies = [Double](repeating: 0, count: 512)
+    private var latencyTimes = [Double](repeating: 0, count: 512)
+    private var latencyCount = 0
+
+    // MARK: network thread
+
+    private struct Waiting {
+        let packet: [UInt8]
+        let arrival: Double
+        let media: Double
+    }
+    private let jitter: JitterWindow
+    private let resampler: Resampler
+    /// The number of the packet to play next, and its pts (seconds on the sender's clock).
+    private var nextSeq: UInt32?
+    private var nextMedia: Double?
+    private var waiting: [UInt32: Waiting] = [:]
+    private var lastPts: UInt32?
+    private var ptsUs: Int64 = 0
+    private var lastOffset: Double?
+    private var frameFrames: Int
+    private var concealRun = 0
+    private var decoded: [Float]
+    private var resampled: [Float] = []
+    private var base: Double?
+    private var integral = 0.0
+    private var step = 1.0
+    private var lastNow: Double?
+    private var fadeIn = 0
+    private var started = false
+
+    // MARK: audio thread
+
+    private let scratch: UnsafeMutablePointer<Float>
+    private let ahead: UnsafeMutablePointer<Float>
+    private static let maxRender = 4096
+    private var renderFadeIn = 0
+    /// The last sample played, per channel, and how far the ramp down from it has gone (fadeFrames: done).
+    private let last: UnsafeMutablePointer<Float>
+    private var ramp = 0
+    private var playing = false
+
+    public init(codec: PlayoutCodec, config: Config = Config()) {
+        self.codec = codec
+        self.config = config
+        ring = AudioRing(channels: config.channels, minimumFrames: config.rate)
+        fadeFrames = max(1, Int(Double(config.rate) * config.fadeSeconds))
+        ramp = fadeFrames
+        jitter = JitterWindow(seconds: config.windowSeconds)
+        resampler = Resampler(channels: config.channels)
+        frameFrames = config.rate / 200
+        decoded = [Float](repeating: 0, count: 5760 * config.channels)
+        resampled.reserveCapacity(8192 * config.channels)
+        scratch = .allocate(capacity: Self.maxRender * config.channels)
+        ahead = .allocate(capacity: Self.maxRender * config.channels)
+        last = .allocate(capacity: config.channels)
+        last.initialize(repeating: 0, count: config.channels)
+        shared.store(S.deviceFrames, Int64(config.rate / 200))
+    }
+
+    deinit {
+        scratch.deallocate()
+        ahead.deallocate()
+        last.deallocate()
+    }
+
+    private var rate: Double { Double(config.rate) }
+    private var frameSeconds: Double { Double(frameFrames) / rate }
+    /// Seconds of sound in the ring and in the resampler.
+    private var level: Double { Double(ring.available + resampler.held) / rate }
+
+    /// The stream starts over (a new decoder, a new timeline): numbers and pts are forgotten, the sound plays on.
+    public func restart() {
+        nextSeq = nil
+        nextMedia = nil
+        waiting.removeAll()
+        lastPts = nil
+        lastOffset = nil
+        jitter.reset()
+    }
+
+    /// One packet off the network. `pts` is the header's (µs on the sender's clock, nil to count by numbers); `now`
+    /// local seconds, monotonic.
+    public func push(seq: UInt32, pts: UInt32?, packet: [UInt8], now: Double) {
+        shared.add(S.packets)
+        let media = mediaTime(pts: pts, seq: seq)
+        let offset = now - media
+        if let lastOffset, abs(offset - lastOffset) > 1 { jitter.reset() }
+        lastOffset = offset
+        jitter.add(at: now, offset: offset)
+        let lateBy = max(0, offset - jitter.minimum)
+        let device = Double(deviceFrames) / rate
+        let target = min(config.maxTargetSeconds,
+                         jitter.lateness(quantile: config.quantile) + 1.5 * device + config.safetySeconds)
+        shared.store(S.targetUs, Int64(target * 1e6))
+
+        // What the ring would hold now for this packet had it and those before it come on time: the ones before it
+        // that are still on their way count as if here (they are late, which is lateness, not a short ring).
+        var gap: Double {
+            guard let n = nextSeq else { return 0 }
+            let ahead = Int32(bitPattern: seq &- n)
+            return abs(ahead) > 64 ? 0 : Double(ahead) * frameSeconds
+        }
+        var measured = level + gap + lateBy
+        if !started || shared.exchange(S.starved, 0) != 0 {
+            // Nothing is playing: silence up to the target, and the sound fades in after it.
+            started = true
+            if target > measured { putSilence(frames: Int((target - measured) * rate)) }
+            fadeIn = fadeFrames
+            base = nil
+            measured = level + gap + lateBy
+        } else if target - measured > device + config.growSeconds {
+            // The network got worse: more in the ring at once, made up the way a loss is. (A reading up to a device
+            // cycle low is only the moment: the device has just taken its cycle.)
+            let frames = Int(((target - measured) * rate / 120).rounded(.up)) * 120
+            put(frames: codec.conceal(frames: frames, into: &decoded))
+            measured = level + gap + lateBy
+            if let b = base { base = b + Double(frames) / rate }
+        }
+        accept(seq: seq, media: media, packet: packet, now: now)
+        concealDue(now: now)
+        regulate(measured: measured, target: target, now: now)
+    }
+
+    /// The network thread looks in between packets (every `tickSeconds`): a packet that is due and not here is
+    /// concealed before the device runs dry.
+    public func tick(now: Double) {
+        concealDue(now: now)
+    }
+
+    private func mediaTime(pts: UInt32?, seq: UInt32) -> Double {
+        guard let pts else { return Double(seq) * frameSeconds }
+        if let lastPts { ptsUs += Int64(Int32(bitPattern: pts &- lastPts)) } else { ptsUs = Int64(pts) }
+        lastPts = pts
+        return Double(ptsUs) / 1e6
+    }
+
+    /// Puts the packet in the stream's order: played when its turn comes, kept while one before it is missing,
+    /// dropped when its turn has gone by.
+    private func accept(seq: UInt32, media: Double, packet: [UInt8], now: Double) {
+        if let expected = nextSeq {
+            let ahead = Int32(bitPattern: seq &- expected)
+            let current = nextMedia.map { media >= $0 - frameSeconds / 2 } ?? false
+            if ahead < 0, !current {
+                shared.add(S.late)
+                return
+            }
+            if ahead < 0 || ahead > 64 {
+                // The sender started over or stopped for a while (its pts is current, its number is not), or a long
+                // outage: nothing to wait for.
+                waiting.removeAll()
+                nextSeq = seq
+            }
+        } else {
+            nextSeq = seq
+        }
+        waiting[seq] = Waiting(packet: packet, arrival: now, media: media)
+        drain(now: now)
+    }
+
+    /// Plays the waiting packets whose turn it is.
+    private func drain(now: Double) {
+        while let n = nextSeq, let w = waiting.removeValue(forKey: n) {
+            let frames = play(w.packet)
+            noteLatency(level - Double(frames) / rate + (now - w.arrival) + outputLatency, at: w.arrival)
+            nextSeq = nextSeq.map { $0 &+ 1 }
+            nextMedia = w.media + frameSeconds
+            concealRun = 0
+        }
+    }
+
+    /// The next packet is concealed when the device's next cycle would run the ring dry without it.
+    private func concealDue(now: Double) {
+        guard started, nextSeq != nil else { return }
+        let due = Double(deviceFrames) / rate + config.safetySeconds / 2
+        while level < due {
+            guard Double(concealRun) / rate < config.maxConcealSeconds else {
+                // The sender has stopped: let the sound fade out, and start again from whatever comes.
+                restart()
+                return
+            }
+            let n = codec.conceal(frames: frameFrames, into: &decoded)
+            shared.add(S.plc)
+            put(frames: n)
+            concealRun += n
+            nextSeq = nextSeq.map { $0 &+ 1 }
+            nextMedia = nextMedia.map { $0 + frameSeconds }
+            drain(now: now)
+        }
+    }
+
+    /// Decodes and writes one packet; its frames.
+    @discardableResult
+    private func play(_ packet: [UInt8]) -> Int {
+        let n = codec.decode(packet, into: &decoded)
+        guard n > 0 else { return 0 }
+        frameFrames = n
+        put(frames: n)
+        return n
+    }
+
+    private func putSilence(frames: Int) {
+        guard frames > 0 else { return }
+        if decoded.count < frames * config.channels { decoded = [Float](repeating: 0, count: frames * config.channels) }
+        for i in 0..<(frames * config.channels) { decoded[i] = 0 }
+        put(frames: frames)
+    }
+
+    /// `decoded`'s first `frames` frames through the regulator into the ring.
+    private func put(frames: Int) {
+        guard frames > 0 else { return }
+        if fadeIn > 0 {
+            for f in 0..<min(frames, fadeIn) {
+                let g = Float(fadeFrames - fadeIn + f + 1) / Float(fadeFrames + 1)
+                for c in 0..<config.channels { decoded[f * config.channels + c] *= g }
+            }
+            fadeIn = max(0, fadeIn - frames)
+        }
+        resampled.removeAll(keepingCapacity: true)
+        decoded.withUnsafeBufferPointer { resampler.process($0.baseAddress!, frames: frames, step: step, into: &resampled) }
+        shared.store(S.dropped, Int64(resampler.dropped))
+        shared.store(S.repeated, Int64(resampler.repeated))
+        let out = resampled.count / config.channels
+        let took = resampled.withUnsafeBufferPointer { ring.write($0.baseAddress!, frames: out) }
+        if took < out { shared.add(S.overflowDropped, Int64(out - took)) }
+    }
+
+    /// The PI regulator on what the ring holds for an on-time packet (seconds, smoothed here) against the target.
+    private func regulate(measured: Double, target: Double, now: Double) {
+        let dt = lastNow.map { min(0.1, max(0, now - $0)) } ?? 0
+        lastNow = now
+        let smoothed = base.map { $0 + (measured - $0) * (1 - exp(-dt / 0.3)) } ?? measured
+        base = smoothed
+        let error = smoothed - target
+        if error > config.hardSeconds, shared.load(S.skipRequest) == 0 {
+            // Far too much (a burst after a stall): down to the target at once, crossfaded on the audio thread.
+            shared.store(S.skipRequest, Int64(error * rate))
+            base = target
+            integral = 0
+            return
+        }
+        // The integral carries the clocks' drift, which is a few hundred ppm at most: held to that, it cannot wind up
+        // on a while of too much or too little and then take half a minute to unwind.
+        let drift = config.maxDrift / config.ki
+        integral = max(-drift, min(drift, integral + error * dt))
+        let p = abs(error) < 0.0002 ? 0 : config.kp * error
+        step = 1 + max(-config.maxRate, min(config.maxRate, p + config.ki * integral))
+    }
+
+    private func noteLatency(_ seconds: Double, at time: Double) {
+        latencyLock.withLock {
+            let i = latencyCount % latencies.count
+            latencies[i] = seconds * 1000
+            latencyTimes[i] = time
+            latencyCount += 1
+        }
+    }
+
+    // MARK: audio thread
+
+    /// Fills `frames` interleaved frames. Real-time safe: no locks, no allocation.
+    public func render(frames: Int, into out: UnsafeMutablePointer<Float>) {
+        var done = 0
+        while done < frames {
+            let n = min(Self.maxRender, frames - done)
+            renderChunk(n)
+            (out + done * config.channels).update(from: scratch, count: n * config.channels)
+            done += n
+        }
+    }
+
+    /// Fills deinterleaved buffers (what AVAudioSourceNode hands out); `right` nil for one channel.
+    public func render(frames: Int, left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>?) {
+        var done = 0
+        let ch = config.channels
+        while done < frames {
+            let n = min(Self.maxRender, frames - done)
+            renderChunk(n)
+            for f in 0..<n {
+                left[done + f] = scratch[f * ch]
+                right?[done + f] = scratch[f * ch + min(1, ch - 1)]
+            }
+            done += n
+        }
+    }
+
+    private func renderChunk(_ n: Int) {
+        let ch = config.channels
+        let available = ring.available
+        let skip = Int(shared.exchange(S.skipRequest, 0))
+        if skip > 0, available >= skip + n {
+            // Crossfade from where the sound is to where it should be.
+            let fade = min(fadeFrames, n)
+            ring.peek(offset: 0, into: ahead, frames: fade)
+            ring.peek(offset: skip, into: scratch, frames: n)
+            for f in 0..<fade {
+                let g = Float(f + 1) / Float(fade + 1)
+                for c in 0..<ch { scratch[f * ch + c] = ahead[f * ch + c] * (1 - g) + scratch[f * ch + c] * g }
+            }
+            ring.advance(skip + n)
+            shared.add(S.overflowDropped, Int64(skip))
+            shared.add(S.resyncs)
+            finish(n)
+            return
+        }
+        let k = min(available, n)
+        ring.peek(offset: 0, into: scratch, frames: k)
+        ring.advance(k)
+        if k > 0 {
+            if renderFadeIn > 0 {
+                let m = min(k, renderFadeIn)
+                for f in 0..<m {
+                    let g = Float(fadeFrames - renderFadeIn + f + 1) / Float(fadeFrames + 1)
+                    for c in 0..<ch { scratch[f * ch + c] *= g }
+                }
+                renderFadeIn -= m
+            }
+            for c in 0..<ch { last[c] = scratch[(k - 1) * ch + c] }
+            ramp = 0
+        }
+        if k < n {
+            // Nothing more to play: from the last sample down to silence over 3 ms (across cycles), not a step.
+            for f in k..<n {
+                ramp = min(fadeFrames, ramp + 1)
+                let g = Float(fadeFrames - ramp) / Float(fadeFrames)
+                for c in 0..<ch { scratch[f * ch + c] = last[c] * g }
+            }
+            if playing {
+                shared.add(S.underruns)
+                playing = false
+            }
+            shared.add(S.starvedFrames, Int64(n - k))
+            shared.store(S.starved, 1)
+            renderFadeIn = fadeFrames
+        } else {
+            playing = true
+        }
+    }
+
+    private func finish(_ n: Int) {
+        for c in 0..<config.channels { last[c] = scratch[(n - 1) * config.channels + c] }
+        ramp = 0
+        playing = true
+    }
+
+    // MARK: any thread
+
+    public func stats() -> Stats {
+        var s = Stats()
+        s.underruns = Int(shared.load(S.underruns))
+        s.starvedFrames = Int(shared.load(S.starvedFrames))
+        s.overflowDropped = Int(shared.load(S.overflowDropped))
+        s.plc = Int(shared.load(S.plc))
+        s.late = Int(shared.load(S.late))
+        s.dropped = Int(shared.load(S.dropped))
+        s.repeated = Int(shared.load(S.repeated))
+        s.resyncs = Int(shared.load(S.resyncs))
+        s.packets = Int(shared.load(S.packets))
+        s.targetMs = target * 1000
+        let recent = latencyLock.withLock { () -> [Double] in
+            let n = min(latencyCount, latencies.count)
+            guard n > 0 else { return [] }
+            let since = latencyTimes[(latencyCount - 1) % latencies.count] - config.windowSeconds
+            return (0..<n).compactMap { latencyTimes[$0] >= since ? latencies[$0] : nil }
+        }.sorted()
+        if !recent.isEmpty {
+            s.audioMsP50 = recent[recent.count / 2]
+            s.audioMsP99 = recent[min(recent.count - 1, Int(Double(recent.count - 1) * 0.99 + 0.5))]
+        }
+        return s
+    }
+}
