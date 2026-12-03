@@ -165,14 +165,22 @@ final class GalleryFormatTests: XCTestCase {
 
     func testHEICIsSentAsItIsOnlyToAReceiverThatListsHEIF() throws {
         let plain = try receiver(tv4K)
-        XCTAssertEqual(Formats.photo(uti: "public.heic", for: plain), .jpeg)
+        XCTAssertNil(plain.imageTypes, "no image_types: an older receiver")
+        XCTAssertEqual(Formats.photo(uti: "public.heic", for: plain), .jpeg, "HEIC to an older receiver goes as JPEG")
         XCTAssertEqual(Formats.photo(uti: "public.jpeg", for: plain), .original(mime: "image/jpeg"))
         XCTAssertEqual(Formats.photo(uti: "public.png", for: plain), .original(mime: "image/png"))
         XCTAssertEqual(Formats.photo(uti: "com.adobe.raw-image", for: plain), .jpeg, "RAW goes as JPEG")
-        let heif = try receiver(#"{"t":"welcome","modes":["photo"],"image_types":["image/heif"]}"#)
+        let heif = try receiver(#"{"t":"welcome","modes":["photo"],"# +
+                                #""image_types":["image/jpeg","image/png","image/webp","image/gif","image/bmp","image/heif"]}"#)
         XCTAssertEqual(Formats.photo(uti: "public.heic", for: heif), .original(mime: "image/heif"))
-        let named = try receiver(#"{"t":"welcome","modes":["photo"],"image_types":["image/heic"]}"#)
-        XCTAssertEqual(Formats.photo(uti: "public.heic", for: named), .original(mime: "image/heic"))
+        XCTAssertEqual(Formats.photo(uti: "public.avif", for: heif), .jpeg, "AVIF only where listed")
+        let named = try receiver(#"{"t":"welcome","modes":["photo"],"image_types":["image/jpeg","image/heic","image/avif"]}"#)
+        XCTAssertEqual(Formats.photo(uti: "public.heic", for: named), .original(mime: "image/heif"), "heic counts as heif")
+        XCTAssertEqual(Formats.photo(uti: "public.avif", for: named), .original(mime: "image/avif"))
+        // A list without HEIF: the receiver tried and cannot decode it.
+        let without = try receiver(#"{"t":"welcome","modes":["photo"],"image_types":["image/jpeg","image/png"]}"#)
+        XCTAssertEqual(Formats.photo(uti: "public.heic", for: without), .jpeg)
+        XCTAssertEqual(Formats.photo(uti: "org.webmproject.webp", for: without), .original(mime: "image/webp"))
     }
 
     func test4KHDRVideoGoesAsTheOriginalToA4KHDRTV() throws {
@@ -245,5 +253,59 @@ final class GalleryRemoteTests: XCTestCase {
         XCTAssertNil(s.next(at: t0.addingTimeInterval(60), position: 2, count: 3, isVideo: false, videoEnded: false))
         s.restart(at: t0.addingTimeInterval(60))
         XCTAssertNil(s.next(at: t0.addingTimeInterval(61), position: 0, count: 3, isVideo: false, videoEnded: false))
+    }
+}
+
+final class GalleryZoomTests: XCTestCase {
+    private func shown() -> TVShow {
+        var show = TVShow()
+        show.sent(ShowStep(video: false, positions: [0, 1, 2], index: 0))
+        return show
+    }
+
+    func testAPinchOnThePhoneIsSentKeptInsideThePhoto() throws {
+        var show = shown()
+        XCTAssertEqual(show.view, .fitted(0))
+        let m = try XCTUnwrap(show.zoomed(PhotoView(index: 0, zoom: 20, cx: 1.2, cy: -1)))
+        let v = try XCTUnwrap(PhotoView(m))
+        XCTAssertEqual(v.zoom, 8, "at most 8")
+        XCTAssertEqual(v.cx, 1 - 0.5 / 8, accuracy: 1e-9)
+        XCTAssertEqual(v.cy, 0.5 / 8, accuracy: 1e-9)
+        let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(m)) as? [String: Any]
+        XCTAssertEqual(json?["t"] as? String, "photo_view")
+        XCTAssertEqual(json?["index"] as? Int, 0)
+        XCTAssertNil(show.zoomed(PhotoView(index: 0, zoom: 8, cx: 0.99, cy: 0)), "the same view again says nothing")
+        XCTAssertNil(show.zoomed(PhotoView(index: 2, zoom: 2)), "not the photo up")
+    }
+
+    func testTheTVsZoomIsFollowedAndNotSaidBack() throws {
+        var show = shown()
+        let tv = try JSONDecoder().decode(Message.self, from: Data(#"{"t":"photo_view","index":0,"zoom":2,"cx":0.3,"cy":0.6}"#.utf8))
+        XCTAssertTrue(show.receive(tv))
+        XCTAssertEqual(show.view, PhotoView(index: 0, zoom: 2, cx: 0.3, cy: 0.6))
+        XCTAssertEqual(show.tvZooms, 1)
+        // The phone's view follows it: setting it to the TV's own is no message.
+        XCTAssertNil(show.zoomed(PhotoView(index: 0, zoom: 2, cx: 0.3, cy: 0.6)))
+        let old = try JSONDecoder().decode(Message.self, from: Data(#"{"t":"photo_view","index":1,"zoom":4}"#.utf8))
+        XCTAssertFalse(show.receive(old), "a view of a photo no longer up is ignored")
+        XCTAssertEqual(show.tvZooms, 1)
+    }
+
+    func testTheNextPhotoStartsFitted() {
+        var show = shown()
+        _ = show.zoomed(PhotoView(index: 0, zoom: 3))
+        show.turned(1)
+        XCTAssertEqual(show.view, .fitted(1))
+        _ = show.zoomed(PhotoView(index: 1, zoom: 3))
+        XCTAssertTrue(show.receive(.photoIndex(PhotoIndexPayload(index: 2))))
+        XCTAssertEqual(show.view, .fitted(2))
+    }
+
+    func testAReceiverThatAnswersUnknownIsNotSentZoomAgain() {
+        var show = shown()
+        XCTAssertNotNil(show.zoomed(PhotoView(index: 0, zoom: 2)))
+        XCTAssertFalse(show.receive(.error(ErrorPayload(code: "unknown", for: "photo_view"))))
+        XCTAssertFalse(show.zoomWorks)
+        XCTAssertNil(show.zoomed(PhotoView(index: 0, zoom: 3)))
     }
 }

@@ -81,6 +81,12 @@ public struct TVShow: Sendable {
     public private(set) var selected: MediaSel?
     /// Why the show ended ("back", "ended", "replaced", "closed"...): set with `step` cleared.
     public private(set) var endedBy: String?
+    /// How far into the photo up the TV looks; fitted after every turn.
+    public private(set) var view: PhotoView?
+    /// The TV's own zooms in this show (its remote), which the phone's view follows.
+    public private(set) var tvZooms = 0
+    /// False once the receiver answered `photo_view` with `unknown`: the phone stops sending it.
+    public private(set) var zoomWorks = true
 
     public init() {}
 
@@ -88,6 +94,7 @@ public struct TVShow: Sendable {
     public mutating func sent(_ step: ShowStep) {
         self.step = step
         endedBy = nil
+        view = step.video ? nil : .fitted(step.index)
         if step.video {
             clock = MediaClock()
             tracks = nil
@@ -101,6 +108,17 @@ public struct TVShow: Sendable {
     public mutating func turned(_ index: Int) {
         guard let s = step, !s.video, s.positions.indices.contains(index) else { return }
         step = s.turned(to: index)
+        view = .fitted(index)
+    }
+
+    /// The phone pinched or dragged to `v`: the message to send, or nil when there is nothing to say (the same view,
+    /// not the photo up, a video, a receiver without zoom).
+    public mutating func zoomed(_ v: PhotoView) -> Message? {
+        guard zoomWorks, let s = step, !s.video, v.index == s.index else { return nil }
+        let c = v.clamped
+        if let view, view.same(c) { return nil }
+        view = c
+        return c.message
     }
 
     /// A message from the receiver. Returns true when what the phone shows should change.
@@ -111,8 +129,18 @@ public struct TVShow: Sendable {
             guard let s = step, !s.video, let i = p.index, s.positions.indices.contains(i) else { return false }
             if i == s.index { return false }
             step = s.turned(to: i)
+            view = .fitted(i)
             tvTurns += 1
             return true
+        case .unknown:
+            // The TV's remote zoomed: followed for the photo up only, never said back.
+            guard let v = PhotoView(m), let s = step, !s.video, v.index == s.index else { return false }
+            view = v.clamped
+            tvZooms += 1
+            return true
+        case let .error(e) where e.code == "unknown" && e.for == "photo_view":
+            zoomWorks = false
+            return false
         case let .mediaState(st):
             guard step?.video == true else { return false }
             if st.state == "stopped" { return false }
@@ -135,6 +163,7 @@ public struct TVShow: Sendable {
         clock = nil
         tracks = nil
         selected = nil
+        view = nil
         endedBy = reason
     }
 }

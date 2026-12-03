@@ -184,6 +184,40 @@ final class GallerySessionTests: XCTestCase {
         try? runBlocking { await session.close() }
     }
 
+    func testZoomGoesBothWaysAndStopsWhereTheReceiverDoesNotKnowIt() throws {
+        let tv = GalleryReceiver()
+        let session = try runBlocking {
+            try await CastSession.open(tv.receiver, id: "phone-test", name: "iPhone", app: "luch-ios/test")
+        }
+        nonisolated(unsafe) var show = TVShow()
+        let showLock = NSLock()
+        session.onMessage = { m in showLock.withLock { _ = show.receive(m) } }
+        let items = (0..<2).map { PhotoItem(url: "http://127.0.0.1:1/t/\($0)", mime: "image/jpeg", name: "\($0).jpg") }
+        _ = try runBlocking { try await session.show(.photo(PhotoPayload(index: 0, items: items))) }
+        showLock.withLock { show.sent(ShowStep(video: false, positions: [0, 1], index: 0)) }
+
+        // The phone pinches: one photo_view, the centre as fractions of the photo.
+        let pinch = showLock.withLock { show.zoomed(PhotoView(index: 0, zoom: 2.5, cx: 0.25, cy: 0.75)) }
+        try runBlocking { await session.send(try XCTUnwrap(pinch)) }
+        wait("the zoom reached the TV") { tv.heard("photo_view").count == 1 }
+        let sent = tv.heard("photo_view")[0]
+        XCTAssertEqual(sent["index"] as? Int, 0)
+        XCTAssertEqual(sent["zoom"] as? Double, 2.5)
+        XCTAssertEqual(sent["cx"] as? Double, 0.25)
+
+        // The TV's remote zooms: the phone follows and says nothing back.
+        tv.say(["t": "photo_view", "index": 0, "zoom": 4, "cx": 0.5, "cy": 0.5])
+        wait("the TV's zoom reached the phone") { showLock.withLock { show.view?.zoom == 4 && show.tvZooms == 1 } }
+        XCTAssertNil(showLock.withLock { show.zoomed(PhotoView(index: 0, zoom: 4)) })
+
+        // A receiver that does not know photo_view: no more of it.
+        tv.say(["t": "error", "code": "unknown", "for": "photo_view"])
+        wait("unknown is heard") { showLock.withLock { !show.zoomWorks } }
+        XCTAssertNil(showLock.withLock { show.zoomed(PhotoView(index: 0, zoom: 2)) })
+        XCTAssertEqual(tv.heard("photo_view").count, 1)
+        try? runBlocking { await session.close() }
+    }
+
     func testAVideoGoesAsMediaAndItsControlsAsMediaCmd() throws {
         let tv = GalleryReceiver()
         let session = try runBlocking {
