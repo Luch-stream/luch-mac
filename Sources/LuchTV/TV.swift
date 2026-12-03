@@ -8,37 +8,47 @@ import Darwin
 import Foundation
 import LuchProto
 
-/// How a TV is talked to, best first: Luch (its own receiver: mirroring, the lowest latency, everything), then Google
-/// Cast (state pushed to us, subtitles, speed, about 2 s to start), then DLNA (state polled once a second, subtitles
-/// only on some TVs, one speed).
-public enum TVKind: String, CaseIterable, Comparable {
-    case luch, cast, dlna
+/// How a TV is talked to, best first for media: Luch (its own receiver: mirroring, the lowest latency, everything),
+/// then Google Cast (state pushed to us, subtitles, speed, about 2 s to start; the screen through Cast Streaming),
+/// then DLNA (state polled once a second, subtitles only on some TVs, one speed). Miracast (over MS-MICE) and AirPlay
+/// show the screen only: from a Mac, AirPlay is the system's own mirroring (docs/other-tvs.md says why).
+public enum TVKind: String, CaseIterable, Comparable, Sendable {
+    case luch, cast, dlna, miracast, airplay
 
-    /// From a row's id: TVs without Luch have "cast:" or "dlna:" ids, as luchctl's kind_of on Linux.
+    /// From a row's id: TVs without Luch have "cast:", "dlna:", "miracast:" or "airplay:" ids, as luchctl's kind_of
+    /// on Linux.
     public static func of(_ id: String) -> TVKind {
-        if id.hasPrefix("cast:") { return .cast }
-        if id.hasPrefix("dlna:") { return .dlna }
+        for k in allCases where k != .luch && id.hasPrefix(k.rawValue + ":") { return k }
         return .luch
     }
 
     var rank: Int { TVKind.allCases.firstIndex(of: self)! }
     public static func < (a: TVKind, b: TVKind) -> Bool { a.rank < b.rank }
 
+    /// The order for showing this screen (luchd's `tv::RANKING`): Luch (15-40 ms), Cast Streaming (~130-250 ms),
+    /// Miracast (~100-250 ms, few sinks on the network), AirPlay (the system's, 75-170 ms lead); DLNA never.
+    public static let mirrorOrder: [TVKind] = [.luch, .cast, .miracast, .airplay]
+
     /// What can be done over it.
     public var can: [String] {
         switch self {
-        case .luch: return ["mirror", "media", "photo", "doc", "apps", "volume", "subs", "rate"]
-        case .cast: return ["media", "photo", "volume", "subs", "rate"]
+        case .luch: return ["mirror", "media", "photo", "doc", "apps", "volume", "subs", "rate", "audio"]
+        case .cast: return ["mirror", "media", "photo", "volume", "subs", "rate", "audio"]
         case .dlna: return ["media", "photo", "volume", "subs"]
+        case .miracast, .airplay: return ["mirror"]
         }
     }
+
+    /// The way it is shown as (LuchWays): this Mac reaches Miracast over the network only, which is MS-MICE.
+    public var way: String { self == .miracast ? "mice" : rawValue }
 
     /// About how long a press takes to show on the TV (ms), measured on real devices of each kind.
     public var controlMs: Int {
         switch self {
         case .luch: return 30
-        case .cast: return 150
+        case .cast, .airplay: return 150
         case .dlna: return 600
+        case .miracast: return 0
         }
     }
 }
@@ -51,7 +61,8 @@ public struct TVError: Error, LocalizedError, Equatable {
 
 /// A TV found on the network that is not (only) a Luch receiver.
 public struct Device: Equatable {
-    /// "dlna:<UDN>" or "cast:<id>": stable across restarts, never a Luch id.
+    /// "dlna:<UDN>", "cast:<id>", "miracast:<container id>" or "airplay:<device id>": stable across restarts, never
+    /// a Luch id.
     public var id: String
     public var kind: TVKind
     public var name: String
@@ -59,16 +70,23 @@ public struct Device: Equatable {
     public var address: String
     public var port: UInt16
     public var control: Control
+    /// The network interface it was found on (0: any): what reaches it is sent from there, past a VPN.
+    public var interface: UInt32 = 0
 
     public enum Control: Equatable {
         /// AVTransport's control URL and service type as announced (SOAP actions are named with it), and
         /// RenderingControl's when there is one.
         case dlna(avTransport: String, avType: String, rendering: (url: String, type: String)?)
         case cast
+        /// A Miracast sink on the network (MS-MICE): invited on this TCP port (7250).
+        case mice
+        /// An AirPlay receiver with a screen: its `deviceid` (the system's mirroring finds it by that).
+        case airplay(deviceID: String)
 
         public static func == (a: Control, b: Control) -> Bool {
             switch (a, b) {
-            case (.cast, .cast): return true
+            case (.cast, .cast), (.mice, .mice): return true
+            case let (.airplay(x), .airplay(y)): return x == y
             case let (.dlna(u1, t1, r1), .dlna(u2, t2, r2)):
                 return u1 == u2 && t1 == t2 && r1?.url == r2?.url && r1?.type == r2?.type
             default: return false
@@ -76,7 +94,9 @@ public struct Device: Equatable {
         }
     }
 
-    public init(id: String, kind: TVKind, name: String, model: String, address: String, port: UInt16, control: Control) {
+    public init(id: String, kind: TVKind, name: String, model: String, address: String, port: UInt16, control: Control,
+                interface: UInt32 = 0) {
+        self.interface = interface
         self.id = id
         self.kind = kind
         self.name = name
@@ -133,6 +153,14 @@ public func pick(_ groups: [[Entry]], id: String, forced: TVKind?) -> Entry? {
     guard let g = groups.first(where: { $0.contains { $0.id == id } }) else { return nil }
     guard let forced else { return g.first }
     return g.first { $0.kind == forced }
+}
+
+/// The way to show this screen on a row: the one of kind `forced`, else the first of `TVKind.mirrorOrder` the TV has.
+/// Nil when it has none (a DLNA renderer) or not the one forced.
+public func pickMirror(_ groups: [[Entry]], id: String, forced: TVKind?) -> Entry? {
+    guard let g = groups.first(where: { $0.contains { $0.id == id } }) else { return nil }
+    if let forced { return g.first { $0.kind == forced && TVKind.mirrorOrder.contains(forced) } }
+    return TVKind.mirrorOrder.lazy.compactMap { k in g.first { $0.kind == k } }.first
 }
 
 // MARK: - what to play
@@ -393,6 +421,7 @@ public func play(_ d: Device, _ m: Media, onState: StateSink? = nil) throws -> T
     switch d.control {
     case .dlna: return try DLNA.play(d, m, onState: onState)
     case .cast: return try CastV2.play(d, m, onState: onState)
+    case .mice, .airplay: throw TVError("\(d.name) shows this screen only: it plays no videos or photos from here")
     }
 }
 

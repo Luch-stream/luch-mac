@@ -10,8 +10,10 @@ public final class TVs {
     private var found: [String: (device: Device, seen: Double)] = [:]
     /// What plays for each row (a row's id is its best way's id, whichever way plays).
     private var sessions: [String: TVSession] = [:]
-    private var castNames: [String: String] = [:] // mDNS instance -> device id, for its removal
-    private let browser = CastBrowser()
+    /// "type/instance" as mDNS named it -> device id, for its removal.
+    private var instances: [String: String] = [:]
+    /// The DNS-SD types followed: Chromecasts, and whatever else `browse` added before `start`.
+    private var browsers = [ServiceBrowser(type: CastDNS.type, make: CastDNS.device)]
     private let wake = DispatchSemaphore(value: 0)
     private var started = false
 
@@ -25,28 +27,38 @@ public final class TVs {
 
     public init() {}
 
-    /// Starts finding Chromecasts (mDNS, all the time) and DLNA renderers (a search at start, every minute and on
-    /// `refresh`).
+    /// Follows one more DNS-SD type from `start` on (Miracast sinks, AirPlay receivers).
+    public func browse(_ b: ServiceBrowser) {
+        lock.lock()
+        defer { lock.unlock() }
+        if !browsers.contains(where: { $0.type == b.type }) { browsers.append(b) }
+    }
+
+    /// Starts finding Chromecasts and the other DNS-SD types (mDNS, all the time) and DLNA renderers (a search at
+    /// start, every minute and on `refresh`).
     public func start(ssdp target: SSDP.Target = SSDP.Target()) {
         lock.lock()
         defer { lock.unlock() }
         guard !started else { return }
         started = true
-        browser.onFound = { [weak self] instance, d in
-            guard let self else { return }
-            self.lock.lock()
-            self.castNames[instance] = d.id
-            self.lock.unlock()
-            if self.saw(d) { self.onChange?() }
+        for browser in browsers {
+            let type = browser.type
+            browser.onFound = { [weak self] instance, d in
+                guard let self else { return }
+                self.lock.lock()
+                self.instances[type + "/" + instance] = d.id
+                self.lock.unlock()
+                if self.saw(d) { self.onChange?() }
+            }
+            browser.onGone = { [weak self] instance in
+                guard let self else { return }
+                self.lock.lock()
+                let id = self.instances.removeValue(forKey: type + "/" + instance)
+                self.lock.unlock()
+                if let id, self.remove(id) { self.onChange?() }
+            }
+            browser.start()
         }
-        browser.onGone = { [weak self] instance in
-            guard let self else { return }
-            self.lock.lock()
-            let id = self.castNames.removeValue(forKey: instance)
-            self.lock.unlock()
-            if let id, self.remove(id) { self.onChange?() }
-        }
-        browser.start()
         Thread.detachNewThread { [weak self] in
             while let self {
                 self.searchOnce(target)
@@ -157,7 +169,7 @@ public final class TVs {
         case nil, "", "auto": forced = nil
         case let t?:
             guard let k = TVKind(rawValue: t) else {
-                return ["error": .string("transport must be luch, cast or dlna, not \(t)")]
+                return ["error": .string("transport must be luch, cast, dlna, miracast or airplay, not \(t)")]
             }
             forced = k
         }
@@ -264,7 +276,7 @@ public final class TVs {
         switch d.kind {
         case .dlna: DLNA.prepare(server, m)
         case .cast: CastV2.prepare(server, &m)
-        case .luch: break
+        case .luch, .miracast, .airplay: break
         }
         let s = try play(d, m) { [weak self] s, v in
             guard let self else { return }
