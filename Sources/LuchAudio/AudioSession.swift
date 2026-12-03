@@ -72,7 +72,12 @@ public final class AudioSession: AudioSink, @unchecked Sendable {
         } else {
             DispatchQueue.main.sync { self.setup() }
         }
-        Thread.detachNewThread { [weak self] in self?.readLoop() }
+        // The packets' thread conceals what is due before the device asks: at the default priority it was woken
+        // a few ms late now and then, which the playout counted as the network's lateness, or ran dry over.
+        let reader = Thread { [weak self] in self?.readLoop() }
+        reader.qualityOfService = .userInteractive
+        reader.name = "luch.audio.read"
+        reader.start()
     }
 
     private func setup() {
