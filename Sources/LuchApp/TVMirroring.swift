@@ -11,6 +11,7 @@ import LuchNet
 import LuchProto
 import LuchTV
 import LuchWays
+import SystemConfiguration
 
 /// The TV mirroring session, if any: where it goes and how it is doing. `@unchecked Sendable` as AppDelegate is: its
 /// state is touched on the main thread only, the start's background work comes back there before touching it.
@@ -81,6 +82,10 @@ final class TVMirroring: @unchecked Sendable {
                 switch device.control {
                 case .cast:
                     link = try CastMirror.start(device, want: want, delayMs: delay, step: say)
+                case .mice:
+                    // The TV is invited, then connects back for RTSP and asks once to allow this Mac.
+                    say(.connecting)
+                    link = try MiracastLink.open(device, want: want, sourceName: SCDynamicStoreCopyComputerName(nil, nil) as String? ?? "Mac")
                 default:
                     throw TVError("\(device.name) is not reached that way from this Mac")
                 }

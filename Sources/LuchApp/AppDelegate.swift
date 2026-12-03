@@ -191,6 +191,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         // Other TVs (DLNA, Chromecast, AirPlay screens) are real ones: not for a test instance.
         if !Home.isolated {
             caster.tvs.browse(AirPlayDNS.browser())
+            caster.tvs.browse(MiceDNS.browser())
             caster.tvs.start()
         }
         startWebReceiver()

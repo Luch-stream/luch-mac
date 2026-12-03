@@ -48,7 +48,9 @@ final class WayPicks: @unchecked Sendable {
 
     /// `request` with the picked way as `options.transport`, for a cast to `row`.
     func apply(_ request: [String: Any], row: String) -> [String: Any] {
-        guard request["cmd"] as? String == "cast", let kind = self[row] else { return request }
+        // A way that shows the screen only (Miracast, AirPlay) is no transport for files: the cast takes the best.
+        guard request["cmd"] as? String == "cast", let kind = self[row],
+              TVKind(rawValue: kind)?.can.contains("media") ?? true else { return request }
         var out = request
         var options = request["options"] as? [String: Any] ?? [:]
         if options["transport"] == nil { options["transport"] = kind }
