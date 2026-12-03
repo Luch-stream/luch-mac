@@ -9,7 +9,7 @@ public enum AudioMode: String, CaseIterable {
     /// The picture held back to match where the receiver cannot make its sound short (Android 5 and 6), else as it
     /// comes.
     case auto
-    /// As it comes, `audio_latency_ms` after the picture.
+    /// As it comes: the sound trails the picture by the receiver's `audio_after_video_ms` (stats).
     case on
     /// Picture only, the lowest latency.
     case off

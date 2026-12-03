@@ -116,6 +116,20 @@ public final class Receiver: @unchecked Sendable {
 
 /// One control connection from a sender, over either port.
 /// Its link is written from the connection's thread and the stats thread; the lock keeps whole lines together.
+extension Receiver {
+    /// The sound's part of `stats`: the playout's own numbers (`audio`), `audio_latency_ms` from arrival to ear as on
+    /// every receiver, and `audio_after_video_ms`, how far the sound trails the picture. The picture is shown as soon
+    /// as it is decoded, so that is the sound's arrival to ear less the decode time (PROTOCOL.md 3, 4).
+    static func soundStats(_ audio: [String: Any], decodeMs: Double) -> [String: Any] {
+        var out: [String: Any] = ["audio": audio]
+        if let ms = audio["audio_ms_p50"] as? Double {
+            out["audio_latency_ms"] = Int(ms.rounded())
+            out["audio_after_video_ms"] = Int(max(0, ms - decodeMs).rounded())
+        }
+        return out
+    }
+}
+
 final class Control: @unchecked Sendable {
     let link: ReceiverLink
     /// SHA-256 of the sender's certificate: a TLS connection's; nil on the plain port.
@@ -1019,10 +1033,8 @@ final class ControlServer: @unchecked Sendable {
                     "fps": Int(stats.fps), "lost": stats.lost, "dropped": stats.dropped,
                     "decoder": stats.decoder,
                 ]
-                // The sound's own numbers: how late it plays after arriving, and what the playout had to mend.
                 if let audio = server.state.withLock({ server.audio })?.stats {
-                    message["audio"] = audio
-                    if let ms = audio["audio_ms_p50"] as? Double { message["audio_latency_ms"] = Int(ms.rounded()) }
+                    message.merge(Receiver.soundStats(audio, decodeMs: stats.decodeMs)) { $1 }
                 }
                 control.send(message)
             }
