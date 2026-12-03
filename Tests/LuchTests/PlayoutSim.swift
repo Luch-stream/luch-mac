@@ -80,6 +80,9 @@ extension SimReceiver {
 
 struct SimResult {
     var discontinuities = 0
+    /// Where each discontinuity starts, in 1 ms blocks from the start, and what it is: the phase jump (rad) and the
+    /// level against the median (dB) of its first block.
+    var events: [(block: Int, jump: Double, db: Double)] = []
     var thdnDb = 0.0
     var latencyP50Ms = 0.0
     var latencyP99Ms = 0.0
@@ -251,17 +254,22 @@ enum Sim {
         let reference = amps.sorted()[amps.count / 2]
         let floor = reference * pow(10, -1.0 / 20)
         var events = 0
+        var where_: [(block: Int, jump: Double, db: Double)] = []
         var inEvent = false
         for i in 1..<amps.count {
             var jump = phases[i] - phases[i - 1]
             while jump > .pi { jump -= 2 * .pi }
             while jump < -.pi { jump += 2 * .pi }
             let bad = abs(jump) > 0.05 || amps[i] < floor
-            if bad, !inEvent { events += 1 }
+            if bad, !inEvent {
+                events += 1
+                where_.append((i, jump, 20 * log10(max(1e-12, amps[i] / reference))))
+            }
             inEvent = bad
         }
         var r = SimResult()
         r.discontinuities = events
+        r.events = where_
         r.thdnDb = 10 * log10(max(1e-20, residual) / max(1e-20, total))
         return r
     }

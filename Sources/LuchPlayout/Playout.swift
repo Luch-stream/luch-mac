@@ -65,6 +65,9 @@ public final class Playout: @unchecked Sendable {
         public var audioMsP50 = 0.0
         public var audioMsP99 = 0.0
         public var targetMs = 0.0
+        /// How much faster than its nominal rate the sound is played now, ppm: the sender's clock followed against
+        /// the device's, plus the regulator's pull towards the target.
+        public var ratePpm = 0.0
 
         public init() {}
 
@@ -73,7 +76,7 @@ public final class Playout: @unchecked Sendable {
             ["underruns": underruns, "overflow_dropped": overflowDropped, "plc": plc, "late": late,
              "dropped": dropped, "repeated": repeated, "resyncs": resyncs, "repaired": repaired,
              "audio_ms_p50": (audioMsP50 * 10).rounded() / 10, "audio_ms_p99": (audioMsP99 * 10).rounded() / 10,
-             "target_ms": (targetMs * 10).rounded() / 10]
+             "target_ms": (targetMs * 10).rounded() / 10, "rate_ppm": (ratePpm * 10).rounded() / 10]
         }
     }
 
@@ -100,7 +103,7 @@ public final class Playout: @unchecked Sendable {
     private enum S {
         static let underruns = 0, starvedFrames = 1, overflowDropped = 2, plc = 3, late = 4, dropped = 5
         static let repeated = 6, resyncs = 7, packets = 8, skipRequest = 9, starved = 10, deviceFrames = 11
-        static let outputLatencyUs = 12, targetUs = 13, repaired = 14, count = 15
+        static let outputLatencyUs = 12, targetUs = 13, repaired = 14, ratePpb = 15, count = 16
     }
     private let shared = AtomicCounters(count: S.count)
     /// Arrival-to-ear samples, for the stats: the network thread writes, the stats thread reads.
@@ -392,6 +395,7 @@ public final class Playout: @unchecked Sendable {
         integral = max(-drift, min(drift, integral + error * dt))
         let p = abs(error) < 0.0002 ? 0 : config.kp * error
         step = 1 + max(-config.maxRate, min(config.maxRate, p + config.ki * integral))
+        shared.store(S.ratePpb, Int64(((step - 1) * 1e9).rounded()))
     }
 
     private func noteLatency(_ seconds: Double, at time: Double) {
@@ -505,6 +509,7 @@ public final class Playout: @unchecked Sendable {
         s.packets = Int(shared.load(S.packets))
         s.repaired = Int(shared.load(S.repaired))
         s.targetMs = target * 1000
+        s.ratePpm = Double(shared.load(S.ratePpb)) / 1000
         let recent = latencyLock.withLock { () -> [Double] in
             let n = min(latencyCount, latencies.count)
             guard n > 0 else { return [] }

@@ -27,6 +27,22 @@ public final class AudioSession: AudioSink, @unchecked Sendable {
     private var source: AVAudioSourceNode?
     private var device = DeviceCycle()
     private var observer: NSObjectProtocol?
+    private var granted: Output?
+
+    /// What the output device gave this process: its IO cycle, the output node's `presentationLatency` (the
+    /// device's own, past the cycle) and the mixer's `outputPresentationLatency` (from the mixer to the ear), seconds.
+    public struct Output: Sendable {
+        public let frames: Int
+        public let presentationLatency: Double
+        public let outputLatency: Double
+    }
+
+    /// The device's side once the engine runs; nil before.
+    public var output: Output? { lock.withLock { granted } }
+
+    /// Sees each cycle's left channel as it goes to the device, on the audio thread: for a test that records what
+    /// the playout played. Set before `start`; it must not lock or allocate.
+    public var tap: (@Sendable (UnsafePointer<Float>, Int) -> Void)?
 
     public init(input: AudioInput, codec: String? = nil) {
         self.input = input
@@ -57,11 +73,13 @@ public final class AudioSession: AudioSink, @unchecked Sendable {
         // The mixer only accepts the standard (deinterleaved) float layout.
         guard let format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2) else { return }
         let playout = self.playout
+        let tap = self.tap
         let source = AVAudioSourceNode(format: format) { _, _, frameCount, list -> OSStatus in
             let buffers = UnsafeMutableAudioBufferListPointer(list)
             guard let left = buffers.first?.mData?.assumingMemoryBound(to: Float.self) else { return noErr }
             let right = buffers.count > 1 ? buffers[1].mData?.assumingMemoryBound(to: Float.self) : nil
             playout.render(frames: Int(frameCount), left: left, right: right)
+            tap?(left, Int(frameCount))
             return noErr
         }
         self.source = source
@@ -88,6 +106,9 @@ public final class AudioSession: AudioSink, @unchecked Sendable {
         let frames = device.frames ?? 512
         playout.deviceFrames = frames
         playout.outputLatency = engine.outputNode.presentationLatency + Double(frames) / 48000
+        let out = Output(frames: frames, presentationLatency: engine.outputNode.presentationLatency,
+                         outputLatency: engine.mainMixerNode.outputPresentationLatency)
+        lock.withLock { granted = out }
         log("viewer: audio out, \(frames)-frame cycle, \(Int(playout.outputLatency * 1000)) ms to the ear")
     }
 
