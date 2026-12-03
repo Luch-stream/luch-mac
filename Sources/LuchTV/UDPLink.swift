@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Darwin
 import Foundation
+import LuchProto
 
 public final class UDPLink: @unchecked Sendable {
     private let fd: Int32
@@ -18,8 +19,7 @@ public final class UDPLink: @unchecked Sendable {
         guard inet_pton(AF_INET, host, &to.sin_addr) == 1 else { throw TVError("not an IPv4 address: \(host)") }
         let fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
         guard fd >= 0 else { throw TVError("no UDP socket: \(String(cString: strerror(errno)))") }
-        var tos: Int32 = 40 << 2
-        setsockopt(fd, IPPROTO_IP, IP_TOS, &tos, socklen_t(MemoryLayout<Int32>.size))
+        NetClass.mark(fd, dscp: 40)
         var buffer: Int32 = 1 << 20
         setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &buffer, socklen_t(MemoryLayout<Int32>.size))
         if interface != 0 {

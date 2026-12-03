@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Darwin
 import Foundation
+import LuchProto
 
 /// An IPv4 address and port as text and number, from a sockaddr.
 struct SockAddr: Equatable {
@@ -183,9 +184,8 @@ final class UDPSocket: @unchecked Sendable {
         self.fd = fd
         var size: Int32 = 1 << 20
         setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &size, socklen_t(MemoryLayout<Int32>.size))
-        // CS5: Wi-Fi's video queue (WMM), as the Luch streams are marked.
-        var tos: Int32 = 40 << 2
-        setsockopt(fd, IPPROTO_IP, IP_TOS, &tos, socklen_t(MemoryLayout<Int32>.size))
+        // CS5 and the video service type: Wi-Fi's video queue (WMM), as the Luch streams are marked.
+        NetClass.mark(fd, dscp: 40)
         let r = withSockaddr(try SockAddr(host: host, port: port).raw()) { bind(fd, $0, $1) }
         // Thrown with every property set, so deinit closes it.
         guard r == 0 else { throw TVError("cannot bind UDP on \(host)") }
