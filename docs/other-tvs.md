@@ -11,42 +11,51 @@ is reached (LuchWays); "Other ways…" picks another one by hand.
 | Luch | `_luch._tcp` | Luch's own (Engine) | 15-40 ms, everything else too |
 | Google Cast | `_googlecast._tcp` | **Cast Streaming**, ours (`LuchTV/CastStream/`) | on every Chromecast and Google TV; ~130-250 ms at a 100 ms delay |
 | Miracast | `_display._tcp` | **MS-MICE**, ours (`LuchTV/Miracast/`) | macOS has no Wi-Fi Direct API: MICE, over the normal network, is the only Miracast a Mac can do |
-| AirPlay | `_airplay._tcp` | **the system's own mirroring**, asked for that TV (`SystemAirPlay.swift`) | see below |
+| AirPlay | `_airplay._tcp` | **AirPlay 2 with HomeKit pairing**, ours (`LuchTV/AirPlay/`); the system's own mirroring as the second way (`SystemAirPlay.swift`) | see below |
 | The TV's browser | a `web-` row | the web receiver | nothing to install |
 | DLNA | SSDP | never | a live MPEG-TS "video" plays seconds late |
 
 `Mirror Screen` on a row takes the first of Luch, Cast, Miracast, AirPlay that the TV has (`pickMirror`, luchd's
 `tv::RANKING`), or the way picked under "Other ways…" when it can show the screen. Media keeps its own order (Luch,
-Cast, DLNA); a Miracast sink or an AirPlay screen plays no files from here (the Mac has no AirPlay media sender), so
-their rows offer the screen only. `luchctl mirror <tv>` goes the same way.
+Cast, DLNA, AirPlay); a Miracast sink plays no files from here, so its row offers the screen only. `luchctl mirror <tv>`
+goes the same way (`--system` for macOS's own AirPlay mirroring).
 
-## AirPlay from a Mac: the system's, not ours
+## AirPlay: ours first, the system's second
 
-luchd mirrors to AirPlay itself (HAP pairing, `screen.rs`): Linux has nothing else. A Mac has AirPlay screen mirroring
-built in (Control Center ▸ Screen Mirroring, Displays settings ▸ +), and it is the better sender in every way that
-matters here:
+Ported from luchd's `airplay/` (tvpipe's sender spec, the "HAP profile"), so the Mac does what Linux does:
 
-- **Latency**: Apple tunes it end to end with its own receivers (Apple TV, AirPlay 2 TVs); our HAP sender measured a
-  75-170 ms lead on Linux. There is nothing for ours to win.
-- **Reach**: it mirrors to devices that only take FairPlay (Apple TV 3, Roku, AirPlay receiver apps), which ours cannot
-  do at all, and it handles the TV's PIN, "Allow" and the home-only access by itself.
-- **The Mac's side**: it draws the desktop at the TV's mode, does HDR, the TV's sound, and Mission Control knows the
-  TV as a display. Ours would capture and encode a second copy of what macOS already sends.
-- **Cost**: a second AirPlay sender in the app (pairing, keys, timing) to keep up with tvOS changes, for no gain.
+- **Pairing** (`HAP.swift`, `SRP.swift`, `BigUInt.swift`, `AirPlayLink.swift`): CryptoKit's Curve25519, Ed25519,
+  ChaCha20-Poly1305 and HKDF; SRP-6a (RFC 5054's 3072-bit group, SHA-512) on our own big integers with Montgomery
+  multiplication, as CryptoKit has none. In order: a kept pairing (pair-verify), transient pair-setup (`X-Apple-HKP` 4,
+  or 3 for another maker's TV), the code the TV shows after `/pair-pin-start`, or its AirPlay password. A pairing made
+  with a code or password is kept in `airplay.json` in Luch's support folder (0600); one the TV forgot is dropped and
+  the TV asked again. A device whose Home allows only its own people (TXT `acl` 1) or that refuses (403) is told
+  apart, with what to change.
+- **Mirroring** (`AirPlayMirror.swift`, `AirPlayScreen.swift`, `AirPlaySound.swift`): a `MirrorLink` fed by
+  `TVMirror` from the same capture and VideoToolbox encoder as Cast and Miracast. H.264 at the TV's canvas (its
+  `/info` `displays`), HEVC only with Settings ▸ AirPlay Mirroring in HEVC and feature 42. Sound: the capture's 48 kHz
+  resampled to 44.1 kHz (AVAudioConverter), as verbatim ALAC (or PCM where the TV takes only that). Latency profiles
+  low 40/50, normal 75/85, wireless 100/170 (Wi-Fi), LG 300/300 (`LUCH_AIRPLAY_LATENCY`). A TV that refuses the usual
+  order (400, 405, 406, 415, 455, 501) gets the session's keys with the sound's SETUP and RECORD after the streams.
+  Keyframes when the TV asks, heartbeats, `/feedback`, TEARDOWN with an empty dictionary.
+- **Speakers** (`AirPlaySpeaker.swift`): a HomePod or AirPlay 2 speaker plays this Mac's sound alone, a realtime PCM
+  stream 500 ms behind (`LUCH_AIRPLAY_DELAY_MS`), resends answered, our clock followed by the speaker.
+- **Links and photos** (`AirPlayPlay.swift`): the play queue (feature 49), AirPlay 1's `/play` where the queue is
+  refused, JPEGs by `/photo`; any other picture, or a TV without `/photo`, as a still: one H.264 IDR of `I_PCM`
+  macroblocks made here (no encoder), over a mirroring session.
 
-So an AirPlay row's **Mirror with AirPlay…** asks macOS to mirror to that TV. The system's own screen output context
-(AVFoundation's `AVOutputContext.sharedSystemScreenContext`, what AirPlayUIAgent drives) is given the AirPlay device
-whose `deviceid` the row has, found through `AVOutputDeviceDiscoverySession`. That interface is not public: every step
-is looked up at run time, and where one is missing, or the device is not listed within 4 s, Displays settings opens
-and the menu says which TV to choose there or in Control Center. Stopping is the system's too (Control Center), as is
-the picture's latency and quality. `AVRoutePickerView` was considered and left: on macOS it routes a player's sound
-and video, not the screen.
+The menu of an AirPlay row: **Mirror with Luch (AirPlay)** (the default for a TV that pairs the HomeKit way), **Mirror
+with macOS…** (AVFoundation's `AVOutputContext.sharedSystemScreenContext`, found at run time; Displays settings when it
+is not there), and **Sound Only**. The system's way stays because it reaches what ours cannot: a TV that mirrors only
+with FairPlay (Apple TV 3, Roku, receiver apps) gets it alone, its tooltip saying why. It also draws the desktop at the
+TV's mode and does HDR. A speaker's row offers Sound Only.
 
-Our own AirPlay sender would earn its keep only where the system cannot follow: a group that mixes Luch receivers and
-AirPlay screens in step, or AirPlay speakers in step with Luch (luchd's `group.rs`). Neither is in the Mac app yet.
+Not in the Mac app: AirPlay 1 (RAOP) speakers, whose sound wants FairPlay or an AirPort's RSA (luchd has RAOP);
+HLS track choice and tvOS's `unhandledURL` requests; AirPlay speakers in Luch's in-step groups (the group's speaker
+slot is the Mac's own; luchd's `group.rs` is the reference).
 
-Rows: `_airplay._tcp` with the screen feature bit (7), not a HomePod or an AirPort (`AirPlayDNS`), and not this Mac's
-own AirPlay Receiver.
+Rows: `_airplay._tcp` with the screen bit (7) or HomeKit-paired sound (9), not an AirPort, and not this Mac's own
+AirPlay Receiver. A HomePod announces the screen bit; its model (`AudioAccessory`) makes it a speaker.
 
 ## Cast Streaming
 
@@ -131,13 +140,24 @@ Microsoft's adapters; most other TVs do Miracast over Wi-Fi Direct only and are 
   forged Finished refused, a wrongly signed key exchange refused, ECDSA and RSA (PKCS #1, PSS) certificate keys.
 - `TVMirroringTests`: the way Mirror Screen takes, the menu's line, the end in words, the AirPlay device matched, a
   Miracast pick kept out of file casts.
+- `AirPlayCryptoTests`: big integers, SRP against RFC 5054, RFC 8439, HKDF, TLV8, the sealed channel, whole pairings.
+- `AirPlayScreenTests`: tvpipe's vectors (the picture key, sealed frames, codec packet, heartbeat, sound packets,
+  syncs, resends, a verbatim ALAC frame), the Annex-B packer for H.264 and HEVC, canvas, latency, volume, resampling.
+- `AirPlaySessionTests`, `AirPlayPlayTests` against the fake Apple TV (`FakeAppleTV.swift`, luchd's `fake.rs`): a whole
+  mirroring session (frames opened with the pairing's key, a keyframe asked, a lost sound packet resent, syncs,
+  clock, volume, TEARDOWN), the media-first order, a code pairing then the kept pairing (and a forgotten one), a
+  refusal, a speaker's PCM sample for sample, the play queue and its states, a JPEG by `/photo`, a still on a TV
+  without `/photo` (ffmpeg decodes the I_PCM picture exactly).
 
 ## What needs a real Mac and TV
 
 - Cast: that a real Chromecast and Google TV take the offer (H.264 High from VideoToolbox, HEVC on Google TV), play at
   100 ms and lower, and that their feedback reads as Open Screen's tests say. The AAC fallback on a TV without Opus.
-- AirPlay: that `sharedSystemScreenContext` with the found device starts mirroring on this macOS (the call is not
-  public); otherwise the fallback's words are what the person sees.
+- AirPlay, ours: an Apple TV (tvOS 26) and an AirPlay 2 TV (Samsung, LG) pairing transiently and with their code,
+  the picture and ALAC sound in step at the canvas, the media-first order on the TV that wants it, a HomePod playing
+  the sound, a link by the play queue and a photo by `/photo`; the latency against the system's.
+- AirPlay, the system's: that `sharedSystemScreenContext` with the found device starts mirroring on this macOS (the
+  call is not public); otherwise the fallback's words are what the person sees.
 - Miracast: a real `_display._tcp` sink (a Samsung or LG TV with "Screen Mirroring" on the network, a Microsoft
   adapter) accepting the invitation and the RTSP connection back (the macOS firewall may ask about Luch once);
   Constrained Baseline from VideoToolbox as the sink wants it; packet pacing on Mac Wi-Fi; clock re-syncs.
@@ -157,9 +177,12 @@ Mac and TVs on one network; Luch.app from this branch; Console.app filtered on `
    TV: "Stopped on …". Cast YouTube from a phone while mirroring: "… shows something else now". Stop Mirroring: the TV
    back to its ambient screen.
 2. **Sound only** to a Chromecast (and a Nest speaker group, which has no screen and is not listed): Sound Only.
-3. **AirPlay**: an Apple TV and an AirPlay 2 TV (Samsung, LG). Mirror with AirPlay…: macOS starts mirroring to that TV
-   without its own picker (Control Center shows it), or Displays settings opens with the words in the menu; note which
-   on this macOS. The TV's PIN or "Allow" is macOS's dialog.
+3. **AirPlay**: an Apple TV and an AirPlay 2 TV (Samsung, LG). Mirror with Luch (AirPlay): "Pairing with …", a code
+   window if the TV shows one (Mirror again: no code, the pairing is kept), then "Mirroring to … · H.264 1280x720 ·
+   Luch (AirPlay)"; the menu line gives delay, resolution, fps and Mbit/s. Sound in step with the picture. Stop on the
+   TV's remote: "Stopped on …". Mirror with macOS…: macOS starts mirroring to that TV without its own picker (Control
+   Center shows it), or Displays settings opens with the words in the menu. A HomePod: Sound Only. Show File… with a
+   video and a photo.
 4. **Miracast**: a TV that shows up with the Miracast (MICE) icon. Mirror Screen: "Connecting to …", the TV asks to
    allow this Mac (allow it), the picture within ~5 s; the menu line gives mode and Mbit/s. Leave the screen still
    for a minute: the picture stays live. Stop from the TV's remote: "Stopped on …". With the TV's PIN on: "Pair with
