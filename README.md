@@ -97,11 +97,11 @@ sender, how it was checked and the receiver patch.
 | Part | What it uses |
 |---|---|
 | Capture | ScreenCaptureKit: display, NV12 video range, cursor drawn in; the size follows the client |
-| Audio | ScreenCaptureKit system audio → libopus, 48 kHz stereo, CBR 128 kbit/s, 20 ms frames; raw PCM for a receiver without Opus |
+| Audio | ScreenCaptureKit system audio → libopus, 48 kHz stereo, CBR 128 kbit/s, 20 ms frames; raw PCM for a receiver without Opus or by choice (Sound Format) |
 | Video | VideoToolbox H.264 or HEVC, real time, no B-frames, IDR on request, Annex-B with SPS/PPS before every IDR |
 | Discovery | DNS-SD (Bonjour), a sweep of the LAN, Bluetooth LE, the TV's sound and its QR code; every socket is pinned to a LAN interface, never a VPN's |
 | Control | Unix socket + JSON, the stand-in for the Linux sender's D-Bus API |
-| Receiving | DNS-SD announcement as `_luch._tcp`, VideoToolbox decode (H.264, HEVC, AV1 where the chip has it) with honest timing, Opus playback with packet-loss concealment |
+| Receiving | DNS-SD announcement as `_luch._tcp`, VideoToolbox decode (H.264, HEVC, AV1 where the chip has it) with honest timing, Opus playback with packet-loss concealment, raw PCM with a fade over a lost frame |
 
 ## Requirements
 
@@ -295,7 +295,8 @@ Video is decoded by `VTDecompressionSession` (H.264, HEVC, and AV1 on M3 and lat
 already decoded, so
 the receiver reports an honest `decode_ms`; those measurements are remembered and offered back to senders as
 `bench`, so their codec choice starts from real numbers. Audio is Opus, played through `AVAudioEngine`, with the
-decoder's packet-loss concealment. A sender that goes quiet is asked for a keyframe after 5 s and let go after 10 s;
+decoder's packet-loss concealment, or raw PCM (`hw.audio` lists Opus first, PCM second; Receiver Window ▸ Prefer PCM
+Sound puts PCM first), where a lost frame is the last one fading out and the next fading in, not a click. A sender that goes quiet is asked for a keyframe after 5 s and let go after 10 s;
 one that sends nothing at all for 4 s is gone. The window keeps its place between launches.
 
 The welcome lists the hardware decoders as `video/avc`, `video/hevc` and `video/av01` (Android's names; `dec=` in the
@@ -372,7 +373,9 @@ python3 Tools/fakerecv.py --seconds 20 --out .tmp/capture.h264 &
 - receiving AV1 in hardware (M3 and later), H.264 and HEVC everywhere;
 - codec choice by weighted grading, remembering what a real session measured;
 - system audio (Opus, 20 ms frames), `OpusHead` before every IDR; raw 16-bit PCM in 5 ms frames for a receiver that
-  lists `audio/pcm` before Opus or has no Opus decoder (the iOS app);
+  lists `audio/pcm` before Opus or has no Opus decoder (the iOS app), or by the person's choice: Settings ▸ Sound
+  Format (the default) and the receiver's own Sound Format, Auto / Opus / PCM, `luchctl audio format`; a choice the
+  receiver does not play falls back to what it plays (said in the log), and a group agrees on one format;
 - sound only (`luch sound`, "Sound Only (as a Speaker)" in the menu): the TV plays this Mac's sound and shows what plays;
 - what plays (title, artist, album, cover, position) goes to the TV as `now_playing` during any session (below);
 - VPN-safe: the control channel and both media sockets are bound to the interface the receiver was
@@ -466,8 +469,6 @@ Sending runs on a queue of its own with a 15 s timeout, so a failure never waits
   only MediaSource (it repackages H.264 into fragmented MP4 itself), sealed its messages with a key from a pairing
   code and showed a QR code; it is in the history before the merge (`Sources/LuchWeb`) and not yet carried over to
   the web receiver above, which needs WebCodecs and HTTPS;
-- raw PCM in a group (Play on Several TVs) and in Sound Only: there the sound is Opus only, so a receiver that
-  plays only PCM (the iOS app) gets the picture without sound in a group.
 
 ## Numbers
 
@@ -560,11 +561,12 @@ luchctl group remove Kitchen               # one out, the others play on
 luchctl offset Kitchen 40                  # its own correction (positive = later), kept per output route
 luchctl stats                              # also D and each member's need, route and correction
 luchctl audio "Living room TV" sync        # auto | on | off | sync: the sound of the next session
+luchctl audio format pcm "Living room TV"  # auto | opus | pcm | default: its sound's format; no receiver: the default
 luchctl latency on                         # the lab's page opens here, the TV draws its pattern (luch-linux's docs/latency-lab.md)
 luchctl latency analyze clip.mov           # runs luch-latency (from luch-linux: cargo install --path luch-latency; brew install ffmpeg)
 ```
 
-The TV's menu has its sound mode, Add to / Remove from Several TVs and, in a group, a Timing slider for its
+The TV's menu has its sound mode and Sound Format, Add to / Remove from Several TVs and, in a group, a Timing slider for its
 correction; the latency lab is under Settings ▸ Advanced.
 
 ### This Mac in step

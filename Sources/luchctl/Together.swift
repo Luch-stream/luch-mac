@@ -12,7 +12,7 @@ latency lab on: the page opens in the browser, the TV draws its own pattern in a
 """
 
 let togetherUsage = """
-       | audio [r] auto|on|off|sync | latency [on|off] [r] | latency analyze <video> [--out prefix] [--fps n]
+       | audio [r] auto|on|off|sync | audio format auto|opus|pcm|default [r] | latency [on|off] [r] | latency analyze <video> [--out prefix] [--fps n]
          [--readout-ms ms] | group interactive|watch <r>[=role] <r>[=role]... [--source fast|monitor|audio]
          | group add <r>[=role] | group remove <r> | group mac [on|off] | offset <r>|mac <ms>
        group: several receivers in step, the first one shows the picture; role video|audio|both (first: both,
@@ -23,6 +23,8 @@ let togetherUsage = """
        offset: a receiver's own correction in ms (positive = later), for its output route; mac: this Mac's own,
        for the output it plays to
        audio: auto (held to match where the sound lags, Android 5 and 6), on, off (picture only), sync (always held)
+       audio format: the sound as Opus or raw PCM (no compression, more bits on the network, no encode delay);
+       auto takes the receiver's own order; without a receiver it sets the default, default undoes a receiver's own
        latency: photon-to-photon latency with a phone filming both screens at 240 fps (docs/latency-lab.md)
 """
 
@@ -82,9 +84,18 @@ func offsetCommand(_ args: [String]) {
     fail(call(["cmd": "offset", "id": args[1], "ms": ms]))
 }
 
-/// `luchctl audio [r] auto|on|off|sync`.
+/// `luchctl audio [r] auto|on|off|sync`, and `luchctl audio format auto|opus|pcm [r]` (the default without a
+/// receiver; `default` gives a receiver back to it).
 func audioCommand(_ args: [String]) {
     let modes = ["auto", "on", "off", "sync"]
+    if args.count >= 3, args.count <= 4, args[1] == "format" {
+        var request: [String: Any] = ["cmd": "audio", "format": args[2]]
+        if args.count == 4 { request["id"] = args[3] }
+        let r = call(request)
+        fail(r)
+        print("sound format: \(r["format"] as? String ?? args[2])\(args.count == 4 ? " for \(args[3])" : " by default")")
+        return
+    }
     switch args.count {
     case 2 where modes.contains(args[1]):
         fail(callPicking(["cmd": "audio", "mode": args[1]]))

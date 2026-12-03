@@ -59,4 +59,28 @@ final class AudioTests: XCTestCase {
         for i in 0..<4 { other.emit(ms30, pts: CMTime(value: CMTimeValue(500 + 30 * i), timescale: 1000)) }
         XCTAssertEqual(pts.map { $0.rounded() }, [500, 520, 540, 560, 580, 600])
     }
+
+    /// Silence is sent like sound: a packet every 5 ms, all the same size (CBR, no DTX), so the receiver's playout
+    /// sees an even stream and never takes a quiet passage for a stall. The pre-skip is the encoder's own lookahead
+    /// (2.5 ms in the restricted low-delay mode), not a guessed 312.
+    func testSilenceKeepsAnEvenStreamAndThePreSkipIsTheEncoders() throws {
+        let audio = try XCTUnwrap(OpusAudio())
+        XCTAssertEqual(audio.preSkip, 120)
+        var sizes: [Int] = []
+        var pts: [Double] = []
+        audio.onPacket = { data, t in
+            sizes.append(data.count)
+            pts.append(CMTimeGetSeconds(t) * 1000)
+        }
+        let tone = (0..<480).flatMap { i -> [Float] in
+            let v = Float(0.3 * sin(2 * Double.pi * 440 * Double(i) / 48_000)); return [v, v]
+        }
+        let quiet = [Float](repeating: 0, count: 480 * 2)
+        for i in 0..<40 {
+            audio.emit(i % 10 < 5 ? tone : quiet, pts: CMTime(value: CMTimeValue(10 * i), timescale: 1000))
+        }
+        XCTAssertEqual(sizes.count, 80)
+        XCTAssertEqual(Set(sizes).count, 1, "CBR: silence costs as much as sound")
+        XCTAssertEqual(zip(pts, pts.dropFirst()).map { ($1 - $0).rounded() }, [Double](repeating: 5, count: 79))
+    }
 }

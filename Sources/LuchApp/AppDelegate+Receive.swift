@@ -107,6 +107,13 @@ extension AppDelegate {
         }
         accept.state = receiving.accepting ? .on : .off
         m.addItem(accept)
+        let pcm = NSMenuItem.run("Prefer PCM Sound") { [weak self] in
+            guard let self else { return }
+            self.receiving.preferPCM.toggle()
+        }
+        pcm.state = receiving.preferPCM ? .on : .off
+        pcm.toolTip = "Senders send the sound uncompressed: no encoding delay, about 1.5 Mbit/s on the network"
+        m.addItem(pcm)
         if receiving.canControl {
             // A Mac person's ⌘C on Linux or Windows: Ctrl+C there (PROTOCOL.md 4i keys go by position).
             let swap = NSMenuItem.run("Send ⌘ as Ctrl") { [weak self] in

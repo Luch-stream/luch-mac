@@ -107,6 +107,8 @@ public struct MirrorOptions {
     public var audioFrameMs = 20
     /// How the sound goes with the picture (PROTOCOL.md 4, "Audio modes"); `audio` false still means none at all.
     public var audioMode = AudioMode.auto
+    /// The person's sound format (Opus or PCM); Auto follows the receiver's own order.
+    public var soundFormat = SoundFormat.auto
     public var codec: CodecChoice = .auto
     public var fit: FitMode = .crop
     public var profile: VideoProfile?
@@ -462,11 +464,13 @@ public final class Engine: @unchecked Sendable {
         // which does not send it (measured with the latency lab: 10-11 refreshes against 4).
         start.video = StartVideoPayload(codec: plan.codec.rawValue, width: plan.width, height: plan.height,
                                         fps: plan.fps, operating_rate: options.operatingRate ? true : nil)
-        // Raw PCM for a receiver without an Opus decoder, in frames of at most 5 ms (one datagram each).
-        let pcm = caps.audioCodec == OpusAudio.pcmCodec
+        // Raw PCM for a receiver without an Opus decoder or by the person's choice, in frames of at most 5 ms (one
+        // datagram each).
+        let codec = soundCodec(caps)
+        let pcm = codec == OpusAudio.pcmCodec
         let frameMs = pcm ? min(options.audioFrameMs, 5) : options.audioFrameMs
         if plan.audio, let audio = options.audioMode.startBlock(limits: caps.limits, frameMs: frameMs,
-                                                                codec: caps.audioCodec ?? OpusAudio.opusCodec) {
+                                                                codec: codec ?? OpusAudio.opusCodec) {
             start.audio = audio
         }
         // Sent only when asked for: the receiver keeps a badge fresh for it (PROTOCOL.md 5).
@@ -499,8 +503,9 @@ public final class Engine: @unchecked Sendable {
         self.encoder = encoder
         wireVideo(encoder)
 
-        if audioTx != nil {
+        if let audioTx {
             audio = OpusAudio(bitrate: options.audioBps, frameMs: options.audioFrameMs, pcm: pcm)
+            redundancy(audioTx, caps: caps)
             wireAudio()
         }
 
@@ -515,11 +520,29 @@ public final class Engine: @unchecked Sendable {
         log("streaming; Ctrl-C to stop")
     }
 
+    /// The sound's format for this receiver: the person's choice when it plays it, else its own best (said in the
+    /// log); nil when it plays nothing this Mac sends.
+    private func soundCodec(_ caps: ReceiverCaps) -> String? {
+        let codec = caps.audioCodec(options.soundFormat)
+        if let chosen = options.soundFormat.codec, chosen != codec {
+            log("audio: \(caps.name) does not play \(chosen), sending \(codec ?? "no sound")")
+        }
+        return codec
+    }
+
+    /// Copies of earlier frames in each sound packet, for a receiver that reads them (PROTOCOL.md 4, `hw.audio_red`).
+    private func redundancy(_ tx: UdpSender, caps: ReceiverCaps) {
+        guard caps.audioRed, let audio else { return }
+        tx.sendCopies(frameMs: audio.frameMs)
+        log("audio: copies of earlier frames in each packet (\(AudioRed.distances(frameMs: audio.frameMs)) back)")
+    }
+
     /// Sound only: an `audio` block and no `video`; the receiver shows what plays instead of a picture.
     private func startSound(_ ctl: AsyncControlChannel, caps: ReceiverCaps, receiver r: Receiver) async throws {
-        guard caps.modes.contains("audio"), caps.hasOpus else { throw EngineError.noSoundOnly }
-        var start = StartPayload(audio: StartAudioPayload(codec: "audio/opus", rate: 48_000, channels: 2,
-                                                          frame_ms: options.audioFrameMs),
+        guard caps.modes.contains("audio"), let codec = soundCodec(caps) else { throw EngineError.noSoundOnly }
+        let pcm = codec == OpusAudio.pcmCodec
+        let frameMs = pcm ? min(options.audioFrameMs, 5) : options.audioFrameMs
+        var start = StartPayload(audio: StartAudioPayload(codec: codec, rate: 48_000, channels: 2, frame_ms: frameMs),
                                  mode: "audio")
         if options.watchDevice { start.watch_device = true }
         let ready = try await startWhenAllowed(ctl, .start(start))
@@ -530,11 +553,12 @@ public final class Engine: @unchecked Sendable {
         let seal = try MediaSeal.key(ready: ready).flatMap { MediaSeal(key: $0) }
         guard let tx = UdpSender.open(kind: .audio, ip: r.address, port: port,
                                       interfaceIndex: r.interfaceIndex, dscp: 48, seal: seal),
-              let audio = OpusAudio(bitrate: options.audioBps, frameMs: options.audioFrameMs) else {
+              let audio = OpusAudio(bitrate: options.audioBps, frameMs: options.audioFrameMs, pcm: pcm) else {
             throw EngineError.socket
         }
         audioTx = tx
         self.audio = audio
+        redundancy(tx, caps: caps)
         // No IDR will ask for it, so the decoder's config goes out before the first packet.
         needHead.set()
         wireAudio()

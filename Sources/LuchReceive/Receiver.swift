@@ -15,6 +15,12 @@ import dnssd
 public protocol AudioSink: AnyObject {
     func start()
     func stop()
+    /// The playout's numbers for the receiver's `stats` (`audio`); nil when it keeps none.
+    var stats: [String: Any]? { get }
+}
+
+extension AudioSink {
+    public var stats: [String: Any]? { nil }
 }
 
 /// Sockets and the Bonjour registration run on their own queues, so the value may cross threads;
@@ -1008,11 +1014,17 @@ final class ControlServer: @unchecked Sendable {
                     // Remember what this Mac really measured, so the next welcome carries a benchmark.
                     UserDefaults.standard.set(stats.decodeMs, forKey: "decode.\(session.codecMime)")
                 }
-                control.send([
+                var message: [String: Any] = [
                     "t": "stats", "decode_ms": (stats.decodeMs * 10).rounded() / 10,
                     "fps": Int(stats.fps), "lost": stats.lost, "dropped": stats.dropped,
                     "decoder": stats.decoder,
-                ])
+                ]
+                // The sound's own numbers: how late it plays after arriving, and what the playout had to mend.
+                if let audio = server.state.withLock({ server.audio })?.stats {
+                    message["audio"] = audio
+                    if let ms = audio["audio_ms_p50"] as? Double { message["audio_latency_ms"] = Int(ms.rounded()) }
+                }
+                control.send(message)
             }
         }
         let first = state.withLock { () -> Bool in

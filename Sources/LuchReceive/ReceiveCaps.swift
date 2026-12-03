@@ -169,7 +169,8 @@ public enum ReceiveCaps {
             "max": maxSize,
             "modes": accepting ? ["mirror"] : [],
             "decoders": decoders,
-            "hw": ["video": video, "audio": audioCodecs, "display": display],
+            // `audio_red`: copies of earlier frames in sound packets are read (AudioInput, PROTOCOL.md 4).
+            "hw": ["video": video, "audio": audioCodecs, "audio_red": true, "display": display],
             "bench": bench,
         ]
     }

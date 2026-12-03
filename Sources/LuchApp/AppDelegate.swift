@@ -569,6 +569,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         ]
         settings.addItem(choices("Sound Frame Size", frames, chosen: String(Preferences.shared.audioFrameMs),
                                  #selector(setAudioFrameMs(_:))))
+        // The default for every receiver without its own choice (its own is under the receiver, Sound Format).
+        settings.addItem(choices("Sound Format", SoundFormat.allCases.map { ($0.rawValue, $0.label) },
+                                 chosen: SyncStore.shared.defaultSoundFormat.rawValue, #selector(setSoundFormat(_:))))
         if let engine, engine.options.audio || engine.options.soundOnly {
             let tone = NSMenuItem.run("Play a Test Tone", symbol: "speaker.wave.2") { engine.soundTest() }
             tone.toolTip = "A short beep through the TV, to hear how late the sound is"
@@ -708,6 +711,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         options.bitrate = Preferences.shared.bitrate
         options.audioBitrate = Preferences.shared.audioBitrate
         options.audioMode = SyncStore.shared.audioMode(receiver.id)
+        options.soundFormat = SyncStore.shared.effectiveSoundFormat(receiver.id)
         options.audio = Preferences.shared.audio && options.audioMode != .off
         options.display = Preferences.shared.display
         options.codec = codecOverride ?? (CodecChoice(rawValue: Preferences.shared.codec) ?? .auto)
@@ -865,6 +869,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         // The menu's choice wins over `luchctl --frame-ms` from here on, as the codec menu does for --codec.
         frameMsOverride = nil
         Preferences.shared.audioFrameMs = ms
+        restartIfStreaming()
+    }
+
+    @objc private func setSoundFormat(_ sender: NSMenuItem) {
+        guard let format = (sender.representedObject as? String).flatMap(SoundFormat.init(rawValue:)) else { return }
+        log("app: menu sound format -> \(format.rawValue)")
+        SyncStore.shared.defaultSoundFormat = format
         restartIfStreaming()
     }
 

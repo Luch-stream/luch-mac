@@ -15,7 +15,7 @@ private final class FakeReceiver {
     var start: [String: Any]?
     private let started = DispatchSemaphore(value: 0)
 
-    init(modes: [String]) {
+    init(modes: [String], audio: [String] = ["audio/opus"]) {
         listener = socket(AF_INET, SOCK_STREAM, 0)
         var one: Int32 = 1
         setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &one, socklen_t(MemoryLayout<Int32>.size))
@@ -26,7 +26,7 @@ private final class FakeReceiver {
         var tv = timeval(tv_sec: 3, tv_usec: 0)
         setsockopt(udp, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         let welcome: [String: Any] = ["t": "welcome", "v": 1, "name": "Living room TV", "modes": modes,
-                                      "hw": ["audio": ["audio/opus"]]]
+                                      "hw": ["audio": audio]]
         let audioPort = self.audioPort
         Thread.detachNewThread { [self] in
             let c = accept(listener, nil, nil)
@@ -149,6 +149,40 @@ final class SoundOnlyTests: XCTestCase {
             if watch { XCTAssertEqual(tv.start?["watch_device"] as? Bool, true) }
             else { XCTAssertNil(tv.start?["watch_device"], "missing means off, as from an older sender") }
         }
+    }
+
+    /// PCM by the person's choice or the receiver's own order: 5 ms frames of 960 bytes, no OpusHead (PROTOCOL.md 4).
+    func testSoundOnlyGoesAsPCMWhenChosenOrWhenTheReceiverHasNoOpus() throws {
+        for (audio, format) in [(["audio/opus", "audio/pcm"], SoundFormat.pcm), (["audio/pcm"], .auto),
+                                (["audio/pcm"], .opus)] {
+            let tv = FakeReceiver(modes: ["audio"], audio: audio)
+            var o = options()
+            o.soundFormat = format
+            let engine = Engine(options: o)
+            try runBlocking { try await engine.start(receiver: tv.receiver) }
+            defer { try? runBlocking { await engine.stop(reason: "test") } }
+            XCTAssertTrue(tv.waitStart())
+            let block = tv.start?["audio"] as? [String: Any]
+            XCTAssertEqual(block?["codec"] as? String, "audio/pcm", "\(audio) \(format)")
+            XCTAssertEqual(block?["frame_ms"] as? Int, 5)
+            for _ in 0..<3 {
+                let p = try XCTUnwrap(tv.packet())
+                XCTAssertEqual(p[1], 0, "no codec config before PCM")
+                XCTAssertEqual(p.count, Proto.headerSize + 960)
+            }
+        }
+    }
+
+    func testOpusWhenChosenAndPlayed() throws {
+        let tv = FakeReceiver(modes: ["audio"], audio: ["audio/pcm", "audio/opus"])
+        var o = options()
+        o.soundFormat = .opus
+        let engine = Engine(options: o)
+        try runBlocking { try await engine.start(receiver: tv.receiver) }
+        defer { try? runBlocking { await engine.stop(reason: "test") } }
+        XCTAssertTrue(tv.waitStart())
+        XCTAssertEqual((tv.start?["audio"] as? [String: Any])?["codec"] as? String, "audio/opus")
+        XCTAssertEqual(try XCTUnwrap(tv.packet())[1], PacketFlags.config.rawValue, "OpusHead first")
     }
 
     func testAReceiverWithoutSoundOnlyIsRefused() {

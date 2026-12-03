@@ -19,6 +19,8 @@ let package = Package(
         .library(name: "LuchProto", targets: ["LuchProto"]),
         .library(name: "LuchReceive", targets: ["LuchReceive"]),
         .library(name: "LuchAudio", targets: ["LuchAudio"]),
+        // The receivers' sound between network and device, for the Mac and the iOS app alike.
+        .library(name: "LuchPlayout", targets: ["LuchPlayout"]),
         // Automatic crash and error reports (AutoReports.swift); it builds for iOS too.
         .library(name: "LuchCrash", targets: ["LuchCrash"]),
         // Loaded into the system perl, not linked into anything (NowPlaying.swift says why).
@@ -52,9 +54,13 @@ let package = Package(
                 linkerSettings: [.linkedFramework("PDFKit"), .linkedFramework("AppKit")]),
         // The Mac (and the iOS app) as a receiver: announce, control channel, VideoToolbox decode.
         .target(name: "LuchReceive", dependencies: ["LuchProto"], path: "Sources/LuchReceive", swiftSettings: receiver),
-        // Opus playback for the receiver: in-band FEC, packet-loss concealment, AVAudioEngine.
-        .target(name: "LuchAudio", dependencies: ["LuchProto", "LuchReceive", "COpus"], path: "Sources/LuchAudio",
+        // The receiver's playout: lock-free ring, target from arrival, clock drift, concealment, fades (Playout.swift).
+        .target(name: "CLuchAtomics", path: "Sources/CLuchAtomics"),
+        .target(name: "LuchPlayout", dependencies: ["CLuchAtomics"], path: "Sources/LuchPlayout",
                 swiftSettings: receiver),
+        // Sound for the Mac receiver: Opus or PCM through LuchPlayout into an AVAudioSourceNode.
+        .target(name: "LuchAudio", dependencies: ["LuchProto", "LuchReceive", "LuchPlayout", "COpus"],
+                path: "Sources/LuchAudio", swiftSettings: receiver),
         // The receiver's window on the Mac, for LuchViewer.app and "Receive on This Mac" in Luch.app.
         .target(name: "LuchReceiveUI", dependencies: ["LuchProto", "LuchReceive", "LuchAudio"],
                 path: "Sources/LuchReceiveUI", swiftSettings: receiver),
@@ -72,7 +78,8 @@ let package = Package(
         .testTarget(name: "LuchTests",
                     dependencies: ["LuchProto", "LuchNet", "LuchMedia", "LuchEngine", "LuchCast", "LuchLocal",
                                    "LuchPresent", "LuchFind", "LuchTV", "LuchWeb", "LuchReport", "LuchReceive",
-                                   "LuchCrash", "LuchCrashProbe", "LuchUpdate", "LuchApp"],
+                                   "LuchCrash", "LuchCrashProbe", "LuchUpdate", "LuchApp", "LuchPlayout", "LuchAudio",
+                                   "COpus"],
                     path: "Tests/LuchTests"),
     ]
 )
