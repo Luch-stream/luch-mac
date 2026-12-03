@@ -36,7 +36,7 @@ final class WaysTests: XCTestCase {
 
     func testBadgesSayWhatTheWayCan() {
         XCTAssertEqual(Ways.badges(.luch, can: TVKind.luch.can), [.fast, .mirror, .media])
-        XCTAssertEqual(Ways.badges(.browser), [.mirror, .media], "a browser is no faster than its page")
+        XCTAssertEqual(Ways.badges(.browser), [.mirror], "a browser is no faster than its page, and plays no files")
         XCTAssertEqual(Ways.badges(.cast, can: TVKind.cast.can), [.media])
         XCTAssertEqual(Ways.badges(.cast, can: ["mirror", "media"]), [.mirror, .media])
         XCTAssertEqual(Ways.badges(.miracast), [.mirror])
