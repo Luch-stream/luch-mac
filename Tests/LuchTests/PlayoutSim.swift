@@ -1,0 +1,446 @@
+// A network and an audio device in simulated time, for the playout's tests: a sender playing a 997 Hz tone on a clock
+// of its own, packets delayed (Pareto), lost, held in bursts and overtaken, and a device pulling fixed cycles off the
+// receiver. All offline: nothing is played on this Mac. The detector is the one the research asks for: 1 ms blocks,
+// a phase jump over 0.05 rad or a dip over 1 dB is a discontinuity; THD+N over the whole run.
+// SPDX-License-Identifier: GPL-3.0-or-later
+import COpus
+import CoreMedia
+import Foundation
+import LuchAudio
+import LuchMedia
+import LuchPlayout
+import LuchProto
+import LuchReceive
+
+/// SplitMix64: the same run every time.
+struct SimRandom {
+    var state: UInt64
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+    }
+    mutating func uniform() -> Double { Double(next() >> 11) / Double(1 << 53) }
+    /// Pareto with this mean and standard deviation (netem's `delay 5ms 10ms distribution pareto`).
+    mutating func pareto(mean: Double, sd: Double) -> Double {
+        guard sd > 0 else { return mean }
+        let r = sd / mean
+        let alpha = 1 + (1 + 1 / (r * r)).squareRoot()
+        let xm = mean * (alpha - 1) / alpha
+        return xm / pow(1 - uniform(), 1 / alpha)
+    }
+}
+
+struct Scenario {
+    var name: String
+    var seconds = 30.0
+    var senderPpm = 0.0
+    var loss = 0.0
+    /// Network delay on top of 1 ms, ms.
+    var jitterMean = 0.0
+    var jitterSd = 0.0
+    /// Each packet swapped with the next this often.
+    var swaps = 0.0
+    /// Outages: packets sent in them all come at their end.
+    var bursts: [(at: Double, length: Double)] = []
+    var deviceFrames = 256
+    var pcm = false
+    var seed: UInt64 = 1
+    /// The sender repeats the OpusHead this often (it does with every video IDR).
+    var headEvery = 2.0
+}
+
+struct Packet {
+    let seq: UInt32
+    let pts: UInt32
+    let bytes: [UInt8]
+    let config: Bool
+    let sent: Double
+}
+
+/// Anything the simulation can drive as a receiver's sound.
+protocol SimReceiver: AnyObject {
+    func receive(_ p: Packet, now: Double)
+    func render(frames: Int) -> [Float]
+    /// Frames waiting to be played: the delay a packet arriving now has before the ear.
+    var queued: Int { get }
+    /// The network thread looking in between packets.
+    func tick(now: Double)
+}
+
+extension SimReceiver {
+    func tick(now: Double) {}
+}
+
+struct SimResult {
+    var discontinuities = 0
+    var thdnDb = 0.0
+    var latencyP50Ms = 0.0
+    var latencyP99Ms = 0.0
+    var latencyMaxMs = 0.0
+    var latencyLastMs = 0.0
+    var stats: Playout.Stats?
+
+    var line: String {
+        String(format: "disc %4d  THD+N %6.1f dB  latency p50 %6.1f p99 %6.1f max %6.1f end %6.1f ms",
+               discontinuities, thdnDb, latencyP50Ms, latencyP99Ms, latencyMaxMs, latencyLastMs)
+    }
+}
+
+enum Sim {
+    static let rate = 48_000.0
+    static let tone = 997.0
+    static let frame = 240
+
+    /// The sender's packets: the tone at 0.5 of full scale, cut and encoded as the Mac sender does.
+    static func packets(_ s: Scenario) -> [Packet] {
+        let count = Int(s.seconds * rate) / frame
+        let step = (1 + s.senderPpm / 1e6)
+        var samples = [Float](repeating: 0, count: count * frame * 2)
+        for i in 0..<(count * frame) {
+            let v = Float(0.5 * sin(2 * .pi * tone * Double(i) / rate))
+            samples[2 * i] = v
+            samples[2 * i + 1] = v
+        }
+        var out: [Packet] = []
+        let audio = OpusAudio(pcm: s.pcm)!
+        var seq: UInt32 = 1000
+        var nextHead = 0.0
+        var current = 0
+        audio.onPacket = { data, _ in
+            let sent = Double(current * frame) / (rate * step)
+            if !s.pcm, sent >= nextHead {
+                out.append(Packet(seq: 0, pts: UInt32(truncatingIfNeeded: current * 5000), bytes: [UInt8](audio.head),
+                                  config: true, sent: sent))
+                nextHead += s.headEvery
+            }
+            out.append(Packet(seq: seq, pts: UInt32(truncatingIfNeeded: current * 5000), bytes: [UInt8](data),
+                              config: false, sent: sent))
+            seq &+= 1
+        }
+        for k in 0..<count {
+            current = k
+            audio.emit(Array(samples[(k * frame * 2)..<((k + 1) * frame * 2)]), pts: .zero)
+        }
+        return out
+    }
+
+    /// The network: when each packet arrives (nil: lost).
+    static func network(_ packets: [Packet], _ s: Scenario) -> [(Packet, Double)] {
+        var rng = SimRandom(state: s.seed)
+        var arrivals: [(Packet, Double)] = []
+        for p in packets {
+            if !p.config, rng.uniform() < s.loss { continue }
+            var at = p.sent + 0.001 + rng.pareto(mean: s.jitterMean, sd: s.jitterSd) / 1000
+            for b in s.bursts where p.sent >= b.at && p.sent < b.at + b.length {
+                at = max(at, b.at + b.length + 0.00005 * Double(p.seq % 64))
+            }
+            arrivals.append((p, at))
+        }
+        if s.swaps > 0 {
+            var i = 0
+            while i + 1 < arrivals.count {
+                if !arrivals[i].0.config, !arrivals[i + 1].0.config, rng.uniform() < s.swaps {
+                    let t = arrivals[i].1
+                    arrivals[i].1 = arrivals[i + 1].1 + 0.0002
+                    arrivals[i + 1].1 = t
+                    i += 2
+                } else {
+                    i += 1
+                }
+            }
+        }
+        return arrivals.sorted { $0.1 < $1.1 }
+    }
+
+    /// Runs a receiver through the scenario; the left channel of what the device played, and the delays seen.
+    static func run(_ s: Scenario, _ receiver: SimReceiver, playout: Playout? = nil) -> SimResult {
+        let arrivals = network(packets(s), s)
+        let cycle = Double(s.deviceFrames) / rate
+        var out: [Float] = []
+        out.reserveCapacity(Int((s.seconds + 1) * rate))
+        var tick = 0.0
+        var latencies: [Double] = []
+        var i = 0
+        let end = s.seconds + 0.5
+        var look = 0.0
+        var stats: Playout.Stats?
+        while tick < end {
+            // The numbers as the stream ends, before the half second after it (concealment, then silence).
+            if stats == nil, tick >= s.seconds { stats = playout?.stats() }
+            while true {
+                let arrival = i < arrivals.count ? arrivals[i].1 : .infinity
+                if look <= tick, look < arrival {
+                    receiver.tick(now: look)
+                    look += 0.001
+                    continue
+                }
+                guard arrival <= tick else { break }
+                let (p, at) = arrivals[i]
+                if !p.config, at > 1 { latencies.append(Double(receiver.queued) / rate * 1000) }
+                receiver.receive(p, now: at)
+                i += 1
+            }
+            let block = receiver.render(frames: s.deviceFrames)
+            for f in 0..<s.deviceFrames { out.append(block[2 * f]) }
+            tick += cycle
+        }
+        // The first second (the start) and the last 0.6 s (the run's end, sound still in flight) are not judged.
+        var r = out.count > Int(rate * 2) ? analyse(Array(out[Int(rate)..<(out.count - Int(rate * 0.6))])) : SimResult()
+        let sorted = latencies.sorted()
+        if !sorted.isEmpty {
+            r.latencyP50Ms = sorted[sorted.count / 2]
+            r.latencyP99Ms = sorted[Int(Double(sorted.count - 1) * 0.99)]
+            r.latencyMaxMs = sorted.last!
+            r.latencyLastMs = latencies.suffix(200).reduce(0, +) / Double(min(200, latencies.count))
+        }
+        r.stats = stats
+        return r
+    }
+
+    /// The discontinuity detector and THD+N over 1 ms blocks.
+    static func analyse(_ x: [Float]) -> SimResult {
+        let n = 48
+        let w = 2 * Double.pi * tone / rate
+        var amps: [Double] = []
+        var phases: [Double] = []
+        var residual = 0.0, total = 0.0
+        var b = 0
+        // Least squares for a·cos + c·sin + d over each block, on the absolute sample index.
+        var cs = [Double](repeating: 0, count: n), sn = [Double](repeating: 0, count: n)
+        while (b + 1) * n <= x.count {
+            var m00 = 0.0, m01 = 0.0, m02 = 0.0, m11 = 0.0, m12 = 0.0
+            var v0 = 0.0, v1 = 0.0, v2 = 0.0
+            for k in 0..<n {
+                let t = Double(b * n + k)
+                let c = cos(w * t), s = sin(w * t), y = Double(x[b * n + k])
+                cs[k] = c
+                sn[k] = s
+                m00 += c * c; m01 += c * s; m02 += c; m11 += s * s; m12 += s
+                v0 += c * y; v1 += s * y; v2 += y
+            }
+            let s = solve3([[m00, m01, m02], [m01, m11, m12], [m02, m12, Double(n)]], [v0, v1, v2])
+            for k in 0..<n {
+                let y = s[0] * cs[k] + s[1] * sn[k] + s[2]
+                let e = Double(x[b * n + k]) - y
+                residual += e * e
+                total += y * y
+            }
+            amps.append((s[0] * s[0] + s[1] * s[1]).squareRoot())
+            phases.append(atan2(-s[1], s[0]))
+            b += 1
+        }
+        let reference = amps.sorted()[amps.count / 2]
+        let floor = reference * pow(10, -1.0 / 20)
+        var events = 0
+        var inEvent = false
+        for i in 1..<amps.count {
+            var jump = phases[i] - phases[i - 1]
+            while jump > .pi { jump -= 2 * .pi }
+            while jump < -.pi { jump += 2 * .pi }
+            let bad = abs(jump) > 0.05 || amps[i] < floor
+            if bad, !inEvent { events += 1 }
+            inEvent = bad
+        }
+        var r = SimResult()
+        r.discontinuities = events
+        r.thdnDb = 10 * log10(max(1e-20, residual) / max(1e-20, total))
+        return r
+    }
+
+    private static func solve3(_ a: [[Double]], _ b: [Double]) -> [Double] {
+        func det(_ m: [[Double]]) -> Double {
+            m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+                + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
+        }
+        let d = det(a)
+        guard abs(d) > 1e-12 else { return [0, 0, 0] }
+        return (0..<3).map { c in
+            var m = a
+            for r in 0..<3 { m[r][c] = b[r] }
+            return det(m) / d
+        }
+    }
+}
+
+// MARK: - receivers
+
+/// The new path: LuchPlayout with Opus or PCM.
+final class PlayoutReceiver: SimReceiver {
+    let playout: Playout
+    let opus: OpusCodec?
+
+    init(_ s: Scenario, config: Playout.Config = Playout.Config()) {
+        if s.pcm {
+            opus = nil
+            playout = Playout(codec: PcmCodec(), config: config)
+        } else {
+            let o = OpusCodec()
+            opus = o
+            playout = Playout(codec: o, config: config)
+        }
+        playout.deviceFrames = s.deviceFrames
+    }
+
+    func receive(_ p: Packet, now: Double) {
+        if p.config {
+            if opus?.configure(head: p.bytes) == true { playout.restart() }
+            return
+        }
+        if let opus, !opus.ready { return }
+        playout.push(seq: p.seq, pts: p.pts, packet: p.bytes, now: now)
+    }
+
+    func render(frames: Int) -> [Float] {
+        var out = [Float](repeating: 0, count: frames * 2)
+        out.withUnsafeMutableBufferPointer { playout.render(frames: frames, into: $0.baseAddress!) }
+        return out
+    }
+
+    var queued: Int { playout.ring.available }
+
+    func tick(now: Double) { playout.tick(now: now) }
+}
+
+/// The Mac receiver before (AudioSession at pcm-audio): every packet in arrival order straight onto an
+/// AVAudioPlayerNode, a lost one's PLC decoded and thrown away, a new decoder (and pre-skip) at every OpusHead, PCM
+/// gaps faded over; the player plays buffers back to back and silence when it has none.
+final class LegacyMacReceiver: SimReceiver {
+    private var decoder: OpaquePointer?
+    private var preSkip = 0
+    private var lastSeq: UInt32?
+    private var lastPCM: [Float] = []
+    private var queue: [Float] = []
+    private var read = 0
+    private let pcm: Bool
+
+    init(_ s: Scenario) { pcm = s.pcm }
+
+    func receive(_ p: Packet, now: Double) {
+        if pcm {
+            var samples = PcmFrames.samples(p.bytes)
+            if let last = lastSeq, p.seq &- last > 1, !lastPCM.isEmpty {
+                queue += PcmFrames.fadeOut(lastPCM)
+                samples = PcmFrames.fadeIn(samples)
+            }
+            lastSeq = p.seq
+            lastPCM = samples
+            queue += samples
+            return
+        }
+        if p.config {
+            if let decoder { opus_decoder_destroy(decoder) }
+            var e: Int32 = 0
+            decoder = opus_decoder_create(48_000, 2, &e)
+            preSkip = Int(p.bytes[10]) | Int(p.bytes[11]) << 8
+            return
+        }
+        guard let decoder else { return }
+        var pcm = [Float](repeating: 0, count: 5760 * 2)
+        if let last = lastSeq {
+            let missing = Int(p.seq &- last &- 1)
+            if missing > 0, missing <= 5 {
+                for _ in 0..<missing { _ = opus_decode_float(decoder, nil, 0, &pcm, 5760, 0) }
+            }
+        }
+        lastSeq = p.seq
+        let n = Int(opus_decode_float(decoder, p.bytes, Int32(p.bytes.count), &pcm, 5760, 0))
+        guard n > 0 else { return }
+        let start = min(n, preSkip)
+        preSkip = 0
+        queue += pcm[(start * 2)..<(n * 2)]
+    }
+
+    func render(frames: Int) -> [Float] {
+        var out = [Float](repeating: 0, count: frames * 2)
+        let k = min(frames * 2, queue.count - read)
+        for i in 0..<k { out[i] = queue[read + i] }
+        read += k
+        if read > 1 << 20 {
+            queue.removeFirst(read)
+            read = 0
+        }
+        return out
+    }
+
+    var queued: Int { (queue.count - read) / 2 }
+}
+
+/// The iOS receiver before (OpusSink and PcmSink at pcm-audio): packets in arrival order into a ring cut to its limit
+/// without a fade, a new decoder at every OpusHead, zeros when it runs dry, no numbers looked at.
+final class LegacyIOSReceiver: SimReceiver {
+    private var decoder: OpaquePointer?
+    private var preSkip = 0
+    private var ring: [Float] = []
+    private var readIndex = 0
+    private let pcm: Bool
+    private var targetMs: Int
+    private var lastUnderrunAt = -Double.infinity
+    private var now = 0.0
+
+    init(_ s: Scenario) {
+        pcm = s.pcm
+        targetMs = s.pcm ? 50 : 60
+    }
+
+    private var ringLimit: Int { 48_000 * 2 * targetMs / 1000 }
+
+    func receive(_ p: Packet, now: Double) {
+        self.now = now
+        if pcm {
+            ring += PcmFrames.samples(p.bytes)
+            if ring.count - readIndex > ringLimit {
+                underrun()
+                readIndex = max(0, ring.count - ringLimit)
+            } else if now - lastUnderrunAt > 5, targetMs > 50 {
+                targetMs = max(50, targetMs - 10)
+                lastUnderrunAt = now
+            }
+            return
+        }
+        if p.config {
+            if let decoder { opus_decoder_destroy(decoder) }
+            var e: Int32 = 0
+            decoder = opus_decoder_create(48_000, 2, &e)
+            preSkip = Int(p.bytes[10]) | Int(p.bytes[11]) << 8
+            return
+        }
+        guard let decoder else { return }
+        var out = [Float](repeating: 0, count: 5760 * 2)
+        let n = Int(opus_decode_float(decoder, p.bytes, Int32(p.bytes.count), &out, 5760, 0))
+        guard n > 0 else { return }
+        let start = min(n, preSkip)
+        preSkip = 0
+        ring += out[(start * 2)..<(n * 2)]
+        if ring.count - readIndex > ringLimit { readIndex = max(0, ring.count - ringLimit) }
+    }
+
+    private func underrun() {
+        lastUnderrunAt = now
+        if targetMs < 200 { targetMs = min(200, targetMs + 20) }
+    }
+
+    func render(frames: Int) -> [Float] {
+        var out = [Float](repeating: 0, count: frames * 2)
+        var missing = false
+        for f in 0..<frames {
+            if readIndex + 1 < ring.count {
+                out[2 * f] = ring[readIndex]
+                out[2 * f + 1] = ring[readIndex + 1]
+                readIndex += 2
+            } else {
+                missing = true
+            }
+        }
+        if readIndex > 8192 {
+            ring.removeFirst(readIndex)
+            readIndex = 0
+        }
+        if missing, pcm { underrun() }
+        return out
+    }
+
+    var queued: Int { (ring.count - readIndex) / 2 }
+}

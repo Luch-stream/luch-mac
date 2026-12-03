@@ -78,7 +78,8 @@ let package = Package(
         .testTarget(name: "LuchTests",
                     dependencies: ["LuchProto", "LuchNet", "LuchMedia", "LuchEngine", "LuchCast", "LuchLocal",
                                    "LuchPresent", "LuchFind", "LuchTV", "LuchWeb", "LuchReport", "LuchReceive",
-                                   "LuchCrash", "LuchCrashProbe", "LuchUpdate", "LuchApp"],
+                                   "LuchCrash", "LuchCrashProbe", "LuchUpdate", "LuchApp", "LuchPlayout", "LuchAudio",
+                                   "COpus"],
                     path: "Tests/LuchTests"),
     ]
 )
