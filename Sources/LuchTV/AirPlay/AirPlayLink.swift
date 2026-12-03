@@ -1,0 +1,451 @@
+// The link of every AirPlay 2 session, as luchd's session.rs `link`: `GET /info` for the device's status flags, then
+// a pairing (pair-verify with a kept pairing, else transient pair-setup, else the code it shows or its password), the
+// RTSP connection sealed from then on. A device asking for a code or a password is told to the person, and the
+// pairing made then is kept (AirPlayPairings). Also the events connection on which the device sends its own requests
+// (a keyframe wanted, the play queue's states), sealed with the "Events" keys and answered 200 at once.
+// SPDX-License-Identifier: GPL-3.0-or-later
+import Foundation
+import LuchProto
+
+/// The device to play to and what its announcement said.
+public struct AirPlayTarget: Sendable {
+    public var name: String
+    public var host: String
+    public var port: UInt16
+    /// The interface it was found on: every socket of the session goes out there (never through a VPN).
+    public var interface: UInt32
+    public var flags: UInt64
+    /// Its feature bits as announced: what it plays and how it pairs.
+    public var features: UInt64
+    /// TXT `acl` 1: the Home app lets only the people of its home use it.
+    public var homeOnly: Bool
+    /// Who we are to it: a MAC-like id and a name.
+    public var ourID: String
+    public var ourName: String
+
+    public init(name: String, host: String, port: UInt16, interface: UInt32 = 0, flags: UInt64 = 0,
+                features: UInt64 = 0, homeOnly: Bool = false, ourID: String, ourName: String) {
+        self.name = name
+        self.host = host
+        self.port = port
+        self.interface = interface
+        self.flags = flags
+        self.features = features
+        self.homeOnly = homeOnly
+        self.ourID = ourID
+        self.ourName = ourName
+    }
+
+    /// The target of a device found, as this Mac (its sender id and name) reaches it.
+    public init(_ d: Device, info: AirPlayInfo, senderID: String, ourName: String) {
+        self.init(name: d.name, host: d.address, port: d.port, interface: d.interface, flags: info.flags,
+                  features: info.features, homeOnly: info.homeOnly, ourID: AirPlayDNS.macLike(senderID), ourName: ourName)
+    }
+}
+
+/// Why a session could not start, as a person should hear it.
+public enum AirPlayFail: Error, LocalizedError {
+    /// The device shows a code now; `finish` the pending pairing with it.
+    case code(AirPlayPendingCode)
+    /// It wants its AirPlay password.
+    case password
+    /// A kept pairing it no longer takes.
+    case unpaired(String)
+    case busy
+    case refused(String)
+    case other(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .code: return "it shows a code on its screen to type here"
+        case .password: return "it asks for its AirPlay password"
+        case .unpaired(let why): return "it no longer knows this Mac (\(why)): pair again"
+        case .busy: return "it is busy playing for another device"
+        case .refused(let why): return "it refused this Mac: \(why)"
+        case .other(let why): return why
+        }
+    }
+
+    static func from(_ e: Error) -> AirPlayFail {
+        (e as? AirPlayFail) ?? .other((e as? TVError)?.message ?? e.localizedDescription)
+    }
+}
+
+/// Status flags (`/info` statusFlags, TXT `flags`), as OwnTone's `airplay_status_flags` lists them.
+enum AirPlayFlags {
+    static let pin: UInt64 = 1 << 3
+    static let password: UInt64 = 1 << 7
+    static let oneTimePairing: UInt64 = 1 << 9
+    static let busy: UInt64 = 1 << 17
+}
+
+/// What a refusal means on a device that pairs the HomeKit way.
+let refusedWords = "on a Mac, set System Settings > General > AirDrop & Handoff > AirPlay Receiver > \"Allow AirPlay "
+    + "for\" to \"Anyone on the Same Network\" or \"Everyone\"; on a TV or speaker, allow AirPlay from everyone in its "
+    + "AirPlay settings (or in the Home app)"
+
+/// A device whose Home allows only the people of the home (TXT `acl` 1): it answers 403 to everyone else.
+let homeOnlyWords = "it lets only the people of its Apple Home use it: allow everyone on the same network (in the Home "
+    + "app, its \"Allow Speaker & TV Access\" set to \"Everyone\" or \"Anyone on the Same Network\"; on a TV, its "
+    + "AirPlay settings)"
+
+func codeFail(_ code: Int, _ what: String, homeOnly: Bool = false) -> AirPlayFail {
+    switch code {
+    case 453: return .busy
+    case 401: return .password
+    case 403: return .refused(homeOnly ? homeOnlyWords : refusedWords)
+    default: return .other("it answered \(what) with \(code)")
+    }
+}
+
+/// An AirPlay 2 connection ready for a session: paired, sealed from now on, with what the device said of itself.
+public final class AirPlayLink: @unchecked Sendable {
+    let rtsp: AirPlayRTSP.Client
+    /// The shared secret of the pairing: the keys of everything after it come from it.
+    let secret: [UInt8]
+    /// The device's `/info`, asked before pairing (empty when it had none).
+    let info: [String: Any]
+    /// "paired" or "transient".
+    public let how: String
+    let target: AirPlayTarget
+    /// When it was made: a link left idle too long is made again (a device may close it).
+    let madeAt = now()
+
+    init(rtsp: AirPlayRTSP.Client, secret: [UInt8], info: [String: Any], how: String, target: AirPlayTarget) {
+        self.rtsp = rtsp
+        self.secret = secret
+        self.info = info
+        self.how = how
+        self.target = target
+    }
+
+    /// The device's feature bits: its `/info`, else what it announced.
+    var features: UInt64 { PL.u64(info["features"]) ?? target.features }
+
+    static let hkp = "X-Apple-HKP"
+
+    static func connect(_ t: AirPlayTarget) throws -> AirPlayRTSP.Client {
+        do {
+            return try AirPlayRTSP.Client(try TCPConn.connect(SockAddr(host: t.host, port: t.port), timeout: 5,
+                                                              interface: t.interface))
+        } catch {
+            throw AirPlayFail.other("it does not answer (switched off, or on another network): "
+                                    + ((error as? TVError)?.message ?? error.localizedDescription))
+        }
+    }
+
+    static func postTLV(_ c: AirPlayRTSP.Client, _ path: String, _ body: [UInt8], hkp: String,
+                        homeOnly: Bool = false) throws -> [UInt8] {
+        let r = try c.request("POST", path, headers: [(Self.hkp, hkp)], type: "application/octet-stream", body: body)
+        switch r.code {
+        case 200: return r.body
+        case 470: throw AirPlayFail.refused("it asks for a code first")
+        default: throw codeFail(r.code, path, homeOnly: homeOnly)
+        }
+    }
+
+    /// Connects and pairs as the device asks: a kept pairing (pair-verify), else transient, else it asks for its
+    /// code or its password (`AirPlayFail.code`, `.password`).
+    public static func open(_ t: AirPlayTarget, pairing: HAPPairing?) throws -> AirPlayLink {
+        let c = try connect(t)
+        do {
+            let r = try c.request("GET", "/info")
+            let info = r.plist ?? [:]
+            let flags = PL.u64(info["statusFlags"]) ?? t.flags
+            if flags & AirPlayFlags.busy != 0 { throw AirPlayFail.busy }
+            let secret: [UInt8]
+            let how: String
+            if let p = pairing {
+                secret = try verify(c, p.pairing)
+                how = "paired"
+            } else if t.homeOnly {
+                throw AirPlayFail.refused(homeOnlyWords)
+            } else if flags & AirPlayFlags.password != 0 {
+                throw AirPlayFail.password
+            } else if flags & AirPlayFlags.pin != 0 {
+                c.close()
+                throw AirPlayFail.code(try AirPlayPendingCode.start(t))
+            } else {
+                do {
+                    secret = try transient(c, t)
+                    how = "transient"
+                } catch AirPlayFail.refused(_) where flags & AirPlayFlags.oneTimePairing != 0 {
+                    // A device that wants to be paired once (an Apple TV, a Mac for its own user) may show a code.
+                    c.close()
+                    do {
+                        throw AirPlayFail.code(try AirPlayPendingCode.start(t))
+                    } catch AirPlayFail.refused(_) {
+                        throw AirPlayFail.refused(refusedWords)
+                    } catch AirPlayFail.other(_) {
+                        throw AirPlayFail.refused(refusedWords)
+                    }
+                }
+            }
+            c.seal(secret)
+            return AirPlayLink(rtsp: c, secret: secret, info: info, how: how, target: t)
+        } catch {
+            c.close()
+            throw AirPlayFail.from(error)
+        }
+    }
+
+    /// Transient pair-setup: the session's secret. `X-Apple-HKP` 4 as Apple's senders use with Apple devices; a TV of
+    /// another maker (feature 26 or 51) takes only 3 (tvpipe's spec, appendix A).
+    static func transient(_ c: AirPlayRTSP.Client, _ t: AirPlayTarget) throws -> [UInt8] {
+        let hkp = AirPlayDNS.thirdParty(t.features) ? "3" : "4"
+        let m2 = try postTLV(c, "/pair-setup", HAP.setupM1(transient: true), hkp: hkp, homeOnly: t.homeOnly)
+        do {
+            let setup = try HAP.Setup(m2: m2, code: HAP.transientCode)
+            return try setup.m4(try postTLV(c, "/pair-setup", setup.m3, hkp: hkp, homeOnly: t.homeOnly))
+        } catch let e as TVError {
+            if e.message.contains("pairing with another device") { throw AirPlayFail.busy }
+            if e.message.contains("code or password is wrong") {
+                throw AirPlayFail.refused("it does not take the fixed code of a pairing for one session")
+            }
+            throw AirPlayFail.other(e.message)
+        }
+    }
+
+    static func verify(_ c: AirPlayRTSP.Client, _ p: HAP.Pairing) throws -> [UInt8] {
+        let v = HAP.Verify()
+        do {
+            let (m3, shared) = try v.m3(try postTLV(c, "/pair-verify", v.m1, hkp: "3"), pairing: p)
+            try HAP.Verify.m4(try postTLV(c, "/pair-verify", m3, hkp: "3"))
+            return shared
+        } catch let e as TVError {
+            throw AirPlayFail.unpaired(e.message)
+        }
+    }
+
+    /// Pairs with a device's AirPlay password (no code shown): the pairing to keep.
+    public static func pair(_ t: AirPlayTarget, password: String) throws -> HAPPairing {
+        let c = try connect(t)
+        defer { c.close() }
+        let m2 = try postTLV(c, "/pair-setup", HAP.setupM1(transient: false), hkp: "3")
+        return HAPPairing(try finishSetup(c, m2: m2, code: Array(password.utf8)))
+    }
+
+    static func finishSetup(_ c: AirPlayRTSP.Client, m2: [UInt8], code: [UInt8]) throws -> HAP.Pairing {
+        let setup = try HAP.Setup(m2: m2, code: code)
+        _ = try setup.m4(try postTLV(c, "/pair-setup", setup.m3, hkp: "3"))
+        let (id, seed) = HAP.newIdentity()
+        return try setup.m6(try postTLV(c, "/pair-setup", setup.m5(ourID: id, seed: seed), hkp: "3"), ourID: id, seed: seed)
+    }
+
+    /// Ends the connection; a session's TEARDOWN is the session's.
+    func close() { rtsp.close() }
+}
+
+/// A kept pairing, as the app holds it (the type is the HAP one, behind a public name).
+public struct HAPPairing: Equatable, Codable, Sendable {
+    var pairing: HAP.Pairing
+    init(_ p: HAP.Pairing) { pairing = p }
+}
+
+extension HAP.Pairing: @unchecked Sendable {}
+
+/// A pairing with the code a device shows, waiting for the code.
+public final class AirPlayPendingCode: @unchecked Sendable {
+    private let c: AirPlayRTSP.Client
+    private let m2: [UInt8]
+
+    private init(c: AirPlayRTSP.Client, m2: [UInt8]) {
+        self.c = c
+        self.m2 = m2
+    }
+
+    /// Asks the device to show a code (`/pair-pin-start`) and starts pair-setup.
+    static func start(_ t: AirPlayTarget) throws -> AirPlayPendingCode {
+        let c = try AirPlayLink.connect(t)
+        do {
+            let r = try c.request("POST", "/pair-pin-start", headers: [(AirPlayLink.hkp, "3")])
+            guard r.code == 200 else { throw codeFail(r.code, "the request to show a code") }
+            let m2 = try AirPlayLink.postTLV(c, "/pair-setup", HAP.setupM1(transient: false), hkp: "3")
+            return AirPlayPendingCode(c: c, m2: m2)
+        } catch {
+            c.close()
+            throw AirPlayFail.from(error)
+        }
+    }
+
+    /// The code typed: the rest of pair-setup, and the pairing to keep.
+    public func finish(_ code: String) throws -> HAPPairing {
+        defer { c.close() }
+        let digits = code.filter { !$0.isWhitespace }
+        do {
+            return HAPPairing(try AirPlayLink.finishSetup(c, m2: m2, code: Array(digits.utf8)))
+        } catch {
+            throw AirPlayFail.from(error)
+        }
+    }
+
+    /// The person gave up: the device stops showing its code.
+    public func cancel() { c.close() }
+}
+
+/// The events connection: the device's own requests to us (`POST /command` with a property list), sealed with the
+/// "Events" keys. Every request is answered 200 at once, as Apple's senders do; what it said is the caller's.
+final class AirPlayEvents: @unchecked Sendable {
+    private let conn: TCPConn
+    private let ch: HAP.Channel
+    private var plain: [UInt8] = []
+
+    private init(conn: TCPConn, ch: HAP.Channel) {
+        self.conn = conn
+        self.ch = ch
+    }
+
+    /// Connects to the device's `eventPort` (a few tries: it may open it a moment after answering).
+    static func connect(_ link: AirPlayLink, port: UInt16) -> AirPlayEvents? {
+        for _ in 0..<3 {
+            if let c = try? TCPConn.connect(SockAddr(host: link.rtsp.peer.host, port: port), timeout: 2,
+                                            interface: link.target.interface) {
+                return AirPlayEvents(conn: c, ch: HAP.Channel.events(secret: link.secret, device: false))
+            }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        return nil
+    }
+
+    /// The device's next request, answered; nil once it closed the connection (or sent what does not open),
+    /// `.timeout` while nothing came within `timeout` seconds.
+    enum Next {
+        case message(AirPlayRTSP.Message)
+        case timeout
+        case closed
+    }
+
+    func next(timeout: Double) -> Next {
+        let until = now() + timeout
+        while true {
+            if let (m, used) = (try? AirPlayRTSP.parse(plain)) ?? nil {
+                plain.removeFirst(used)
+                let ok = AirPlayRTSP.write("RTSP/1.0 200 OK", [("CSeq", m.header("CSeq") ?? "0")], [])
+                guard conn.write(Data(ch.seal(ok))) else { return .closed }
+                return .message(m)
+            }
+            switch conn.read(timeout: max(0, until - now())) {
+            case .timeout: return .timeout
+            case .closed: return .closed
+            case .data(let d):
+                guard let opened = try? ch.open(Array(d)) else { return .closed }
+                plain += opened
+            }
+        }
+    }
+
+    /// What a `POST /command` says: inside `params.data` the command of a media stream, else the list itself
+    /// (`{type, value}` of a mirroring session).
+    static func body(_ m: AirPlayRTSP.Message) -> [String: Any]? {
+        guard let outer = m.plist else { return nil }
+        if let inner = PL.data(PL.dict(outer["params"])?["data"]) { return AirPlayRTSP.unplist(inner) }
+        return outer
+    }
+
+    func close() { conn.close() }
+}
+
+/// What is kept of AirPlay devices: per device id, a pairing made with its code or password, with its name and when.
+/// `airplay.json` in Luch's support folder, readable by its owner only (as luchd's `~/.config/luch/airplay.json`).
+public struct AirPlayPairings: Sendable {
+    public let file: URL
+
+    public init(dir: URL = Home.support) {
+        file = dir.appendingPathComponent("airplay.json")
+    }
+
+    struct Entry: Codable {
+        var name: String
+        var paired: Double
+        var ourID: String
+        var ourSeed: String
+        var theirID: String
+        var theirKey: String
+    }
+
+    private func load() -> [String: Entry] {
+        guard let d = try? Data(contentsOf: file) else { return [:] }
+        return (try? JSONDecoder().decode([String: Entry].self, from: d)) ?? [:]
+    }
+
+    private func store(_ all: [String: Entry]) throws {
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let d = try enc.encode(all)
+        let tmp = file.appendingPathExtension("tmp")
+        FileManager.default.createFile(atPath: tmp.path, contents: d, attributes: [.posixPermissions: 0o600])
+        _ = try FileManager.default.replaceItemAt(file, withItemAt: tmp)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+    }
+
+    private static func hex(_ b: [UInt8]) -> String { b.map { String(format: "%02x", $0) }.joined() }
+    private static func unhex(_ s: String) -> [UInt8]? {
+        guard s.count % 2 == 0, s.allSatisfy(\.isHexDigit) else { return nil }
+        var out: [UInt8] = []
+        var i = s.startIndex
+        while i < s.endIndex {
+            let j = s.index(i, offsetBy: 2)
+            out.append(UInt8(s[i..<j], radix: 16)!)
+            i = j
+        }
+        return out
+    }
+
+    public func save(_ p: HAPPairing, id: String, name: String) throws {
+        var all = load()
+        all[id] = Entry(name: name, paired: Date().timeIntervalSince1970, ourID: p.pairing.ourID,
+                        ourSeed: Self.hex(p.pairing.ourSeed), theirID: Self.hex(p.pairing.theirID),
+                        theirKey: Self.hex(p.pairing.theirKey))
+        try store(all)
+    }
+
+    public func pairing(_ id: String) -> HAPPairing? {
+        guard let e = load()[id], let seed = Self.unhex(e.ourSeed), let tid = Self.unhex(e.theirID),
+              let key = Self.unhex(e.theirKey), seed.count == 32, key.count == 32 else { return nil }
+        return HAPPairing(HAP.Pairing(ourID: e.ourID, ourSeed: seed, theirID: tid, theirKey: key))
+    }
+
+    @discardableResult
+    public func forget(_ id: String) -> Bool {
+        var all = load()
+        guard all.removeValue(forKey: id) != nil else { return false }
+        try? store(all)
+        return true
+    }
+
+    /// The devices paired with: id and name.
+    public var paired: [(id: String, name: String)] {
+        load().map { ($0.key, $0.value.name) }.sorted { $0.0 < $1.0 }
+    }
+}
+
+/// Connects (pairing as needed) to `t`, asking the person for a code or a password when the device wants one, keeping
+/// the pairing made; a kept pairing the device forgot is dropped and the device asked as a stranger once more.
+/// `ask(password)` returns what was typed, or nil when the person cancelled.
+public func airPlayLink(_ t: AirPlayTarget, id: String, pairings: AirPlayPairings,
+                        ask: (_ password: Bool) -> String?) throws -> AirPlayLink {
+    var kept = pairings.pairing(id)
+    for _ in 0..<3 {
+        do {
+            return try AirPlayLink.open(t, pairing: kept)
+        } catch AirPlayFail.unpaired(let why) {
+            log("airplay: \(t.name) no longer takes our pairing (\(why)): asking as a stranger")
+            pairings.forget(id)
+            kept = nil
+        } catch AirPlayFail.code(let pending) {
+            guard let code = ask(false) else {
+                pending.cancel()
+                throw AirPlayFail.other("pairing cancelled")
+            }
+            let p = try pending.finish(code)
+            try? pairings.save(p, id: id, name: t.name)
+            kept = p
+        } catch AirPlayFail.password {
+            guard let pw = ask(true) else { throw AirPlayFail.other("pairing cancelled") }
+            let p = try AirPlayLink.pair(t, password: pw)
+            try? pairings.save(p, id: id, name: t.name)
+            kept = p
+        }
+    }
+    throw AirPlayFail.other("it would not pair")
+}
