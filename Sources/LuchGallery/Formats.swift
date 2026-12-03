@@ -15,9 +15,9 @@ public struct ReceiverAbilities: Equatable, Sendable {
     public var max: (Int, Int)?
     /// `media_types`: what `media` plays; nil from a receiver that does not list them (it plays MP4).
     public var mediaTypes: Set<String>?
-    /// `image_types`: picture types its photo screen reads beyond JPEG, PNG, GIF and WebP (HEIF on a receiver whose
-    /// system decodes it). A receiver that does not list it is sent none of those.
-    public var imageTypes: Set<String>
+    /// `image_types` (PROTOCOL.md 4a): the picture formats its photo screen decodes, each checked with a sample;
+    /// `image/heic` counted as `image/heif`. nil from a receiver that does not say.
+    public var imageTypes: Set<String>?
     /// `hw.display.hdr`: the screen shows HDR.
     public var hdrScreen: Bool
 
@@ -33,10 +33,9 @@ public struct ReceiverAbilities: Equatable, Sendable {
         decoders = Set(w.decoders ?? []).union(video.keys)
         max = w.max.flatMap(Self.size)
         mediaTypes = w.extra["media_types"]?.array.map { Set($0.compactMap(\.string).map { $0.lowercased() }) }
-        // HEIF may come in either list: `image_types` is the photo screen's, `media_types` the player's.
-        var images = Set((w.extra["image_types"]?.array ?? []).compactMap(\.string).map { $0.lowercased() })
-        if let m = mediaTypes { images.formUnion(m.filter { $0.hasPrefix("image/") }) }
-        imageTypes = images
+        imageTypes = w.extra["image_types"]?.array.map { list in
+            Set(list.compactMap(\.string).map { $0.lowercased() == "image/heic" ? "image/heif" : $0.lowercased() })
+        }
         hdrScreen = w.hw?.display?.hdr ?? false
     }
 
@@ -68,7 +67,7 @@ public enum PhotoFormat: Equatable, Sendable {
 
 public enum Formats {
     /// What every receiver's photo screen reads (Android's BitmapFactory, ImageIO on a Mac or an iPad).
-    static let everyReceiverReads: Set<String> = ["image/jpeg", "image/png", "image/gif", "image/webp"]
+    static let everyReceiverReads: Set<String> = ["image/jpeg", "image/png", "image/gif", "image/webp", "image/bmp"]
 
     /// The MIME type of a photo by its uniform type identifier (PHAssetResource's), "" when unknown.
     public static func imageMime(uti: String) -> String {
@@ -77,20 +76,21 @@ public enum Formats {
         case "public.png": return "image/png"
         case "com.compuserve.gif": return "image/gif"
         case "org.webmproject.webp", "public.webp": return "image/webp"
+        case "com.microsoft.bmp": return "image/bmp"
         case "public.heic", "public.heif", "public.heics": return "image/heif"
         case "public.avif", "public.avci": return "image/avif"
         default: return ""
         }
     }
 
-    /// A photo of type `uti` for this receiver: the original when its photo screen reads it, a JPEG otherwise (HEIC
-    /// for a TV that does not list `image/heif`, RAW and ProRAW, anything unknown).
+    /// A photo of type `uti` for this receiver: the original when its photo screen reads it, a full-size JPEG
+    /// otherwise (RAW and ProRAW, anything unknown, HEIC or AVIF the receiver does not list). A receiver without
+    /// `image_types` gets HEIC as JPEG too: Android's own sender sends it originals, but nearly every photo an iPhone
+    /// takes is HEIC and the receivers too old to say what they decode mostly cannot read it.
     public static func photo(uti: String, for r: ReceiverAbilities) -> PhotoFormat {
         let mime = imageMime(uti: uti)
         if mime.isEmpty { return .jpeg }
-        if everyReceiverReads.contains(mime) || r.imageTypes.contains(mime) { return .original(mime: mime) }
-        // HEIF goes by either name.
-        if mime == "image/heif" && (r.imageTypes.contains("image/heic")) { return .original(mime: "image/heic") }
+        if everyReceiverReads.contains(mime) || r.imageTypes?.contains(mime) == true { return .original(mime: mime) }
         return .jpeg
     }
 }
