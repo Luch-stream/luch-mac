@@ -42,6 +42,7 @@ public enum MessageType: String, Codable, Sendable, CaseIterable {
     case photo = "photo"
     case photoIndex = "photo_index"
     case photoReady = "photo_ready"
+    case photoView = "photo_view"
     case ping = "ping"
     case pointer = "pointer"
     case pong = "pong"
@@ -865,6 +866,7 @@ public enum Message: Codable, Sendable, Equatable {
     case photo(PhotoPayload)
     case photoIndex(PhotoIndexPayload)
     case photoReady(PhotoReadyPayload)
+    case photoView(PhotoViewPayload)
     case ping(PingPayload)
     case pointer(PointerPayload)
     case pong(PongPayload)
@@ -921,6 +923,7 @@ public enum Message: Codable, Sendable, Equatable {
         case .photo: return "photo"
         case .photoIndex: return "photo_index"
         case .photoReady: return "photo_ready"
+        case .photoView: return "photo_view"
         case .ping: return "ping"
         case .pointer: return "pointer"
         case .pong: return "pong"
@@ -982,6 +985,7 @@ public enum Message: Codable, Sendable, Equatable {
         case "photo": self = .photo(try PhotoPayload(from: decoder))
         case "photo_index": self = .photoIndex(try PhotoIndexPayload(from: decoder))
         case "photo_ready": self = .photoReady(try PhotoReadyPayload(from: decoder))
+        case "photo_view": self = .photoView(try PhotoViewPayload(from: decoder))
         case "ping": self = .ping(try PingPayload(from: decoder))
         case "pointer": self = .pointer(try PointerPayload(from: decoder))
         case "pong": self = .pong(try PongPayload(from: decoder))
@@ -1047,6 +1051,7 @@ public enum Message: Codable, Sendable, Equatable {
         case let .photo(p): fields = p.dictionary
         case let .photoIndex(p): fields = p.dictionary
         case let .photoReady(p): fields = p.dictionary
+        case let .photoView(p): fields = p.dictionary
         case let .ping(p): fields = p.dictionary
         case let .pointer(p): fields = p.dictionary
         case let .pong(p): fields = p.dictionary
@@ -2490,6 +2495,47 @@ public struct PhotoReadyPayload: Codable, Sendable, Equatable {
         try c.encode(dictionary)
     }
 }
+/// `photo_view`.
+public struct PhotoViewPayload: Codable, Sendable, Equatable {
+    /// Unknown keys the peer sent, kept for a round trip.
+    public var extra: [String: JSONValue] = [:]
+    public var cx: Double?
+    public var cy: Double?
+    public var index: Int?
+    public var zoom: Double?
+    public init(cx: Double? = nil, cy: Double? = nil, index: Int? = nil, zoom: Double? = nil) {
+        self.cx = cx
+        self.cy = cy
+        self.index = index
+        self.zoom = zoom
+    }
+
+    private static let known: Set<String> = ["cx", "cy", "index", "zoom"]
+
+    public var dictionary: [String: JSONValue] {
+        var d = extra
+        if let v = cx { d["cx"] = .double(v) }
+        if let v = cy { d["cy"] = .double(v) }
+        if let v = index { d["index"] = .int(v) }
+        if let v = zoom { d["zoom"] = .double(v) }
+        return d
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        let d = try c.decode([String: JSONValue].self)
+        self.extra = d.filter { !Self.known.contains($0.key) && $0.key != "t" }
+        self.cx = d["cx"]?.decode(Double.self)
+        self.cy = d["cy"]?.decode(Double.self)
+        self.index = d["index"]?.decode(Int.self)
+        self.zoom = d["zoom"]?.decode(Double.self)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(dictionary)
+    }
+}
 /// `ping`.
 public struct PingPayload: Codable, Sendable, Equatable {
     /// Unknown keys the peer sent, kept for a round trip.
@@ -3060,6 +3106,8 @@ public struct StartPayload: Codable, Sendable, Equatable {
 public struct StatsPayload: Codable, Sendable, Equatable {
     /// Unknown keys the peer sent, kept for a round trip.
     public var extra: [String: JSONValue] = [:]
+    public var audio: [String: JSONValue]?
+    public var audio_after_video_ms: Int?
     public var audio_latency_ms: Int?
     public var battery: Int?
     public var charging: Bool?
@@ -3079,7 +3127,9 @@ public struct StatsPayload: Codable, Sendable, Equatable {
     public var thermal: String?
     public var thermal_headroom: Double?
     public var video_hold_ms: Int?
-    public init(audio_latency_ms: Int? = nil, battery: Int? = nil, charging: Bool? = nil, clock: StatsClock? = nil, decode_ms: Double? = nil, decoder: String? = nil, dropped: Int? = nil, fps: Int? = nil, host_ms: Double? = nil, interactive: Bool? = nil, lost: Int? = nil, need_ms: Double? = nil, out: StatsOut? = nil, power_save: Bool? = nil, shown_seq: Int? = nil, sync_err_ms: Double? = nil, thermal: String? = nil, thermal_headroom: Double? = nil, video_hold_ms: Int? = nil) {
+    public init(audio: [String: JSONValue]? = nil, audio_after_video_ms: Int? = nil, audio_latency_ms: Int? = nil, battery: Int? = nil, charging: Bool? = nil, clock: StatsClock? = nil, decode_ms: Double? = nil, decoder: String? = nil, dropped: Int? = nil, fps: Int? = nil, host_ms: Double? = nil, interactive: Bool? = nil, lost: Int? = nil, need_ms: Double? = nil, out: StatsOut? = nil, power_save: Bool? = nil, shown_seq: Int? = nil, sync_err_ms: Double? = nil, thermal: String? = nil, thermal_headroom: Double? = nil, video_hold_ms: Int? = nil) {
+        self.audio = audio
+        self.audio_after_video_ms = audio_after_video_ms
         self.audio_latency_ms = audio_latency_ms
         self.battery = battery
         self.charging = charging
@@ -3101,10 +3151,12 @@ public struct StatsPayload: Codable, Sendable, Equatable {
         self.video_hold_ms = video_hold_ms
     }
 
-    private static let known: Set<String> = ["audio_latency_ms", "battery", "charging", "clock", "decode_ms", "decoder", "dropped", "fps", "host_ms", "interactive", "lost", "need_ms", "out", "power_save", "shown_seq", "sync_err_ms", "thermal", "thermal_headroom", "video_hold_ms"]
+    private static let known: Set<String> = ["audio", "audio_after_video_ms", "audio_latency_ms", "battery", "charging", "clock", "decode_ms", "decoder", "dropped", "fps", "host_ms", "interactive", "lost", "need_ms", "out", "power_save", "shown_seq", "sync_err_ms", "thermal", "thermal_headroom", "video_hold_ms"]
 
     public var dictionary: [String: JSONValue] {
         var d = extra
+        if let v = audio { d["audio"] = .object(v) }
+        if let v = audio_after_video_ms { d["audio_after_video_ms"] = .int(v) }
         if let v = audio_latency_ms { d["audio_latency_ms"] = .int(v) }
         if let v = battery { d["battery"] = .int(v) }
         if let v = charging { d["charging"] = .bool(v) }
@@ -3131,6 +3183,8 @@ public struct StatsPayload: Codable, Sendable, Equatable {
         let c = try decoder.singleValueContainer()
         let d = try c.decode([String: JSONValue].self)
         self.extra = d.filter { !Self.known.contains($0.key) && $0.key != "t" }
+        self.audio = d["audio"]?.decode([String: JSONValue].self)
+        self.audio_after_video_ms = d["audio_after_video_ms"]?.decode(Int.self)
         self.audio_latency_ms = d["audio_latency_ms"]?.decode(Int.self)
         self.battery = d["battery"]?.decode(Int.self)
         self.charging = d["charging"]?.decode(Bool.self)

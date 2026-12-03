@@ -33,15 +33,12 @@ public struct PhotoView: Equatable, Sendable {
 
     /// A `photo_view` from the other side; nil for any other message.
     public init?(_ m: Message) {
-        guard case let .unknown(u) = m, u.fields["t"]?.string == "photo_view",
-              let i = u.fields["index"]?.int else { return nil }
-        self.init(index: i, zoom: u.fields["zoom"]?.double ?? 1, cx: u.fields["cx"]?.double ?? 0.5,
-                  cy: u.fields["cy"]?.double ?? 0.5)
+        guard case let .photoView(p) = m, let i = p.index else { return nil }
+        self.init(index: i, zoom: p.zoom ?? 1, cx: p.cx ?? 0.5, cy: p.cy ?? 0.5)
     }
 
     public var message: Message {
-        .unknown(UnknownMessage(fields: ["t": .string("photo_view"), "index": .int(index), "zoom": .double(zoom),
-                                         "cx": .double(cx), "cy": .double(cy)]))
+        .photoView(PhotoViewPayload(cx: cx, cy: cy, index: index, zoom: zoom))
     }
 
     /// Close enough to be the same view (not worth a message).

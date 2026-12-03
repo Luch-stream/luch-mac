@@ -132,7 +132,7 @@ public struct TVShow: Sendable {
             view = .fitted(i)
             tvTurns += 1
             return true
-        case .unknown:
+        case .photoView:
             // The TV's remote zoomed: followed for the photo up only, never said back.
             guard let v = PhotoView(m), let s = step, !s.video, v.index == s.index else { return false }
             view = v.clamped
