@@ -77,6 +77,36 @@ final class PlayoutUnitTests: XCTestCase {
         XCTAssertLessThan(r.thdnDb, -30)
     }
 
+    /// Notes whose period is no whole number of samples: the concealment matches at a fraction of a sample, so the
+    /// tone goes on without a phase step where the made-up frame starts or ends (a whole-sample lag misses by up to
+    /// half a sample: 0.065 rad at 1 kHz). What Linux's sound path test found (luch-linux 7b6bd8c).
+    func testPcmConcealmentMatchesAtAFractionOfASample() {
+        var worst = 0.0
+        for hz in [261.63, 440, 523.25, 997, 1234.5, 1760, 2093] {
+            let codec = PcmCodec()
+            func frame(_ k: Int) -> [UInt8] {
+                (0..<240).flatMap { i -> [UInt8] in
+                    let v = Int16(16384 * sin(2 * Double.pi * hz * Double(k * 240 + i) / 48_000))
+                    let u = UInt16(bitPattern: v)
+                    return [UInt8(u & 0xff), UInt8(u >> 8), UInt8(u & 0xff), UInt8(u >> 8)]
+                }
+            }
+            var out: [Float] = []
+            var left: [Float] = []
+            for k in 0..<40 {
+                let n = k == 20 ? codec.conceal(frames: 240, into: &out) : codec.decode(frame(k), into: &out)
+                left += stride(from: 0, to: n * 2, by: 2).map { out[$0] }
+            }
+            // Against the tone itself: how far the made-up frame and the one after it are from it.
+            let truth = (0..<left.count).map { Float(0.5 * sin(2 * Double.pi * hz * Double($0) / 48_000)) }
+            let error = (4800..<5280).map { Double(abs(left[$0] - truth[$0])) }.max() ?? 1
+            worst = max(worst, error)
+            XCTAssertEqual(Sim.analyse(Array(left[960...]), tone: hz).discontinuities, 0, "\(hz) Hz")
+        }
+        note("concealment: worst error against the tone \(String(format: "%.4f", worst)) of 0.5")
+        XCTAssertLessThan(worst, 0.01, "within 1 % of full scale, in the made-up frame and the next")
+    }
+
     /// The audio thread: an empty ring ramps down from the last sample (no step) and the sound fades back in.
     func testAnEmptyRingFadesInsteadOfClicking() {
         let playout = Playout(codec: PcmCodec())

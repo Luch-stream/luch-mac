@@ -201,7 +201,7 @@ enum Sim {
     }
 
     /// The discontinuity detector and THD+N over 1 ms blocks.
-    static func analyse(_ x: [Float]) -> SimResult {
+    static func analyse(_ x: [Float], tone: Double = Sim.tone) -> SimResult {
         let n = 48
         let w = 2 * Double.pi * tone / rate
         var amps: [Double] = []

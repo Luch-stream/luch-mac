@@ -86,18 +86,38 @@ public final class PeriodConcealer {
         var made = [Float](repeating: 0, count: frames * ch)
         guard have >= 96 else { return made }
         let (period, match) = Self.period(history, frames: have)
+        guard match >= 0.5 else {
+            // Nothing repeats: the last 5 ms played backwards fade away, which at least starts where it ended.
+            for f in 0..<frames {
+                let fade = Self.gain(at: run + f) * max(0, 1 - Float(f) / 240)
+                guard fade > 0 else { break }
+                let src = max(0, have - 1 - (f % min(240, have)))
+                for c in 0..<ch { made[f * ch + c] = history[src * ch + c] * fade }
+            }
+            return made
+        }
+        // The history and its continuation as one signal, each new sample the one a period before it. The period is
+        // a fraction of a sample long, so that point is between samples: Catmull-Rom between the four around it.
+        var signal = history
+        signal.reserveCapacity((have + frames) * ch)
+        for f in 0..<frames {
+            let x = Double(have + f) - period
+            let j = Int(x.rounded(.down))
+            let t = Float(x - Double(j))
+            let newest = have + f - 1
+            for c in 0..<ch {
+                let p0 = signal[max(0, j - 1) * ch + c], p1 = signal[j * ch + c]
+                let p2 = signal[min(newest, j + 1) * ch + c], p3 = signal[min(newest, j + 2) * ch + c]
+                let a = -0.5 * p0 + 1.5 * p1 - 1.5 * p2 + 0.5 * p3
+                let b = p0 - 2.5 * p1 + 2 * p2 - 0.5 * p3
+                let d = -0.5 * p0 + 0.5 * p2
+                signal.append(p1 + t * (d + t * (b + t * a)))
+            }
+        }
         for f in 0..<frames {
             let gain = Self.gain(at: run + f)
             guard gain > 0 else { break }
-            let src: Int
-            if match >= 0.5 {
-                src = have - period + (f % period)
-            } else {
-                // Nothing repeats: the last 5 ms played backwards fade away, which at least starts where it ended.
-                src = max(0, have - 1 - (f % min(240, have)))
-            }
-            let fade = match >= 0.5 ? gain : gain * max(0, 1 - Float(f) / 240)
-            for c in 0..<ch { made[f * ch + c] = history[src * ch + c] * fade }
+            for c in 0..<ch { made[f * ch + c] = signal[(have + f) * ch + c] * gain }
         }
         return made
     }
@@ -108,8 +128,10 @@ public final class PeriodConcealer {
     }
 
     /// The period of the history's end, 1 to 15 ms, and how well it matches (normalised correlation of the left
-    /// channel). The longest of the near-best is taken: several periods of a tone repeat with less phase error.
-    static func period(_ h: [Float], frames: Int) -> (Int, Float) {
+    /// channel). The longest of the near-best is taken: several periods of a tone repeat with less phase error. It
+    /// is found to a fraction of a sample from the peak's neighbours: a whole number of samples is a whole number of
+    /// periods of hardly any note (997 Hz is 48.14 samples), and what it misses by is a phase step at the splice.
+    static func period(_ h: [Float], frames: Int) -> (Double, Float) {
         let window = min(240, frames / 2)
         let end = frames
         var scores: [(Int, Float)] = []
@@ -129,12 +151,19 @@ public final class PeriodConcealer {
         }
         guard best > 0 else { return (240, 0) }
         // Among lags within 0.1 % of the best, the longest that is still a local peak.
-        var chosen = (240, best)
+        var chosen = (Double(240), best)
         for i in scores.indices where scores[i].1 >= best - 0.001 {
             let s = scores[i].1
             let left = i > 0 ? scores[i - 1].1 : -1
             let right = i + 1 < scores.count ? scores[i + 1].1 : -1
-            if s >= left, s >= right { chosen = (scores[i].0, s) }
+            guard s >= left, s >= right else { continue }
+            // The parabola through the peak and its neighbours: its top is the lag to a fraction of a sample.
+            var fraction = 0.0
+            if i > 0, i + 1 < scores.count {
+                let curve = Double(left - 2 * s + right)
+                if curve < 0 { fraction = max(-0.5, min(0.5, 0.5 * Double(left - right) / curve)) }
+            }
+            chosen = (Double(scores[i].0) + fraction, s)
         }
         return chosen
     }
