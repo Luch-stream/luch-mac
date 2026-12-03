@@ -499,6 +499,63 @@ final class MiracastSessionTests: XCTestCase {
         }
     }
 
+    func testTheRightPinOpensASealedSession() throws {
+        for askCert in [false, true] {
+            let sink = try FakeMiceSink(.init(agent: "SVDTZ6_5/SEC-UIBC3", caps: Sinks.samsung, pin: true,
+                                              askCert: askCert))
+            var asked: [String] = []
+            var d = sink.device
+            d.id = "miracast:pin-\(askCert)"
+            let link = try MiracastLink.open(d, want: want, sourceName: "Office PC",
+                                             askPIN: { asked.append($0); return "1234 5678" }, env: [:])
+            XCTAssertEqual(asked, ["Living room TV"])
+            sink.read {
+                XCTAssertEqual($0.refusedPlain, 1, "a plain invitation first, closed")
+                XCTAssertEqual($0.pinChecks, [true])
+                XCTAssertTrue($0.sealed)
+                XCTAssertEqual($0.problems, [])
+                XCTAssertEqual(Mice.fromUTF16($0.sourceReady!.tlv(Mice.tlvFriendlyName)!), "Office PC")
+            }
+            XCTAssertNotNil(link.mice.dtls)
+            feed(link, frames: 10)
+            XCTAssertTrue(soon { sink.ts.read { $0.videoPES.count >= 9 } })
+            link.stop()
+            XCTAssertTrue(soon { sink.read { $0.stopProjection } }, "STOP_PROJECTION sealed, and opened by the sink")
+        }
+    }
+
+    func testAWrongPinIsRefusedAndTheNextMirrorAsksAtOnce() throws {
+        let sink = try FakeMiceSink(.init(agent: "", caps: Sinks.roku, pin: true))
+        var d = sink.device
+        d.id = "miracast:pin-wrong"
+        XCTAssertThrowsError(try MiracastLink.open(d, want: want, sourceName: "Office PC",
+                                                   askPIN: { _ in "87654321" }, env: [:])) { e in
+            XCTAssertTrue(e.localizedDescription.contains("wrong PIN"), e.localizedDescription)
+        }
+        XCTAssertTrue(soon { sink.read { $0.pinChecks == [false] } })
+        // The sink is known to want a PIN now: no plain invitation the second time.
+        let link = try MiracastLink.open(d, want: want, sourceName: "Office PC", askPIN: { _ in "12345678" }, env: [:])
+        sink.read {
+            XCTAssertEqual($0.refusedPlain, 1)
+            XCTAssertEqual($0.pinChecks, [false, true])
+        }
+        link.stop()
+    }
+
+    func testAPinNotTypedOrNotEightDigitsEndsIt() throws {
+        let sink = try FakeMiceSink(.init(agent: "", caps: Sinks.roku, pin: true))
+        var d = sink.device
+        d.id = "miracast:pin-none"
+        XCTAssertThrowsError(try MiracastLink.open(d, want: want, sourceName: "Office PC", askPIN: { _ in nil },
+                                                   env: [:])) { e in
+            XCTAssertTrue(e.localizedDescription.contains("no PIN was entered"), e.localizedDescription)
+        }
+        XCTAssertThrowsError(try MiracastLink.open(d, want: want, sourceName: "Office PC", askPIN: { _ in "1234" },
+                                                   env: [:])) { e in
+            XCTAssertTrue(e.localizedDescription.contains("8 digits"), e.localizedDescription)
+        }
+    }
+
     func testSinkNeverConnects() throws {
         let sink = try FakeMiceSink(.init(agent: "", caps: Sinks.roku, silent: true))
         XCTAssertThrowsError(try open(sink, wait: 0.5)) { e in

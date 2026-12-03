@@ -24,8 +24,12 @@ final class FakeMiceSink: @unchecked Sendable {
         var refusesUnknown = false
         /// Answers our M16 with 406.
         var refusesKeepalive = false
-        /// Asks for a PIN: closes the MICE connection after a plain SOURCE_READY.
+        /// Asks for a PIN: closes the MICE connection after a plain SOURCE_READY, and takes the secure way with
+        /// `pinCode` (shown on its screen) after SESSION_REQUEST.
         var pin = false
+        var pinCode = "12345678"
+        /// Asks for the source's certificate in the DTLS handshake.
+        var askCert = false
         /// Takes SOURCE_READY and never connects.
         var silent = false
         /// Sends `wfd_sec_view_mode: multi` after PLAY, as a Samsung in Multi View.
@@ -41,11 +45,16 @@ final class FakeMiceSink: @unchecked Sendable {
     let rtp: UDPSocket
     private let lock = NSLock()
     private var cmds: [Cmd] = []
-    private var miceConn: TCPConn?
+    private var miceLink: MiceLink?
 
     // What the sink saw, read by the tests under `lock`.
     private(set) var sourceReady: Mice.Msg?
     private(set) var miceGot: [UInt8] = []
+    /// Plain SOURCE_READYs closed for want of a PIN; each PIN_CHALLENGE checked, right or not.
+    private(set) var refusedPlain = 0
+    private(set) var pinChecks: [Bool] = []
+    /// SOURCE_READY came sealed, after the PIN.
+    private(set) var sealed = false
     private(set) var m3Asks: [[String]] = []
     private(set) var m4: WFD.Params?
     private(set) var m4Problems: [String] = []
@@ -80,17 +89,35 @@ final class FakeMiceSink: @unchecked Sendable {
     private func note(_ s: String) { lock.withLock { problems.append(s) } }
 
     private func runMice() {
-        guard let c = mice.accept(timeout: 10) else { return }
-        lock.withLock { miceConn = c }
-        let link = MiceLink(c)
-        guard case .msg(let m) = link.recv(timeout: 5) else { return note("no SOURCE_READY") }
-        lock.withLock { sourceReady = m }
-        if profile.pin {
-            c.close()
-            return
+        var first: Mice.Msg
+        var link: MiceLink
+        while true {
+            guard let c = mice.accept(timeout: 10) else { return }
+            link = MiceLink(c)
+            lock.withLock { miceLink = link }
+            guard case .msg(let m) = link.recv(timeout: 5) else { return note("no first MICE message") }
+            first = m
+            guard profile.pin else { break }
+            if m.command == Mice.sourceReady {
+                lock.withLock { refusedPlain += 1 }
+                c.close()
+                continue
+            }
+            guard m.command == Mice.sessionRequest, m.tlv(Mice.tlvSecurityOptions) == [Mice.optDTLS | Mice.optPIN] else {
+                return note("no SESSION_REQUEST for a PIN")
+            }
+            guard secure(link), case .msg(let ready) = link.recv(timeout: 5) else {
+                c.close()
+                continue
+            }
+            lock.withLock { sealed = true }
+            first = ready
+            break
         }
+        guard first.command == Mice.sourceReady else { return note("no SOURCE_READY") }
+        lock.withLock { sourceReady = first }
         if profile.silent { return }
-        guard let pb = m.tlv(Mice.tlvRTSPPort), pb.count == 2 else { return note("no RTSP port") }
+        guard let pb = first.tlv(Mice.tlvRTSPPort), pb.count == 2 else { return note("no RTSP port") }
         let port = UInt16(pb[0]) << 8 | UInt16(pb[1])
         Thread.detachNewThread { [self] in runRTSP(port) }
         while true {
@@ -101,6 +128,41 @@ final class FakeMiceSink: @unchecked Sendable {
             case .timeout: break
             }
         }
+    }
+
+    /// The sink's half of the secure way: the DTLS handshake, then the source's PIN_CHALLENGE checked against the PIN
+    /// on screen and answered with ours. False when the PIN was wrong (or anything broke).
+    private func secure(_ link: MiceLink) -> Bool {
+        let server = DTLSServer(askCert: profile.askCert)
+        while true {
+            guard case .msg(let m) = link.recv(timeout: 5), m.command == Mice.securityHandshake,
+                  let token = m.tlv(Mice.tlvSecurityToken) else {
+                note("no SECURITY_HANDSHAKE")
+                return false
+            }
+            do {
+                let (out, done) = try server.handle(token)
+                for d in out { _ = link.send(Mice.securityHandshake(token: d, id: [])) }
+                if let done {
+                    link.dtls = done
+                    break
+                }
+            } catch {
+                note("DTLS: \(error)")
+                return false
+            }
+        }
+        guard case .msg(let ch) = link.recv(timeout: 5), ch.command == Mice.pinChallenge else {
+            note("no sealed PIN_CHALLENGE")
+            return false
+        }
+        let peer = link.conn.peer?.host ?? "", local = link.conn.local?.host ?? ""
+        let ok = ch.tlv(Mice.tlvPinChallenge) == Mice.pinHash(profile.pinCode, sender: peer)
+        lock.withLock { pinChecks.append(ok) }
+        var tlvs: [(UInt8, [UInt8])] = [(Mice.tlvPinResponseReason, [ok ? Mice.pinAccepted : Mice.pinWrong])]
+        if ok { tlvs.insert((Mice.tlvPinChallenge, Mice.pinHash(profile.pinCode, sender: local)), at: 0) }
+        _ = link.send(Mice.Msg(command: Mice.pinResponse, tlvs: tlvs))
+        return ok
     }
 
     private func runRTP() {
@@ -266,7 +328,7 @@ final class FakeMiceSink: @unchecked Sendable {
                     _ = request(.request("TEARDOWN", "rtsp://127.0.0.1/wfd1.0/streamid=0"))
                 case .stopProjection:
                     let m = Mice.stopProjection(name: "Living room TV", id: [UInt8](repeating: 7, count: 16))
-                    _ = lock.withLock { miceConn }?.write(Data(m.bytes))
+                    _ = lock.withLock { miceLink }?.send(m)
                 }
             }
             guard let m = next(0.05) else {
