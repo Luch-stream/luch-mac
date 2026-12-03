@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import AppKit
+import XCTest
+import LuchNet
+import LuchTV
+import LuchWays
+@testable import LuchApp
+
+final class WaysTests: XCTestCase {
+    func testTheWordsCoverEveryWayAndBadgeInBothLanguages() {
+        for way in Way.allCases {
+            XCTAssertFalse(Ways.name(way).isEmpty)
+            XCTAssertFalse(Ways.line(way, .ru).isEmpty)
+            XCTAssertNotEqual(Ways.line(way, .en), Ways.line(way, .ru), way.rawValue)
+            XCTAssertNotNil(Ways.shapes(way.icon), way.icon)
+        }
+        for b in Badge.allCases {
+            XCTAssertFalse(Ways.badgeName(b, .ru).isEmpty)
+            XCTAssertNotNil(Ways.shapes(b.icon), b.icon)
+        }
+        XCTAssertEqual(Set(Ways.iconNames), Set(Way.allCases.map(\.icon) + Badge.allCases.map(\.icon)))
+        XCTAssertEqual(Ways.word("via", way: .cast), "via Google Cast")
+        XCTAssertEqual(Ways.word("via", way: .luch, .ru), "через Луч")
+        XCTAssertEqual(Ways.greyed("mirror", way: .dlna), "DLNA cannot show this screen")
+    }
+
+    func testTheKindAndIdTellTheWay() {
+        XCTAssertEqual(Way.of(kind: "luch", id: "3f0c2a8e"), .luch)
+        XCTAssertEqual(Way.of(kind: "luch", id: "web-1b2c"), .browser)
+        XCTAssertEqual(Way.of(kind: "cast", id: "cast:1c4f"), .cast)
+        XCTAssertEqual(Way.of(kind: "miracast", id: "miracast:aa"), .miracast)
+        XCTAssertEqual(Way.of(kind: "miracast", id: "mice:aa"), .mice)
+        XCTAssertEqual(Way.of(kind: "miracast", id: "x", via: "mice"), .mice)
+        XCTAssertNil(Way.of(kind: "roku", id: "roku:1"))
+    }
+
+    func testBadgesSayWhatTheWayCan() {
+        XCTAssertEqual(Ways.badges(.luch, can: TVKind.luch.can), [.fast, .mirror, .media])
+        XCTAssertEqual(Ways.badges(.browser), [.mirror, .media], "a browser is no faster than its page")
+        XCTAssertEqual(Ways.badges(.cast, can: TVKind.cast.can), [.media])
+        XCTAssertEqual(Ways.badges(.cast, can: ["mirror", "media"]), [.mirror, .media])
+        XCTAssertEqual(Ways.badges(.miracast), [.mirror])
+        XCTAssertEqual(Ways.badges(.airplay, can: ["audio", "volume"], screen: false), [.audio, .speaker])
+        XCTAssertEqual(Ways.badges(.dlna, can: TVKind.dlna.can), [.media])
+    }
+
+    func testALineWithoutTheScreenWhenTheWayCannotShowIt() {
+        XCTAssertTrue(Ways.line(.cast, can: ["media"]).contains("videos and photos"))
+        XCTAssertTrue(Ways.line(.cast, can: ["mirror", "media"]).contains("screen ~150 ms"))
+        XCTAssertTrue(Ways.line(.dlna, can: ["media"]).contains("seconds late"), "DLNA has one line only")
+    }
+
+    func testTheIconsFitTheirBox() {
+        for name in Ways.iconNames {
+            for s in Ways.shapes(name)! {
+                let box = s.path.boundingBoxOfPath
+                XCTAssertFalse(box.isEmpty, name)
+                XCTAssertTrue(CGRect(x: 0, y: 0, width: 16, height: 16).insetBy(dx: -0.01, dy: -0.01).contains(box),
+                              "\(name): \(box)")
+            }
+            let image = Ways.image(name)!
+            XCTAssertTrue(image.isTemplate, name)
+            XCTAssertNotNil(image.cgImage(forProposedRect: nil, context: nil, hints: nil), name)
+        }
+    }
+
+    // MARK: - the menu
+
+    let tv = Receiver(id: "3f0c2a8e", name: "Living room TV", model: "Android TV", address: "192.168.1.41",
+                      interfaceName: "en0", interfaceIndex: 4, port: 47800, service: "luch")
+    var group: [Entry] {
+        [Entry(kind: .luch, id: "3f0c2a8e", name: "Living room TV", model: "Android TV", address: "192.168.1.41",
+               port: 47800),
+         Entry(kind: .cast, id: "cast:1c4f", name: "Living room TV", model: "Chromecast", address: "192.168.1.41",
+               port: 8009),
+         Entry(kind: .dlna, id: "dlna:5f1c", name: "Living room TV", model: "", address: "192.168.1.41", port: 9197)]
+    }
+
+    func testARowShowsTheBestWayUntilAnotherIsPicked() {
+        let auto = WayRow.of(tv, group: group, picked: nil)
+        XCTAssertEqual(auto.way, .luch)
+        XCTAssertEqual(auto.badges, [.fast, .mirror, .media])
+        XCTAssertEqual(auto.choices.map(\.way), [.luch, .cast, .dlna])
+        XCTAssertEqual(auto.choices.map(\.automatic), [true, false, false])
+
+        let cast = WayRow.of(tv, group: group, picked: "cast")
+        XCTAssertEqual(cast.way, .cast)
+        XCTAssertEqual(cast.badges, [.media])
+        XCTAssertEqual(cast.line, Ways.line(.cast, can: ["media"]))
+        XCTAssertEqual(cast.choices.map(\.picked), [false, true, false])
+
+        XCTAssertEqual(WayRow.of(tv, group: group, picked: "airplay").way, .luch, "a way this TV has not: the best")
+        let web = Receiver(id: "web-1b2c", name: "Browser", model: "", address: "192.168.1.9", interfaceName: "",
+                           interfaceIndex: 0, port: 0, service: "web")
+        XCTAssertEqual(WayRow.of(web, group: nil, picked: nil).way, .browser)
+        let lone = Receiver(id: "dlna:5f1c", name: "Bedroom TV", model: "", address: "192.168.1.50",
+                            interfaceName: "", interfaceIndex: 0, port: 9197, service: "dlna")
+        XCTAssertEqual(WayRow.of(lone, group: nil, picked: nil).way, .dlna)
+    }
+
+    func testOtherWaysListsEveryWayWithItsLineTheAutomaticOneMarked() {
+        var picked: [String?] = []
+        let item = WayMenu.otherWays(WayRow.of(tv, group: group, picked: nil)) { picked.append($0) }!
+        XCTAssertEqual(item.title, "Other ways…")
+        let ways = item.submenu!.items.filter { $0.isEnabled }
+        XCTAssertEqual(ways.map { $0.title.components(separatedBy: "\n")[0] }, ["Luch (automatic)", "Google Cast", "DLNA"])
+        XCTAssertEqual(ways.map(\.state), [.on, .off, .off])
+        XCTAssertTrue(ways[1].attributedTitle!.string.contains("Chromecast, Google TV"))
+        XCTAssertNotNil(ways[1].image)
+        for w in ways { (w.target as? MenuAction)?.fire() }
+        XCTAssertEqual(picked, [nil, "cast", "dlna"], "the automatic one forgets a pick")
+
+        let castPicked = WayMenu.otherWays(WayRow.of(tv, group: group, picked: "cast")) { _ in }!
+        XCTAssertEqual(castPicked.submenu!.items.filter { $0.isEnabled }.map(\.state), [.off, .on, .off])
+        XCTAssertNil(WayMenu.otherWays(WayRow.of(tv, group: Array(group.prefix(1)), picked: nil)) { _ in },
+                     "one way: nothing to choose")
+    }
+
+    func testAPickedWayGoesWithACast() {
+        let picks = WayPicks()
+        let cast: [String: Any] = ["cmd": "cast", "items": ["/tmp/film.mp4"]]
+        XCTAssertNil(picks.apply(cast, row: "3f0c2a8e")["options"])
+        picks["3f0c2a8e"] = "dlna"
+        XCTAssertEqual((picks.apply(cast, row: "3f0c2a8e")["options"] as? [String: Any])?["transport"] as? String,
+                       "dlna")
+        XCTAssertNil(picks.apply(["cmd": "media_cmd"], row: "3f0c2a8e")["options"], "only a cast")
+        let own: [String: Any] = ["cmd": "cast", "options": ["transport": "luch"]]
+        XCTAssertEqual((picks.apply(own, row: "3f0c2a8e")["options"] as? [String: Any])?["transport"] as? String,
+                       "luch", "a transport already asked for stays")
+    }
+
+    // MARK: - pictures
+
+    /// The rows and "Other ways…" as the menu draws them, light and dark, saved when LUCH_SHOTS names a folder.
+    @MainActor
+    func testScreenshots() throws {
+        guard let dir = ProcessInfo.processInfo.environment["LUCH_SHOTS"] else {
+            throw XCTSkip("LUCH_SHOTS not set")
+        }
+        let rows: [(Receiver, [Entry]?, String?)] = [
+            (tv, group, nil),
+            (Receiver(id: "cast:9a", name: "Bedroom Chromecast", model: "Chromecast", address: "192.168.1.42",
+                      interfaceName: "", interfaceIndex: 0, port: 8009, service: "cast"), nil, nil),
+            (Receiver(id: "dlna:77", name: "Kitchen TV", model: "", address: "192.168.1.43", interfaceName: "",
+                      interfaceIndex: 0, port: 9197, service: "dlna"), nil, nil),
+            (Receiver(id: "web-1b2c", name: "Browser on the TV", model: "", address: "192.168.1.44",
+                      interfaceName: "", interfaceIndex: 0, port: 0, service: "web"), nil, nil),
+        ]
+        var main: [NSMenuItem] = []
+        for (r, g, p) in rows {
+            let item = NSMenuItem(title: r.name, action: nil, keyEquivalent: "")
+            let row = WayRow.of(r, group: g, picked: p)
+            item.image = Ways.image(row.way.icon)
+            item.attributedTitle = WayMenu.title(r.name, badges: row.badges)
+            main.append(item)
+        }
+        let row = WayRow.of(tv, group: group, picked: nil)
+        let sub: [NSMenuItem] = [WayMenu.header(row), .separator(), NSMenuItem(title: "Mirror Screen", action: nil, keyEquivalent: ""),
+                   .separator()] + WayMenu.otherWays(row) { _ in }!.submenu!.items
+        for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+            try MenuPicture.save(main, to: "\(dir)/mac-menu-rows-\(name).png", appearance: appearance)
+            try MenuPicture.save(sub, to: "\(dir)/mac-menu-other-ways-\(name).png", appearance: appearance)
+        }
+    }
+}
+
+/// Draws menu items the way a menu lays them out (tick, icon, title), for a picture: a real NSMenu draws only on
+/// screen.
+@MainActor
+enum MenuPicture {
+    static func save(_ items: [NSMenuItem], to path: String, appearance: NSAppearance.Name) throws {
+        let width: CGFloat = 470
+        let heights: [CGFloat] = items.map { $0.isSeparatorItem ? 11 : ($0.attributedTitle?.string.contains("\n") == true ? 38 : 22) }
+        let height = heights.reduce(10, +)
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        view.appearance = NSAppearance(named: appearance)
+        view.wantsLayer = true
+        view.layer?.cornerRadius = 8
+        view.layer?.backgroundColor = (appearance == .darkAqua ? NSColor(white: 0.17, alpha: 1)
+            : NSColor(white: 0.96, alpha: 1)).cgColor
+        var y = height - 5
+        for (item, h) in zip(items, heights) {
+            y -= CGFloat(h)
+            if item.isSeparatorItem {
+                let line = NSBox(frame: NSRect(x: 12, y: y + 5, width: width - 24, height: 1))
+                line.boxType = .separator
+                view.addSubview(line)
+                continue
+            }
+            if item.state == .on {
+                let tick = NSImageView(frame: NSRect(x: 8, y: y + (CGFloat(h) - 14) / 2, width: 14, height: 14))
+                tick.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: nil)
+                tick.contentTintColor = .labelColor
+                view.addSubview(tick)
+            }
+            if let image = item.image {
+                let icon = NSImageView(frame: NSRect(x: 26, y: y + (CGFloat(h) - 16) / 2, width: 16, height: 16))
+                icon.image = image
+                icon.contentTintColor = item.isEnabled ? .labelColor : .secondaryLabelColor
+                view.addSubview(icon)
+            }
+            let text = NSTextField(labelWithAttributedString: item.attributedTitle ?? NSAttributedString(
+                string: item.title, attributes: [.font: NSFont.menuFont(ofSize: 0),
+                                                 .foregroundColor: item.isEnabled ? NSColor.labelColor
+                                                     : NSColor.secondaryLabelColor]))
+            text.frame = NSRect(x: 48, y: y + 2, width: width - 56, height: CGFloat(h) - 4)
+            view.addSubview(text)
+        }
+        let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+        view.appearance!.performAsCurrentDrawingAppearance { view.cacheDisplay(in: view.bounds, to: rep) }
+        let png = rep.representation(using: .png, properties: [:])!
+        try png.write(to: URL(fileURLWithPath: path))
+    }
+}

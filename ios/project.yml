@@ -37,6 +37,8 @@ targets:
         product: LuchProto
       - package: Luch
         product: LuchPlayout
+      - package: Luch
+        product: LuchWays
       - target: LuchBroadcast
         embed: true
     info:

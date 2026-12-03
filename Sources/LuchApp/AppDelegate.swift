@@ -432,11 +432,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         }
         for receiver in receivers {
             let item = NSMenuItem(title: receiver.name, action: nil, keyEquivalent: "")
-            let luch = TVKind.of(receiver.id) == .luch
-            item.submenu = receiver.service == "web" ? webBrowserMenu(receiver) : luch ? receiverMenu(receiver) : tvMenu(receiver)
+            // The menu follows the way in use: a Luch receiver's, or a TV's without Luch when that way is taken.
+            let way = wayRow(receiver)
+            let sub = receiver.service == "web" ? webBrowserMenu(receiver)
+                : way.way == .luch ? receiverMenu(receiver) : tvMenu(receiver)
+            decorate(item, for: receiver, menu: sub, row: way)
+            item.submenu = sub
             if caster.existing(receiver.id)?.showing != nil || currentReceiverID == receiver.id
                 || caster.tvs.session(receiver.id) != nil { item.state = .on }
-            item.image = NSImage(systemSymbolName: receiver.service == "web" ? "globe" : "tv", accessibilityDescription: nil)
             menu.addItem(item)
         }
         finding.addMenu(to: menu, online: receivers)
@@ -1082,7 +1085,8 @@ extension AppDelegate {
     func send(_ request: [String: Any], to r: Receiver) {
         // A retry after pairing sends the same request again: it is handed over (a dictionary is not Sendable).
         let asked = Handoff<[String: Any]>()
-        asked.set(request)
+        // A way picked by hand in "Other ways…" goes with every cast to this row.
+        asked.set(WayPicks.shared.apply(request, row: r.id))
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self, let request = asked.value else { return }
             let response = self.caster.run(request, on: r)
