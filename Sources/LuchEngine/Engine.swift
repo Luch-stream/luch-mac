@@ -234,6 +234,8 @@ public final class Engine: @unchecked Sendable {
     public var terminateOnStop = false
     /// Set by `run()` only: the engine then owns the main run loop and may stop it.
     public var ownsRunLoop = false
+    /// Set by `stop` when `run()` owns the run loop: its loop ends.
+    private var runLoopDone = false
     public private(set) var streaming = false
     public private(set) var lastStats: SessionStats?
     public private(set) var plan: CodecPlan?
@@ -600,7 +602,15 @@ public final class Engine: @unchecked Sendable {
         sigint.setEventHandler { [weak self] in Task { await self?.stop(reason: "SIGINT") } }
         sigint.resume()
         stopAfter(seconds: options.seconds)
-        RunLoop.main.run()
+        // A run loop with no source returns at once, and a session may put none on the main one (sound only from the
+        // synthetic tone): the CLI then exited the moment the sound began. A timer that never fires keeps it, and the
+        // loop goes round until `stop` says it is over (CFRunLoopStop ends one round, not `RunLoop.run()`).
+        let keep = Timer(timeInterval: 86_400, repeats: true) { _ in }
+        RunLoop.main.add(keep, forMode: .default)
+        while !runLoopDone {
+            _ = RunLoop.main.run(mode: .default, before: .distantFuture)
+        }
+        keep.invalidate()
         sigint.cancel()
     }
 
@@ -631,7 +641,10 @@ public final class Engine: @unchecked Sendable {
         log("done")
         onStopped?(reason)
         if terminateOnStop { exit(0) }
-        if ownsRunLoop { CFRunLoopStop(CFRunLoopGetMain()) }
+        if ownsRunLoop {
+            runLoopDone = true
+            CFRunLoopStop(CFRunLoopGetMain())
+        }
     }
 
     /// A control message to the receiver of the running session: the latency lab's flag, an offset, and pointer, ink
