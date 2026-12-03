@@ -68,6 +68,7 @@ struct AssetImage: View {
         }
         .onAppear(perform: load)
         .onChange(of: asset.localIdentifier) { _, _ in load() }
+        .onChange(of: size) { _, _ in load() }
         .onDisappear {
             if let request { Thumbs.shared.manager.cancelImageRequest(request) }
             request = nil

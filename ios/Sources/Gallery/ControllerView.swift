@@ -1,7 +1,7 @@
 // The remote of what the phone shows on the TV, full screen: swipe the pages and the TV turns with them (and they
 // turn when the TV's remote does); a video gets its controls: play and pause, a scrubber, ±10 s, speed, the sound
-// track and subtitles, all as media_cmd to the TV, which owns the playback. The protocol has no zoom, so a pinch
-// changes nothing on the TV and the pages do not pretend it does.
+// track and subtitles, all as media_cmd to the TV, which owns the playback. The photo up zooms on both (ZoomablePhoto),
+// and the pages stay put while it is zoomed.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import LuchGallery
 import LuchProto
@@ -12,6 +12,8 @@ struct ControllerView: View {
     @Bindable var remote: GalleryRemote
     @State private var page: Int?
     @State private var scrubbing: Double?
+    /// The photo up is zoomed in: a drag moves within it, not to the next page.
+    @State private var zoomed = false
     @Environment(\.displayScale) private var scale
     @Environment(\.horizontalSizeClass) private var sizeClass
 
@@ -36,6 +38,7 @@ struct ControllerView: View {
         .onChange(of: remote.position) { _, p in
             // The TV turned (its remote, the slideshow): the pages follow.
             if page != p { withAnimation(.snappy) { page = p } }
+            zoomed = false
         }
     }
 
@@ -53,6 +56,7 @@ struct ControllerView: View {
             .scrollTargetLayout()
         }
         .scrollTargetBehavior(.paging)
+        .scrollDisabled(zoomed)
         .scrollIndicators(.hidden)
         .scrollPosition(id: $page)
         .onScrollPhaseChange { _, phase in
@@ -62,7 +66,19 @@ struct ControllerView: View {
         .ignoresSafeArea()
     }
 
+    @ViewBuilder
     private func pageView(_ a: PHAsset, size: CGSize) -> some View {
+        if let step = remote.show.step, !step.video, remote.upOnTV?.localIdentifier == a.localIdentifier,
+           remote.show.zoomWorks {
+            ZoomablePhoto(asset: a, size: size, index: step.index, tvView: remote.show.view,
+                          tvZooms: remote.show.tvZooms, onChange: { remote.zoom($0) }, zoomed: $zoomed)
+                .id("zoom-\(a.localIdentifier)-\(step.positions.first ?? 0)")
+        } else {
+            plainPage(a, size: size)
+        }
+    }
+
+    private func plainPage(_ a: PHAsset, size: CGSize) -> some View {
         AssetImage(asset: a, size: CGSize(width: size.width * scale, height: size.height * scale),
                    contentMode: .aspectFit)
             .frame(width: size.width, height: size.height)
@@ -151,7 +167,7 @@ struct ControllerView: View {
                 .disabled(remote.position == 0)
                 .accessibilityLabel("Предыдущее")
             Spacer()
-            Text("\(remote.position + 1) из \(remote.assets.count)")
+            Text("\(remote.position + 1) из \(remote.assets.count)" + zoomText)
                 .font(.subheadline.monospacedDigit())
                 .foregroundStyle(LuchStyle.secondaryText)
             Spacer()
@@ -178,6 +194,13 @@ struct ControllerView: View {
         }
         .font(.title3)
         .foregroundStyle(LuchStyle.primaryText)
+    }
+
+    /// " · 3×" while the photo up is zoomed in (on the phone or with the TV's remote).
+    private var zoomText: String {
+        guard let v = remote.show.view, !v.isFitted, remote.upOnTV?.localIdentifier == remote.current?.localIdentifier
+        else { return "" }
+        return " · " + Self.rate((v.zoom * 10).rounded() / 10)
     }
 
     private var videoControls: some View {

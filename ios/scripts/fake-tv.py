@@ -2,7 +2,9 @@
 # A test receiver on loopback for the simulator (PROTOCOL.md 3, 4a, 4b): the plain port, a welcome that shows photos
 # and plays media, and it fetches what it is given the way a TV does: each photo with HTTP/1.0 GET, a video with
 # Range requests. What it fetched is written to the log (status, type, size, SHA-256), the proof that the phone served
-# the original file. Run: fake-tv.py PORT LOG; launch the app with `-luchFakeTV 127.0.0.1:PORT`.
+# the original file. Run: fake-tv.py PORT LOG [--zoom|--no-zoom]; launch the app with `-luchFakeTV 127.0.0.1:PORT`.
+# --zoom: two seconds after a photo the "remote" zooms into it (photo_view), which the phone follows; --no-zoom: an
+# older receiver, photo_view answered unknown.
 # SPDX-License-Identifier: GPL-3.0-or-later
 import hashlib
 import json
@@ -13,6 +15,7 @@ import time
 import urllib.parse
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 47999
+FLAGS = set(sys.argv[3:])
 LOG = open(sys.argv[2] if len(sys.argv) > 2 else "/dev/stdout", "a", buffering=1)
 
 WELCOME = {
@@ -22,6 +25,8 @@ WELCOME = {
                      "video/avc": {"max": "3840x2160", "2160p30": True, "2160p60": False, "10bit": False}},
            "display": {"hdr": True, "type": "tv"}},
     "media_types": ["video/mp4", "video/quicktime"],
+    # A receiver that reads no HEIF: the phone sends its HEICs as JPEG.
+    "image_types": ["image/jpeg", "image/png", "image/webp", "image/gif", "image/bmp"],
 }
 
 
@@ -97,9 +102,17 @@ class Session:
         elif t == "photo":
             self.photos = [i["url"] for i in m["items"]]
             self.say({"t": "photo_ready"})
-            threading.Thread(target=fetch, args=(self.photos[m.get("index", 0)],), daemon=True).start()
+            self.up = m.get("index", 0)
+            threading.Thread(target=fetch, args=(self.photos[self.up],), daemon=True).start()
+            if "--zoom" in FLAGS:
+                up = self.up
+                threading.Timer(2, lambda: self.say({"t": "photo_view", "index": up, "zoom": 3,
+                                                     "cx": 0.62, "cy": 0.4})).start()
+        elif t == "photo_view" and "--no-zoom" in FLAGS:
+            self.say({"t": "error", "code": "unknown", "for": "photo_view"})
         elif t == "photo_index":
             i = m.get("index", 0)
+            self.up = i
             if 0 <= i < len(self.photos):
                 threading.Thread(target=fetch, args=(self.photos[i],), daemon=True).start()
         elif t == "media":

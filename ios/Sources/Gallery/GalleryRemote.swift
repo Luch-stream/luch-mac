@@ -38,6 +38,8 @@ final class GalleryRemote {
     private var retryAfterPairing: Int?
     private var ticker: Task<Void, Never>?
     private var client: String?
+    private var zoomOut: Message?
+    private var zoomSending = false
 
     /// At most this many items around the tapped one go into the pager (and the TV's lists come from them).
     static let window = 1000
@@ -185,6 +187,22 @@ final class GalleryRemote {
     }
 
     // MARK: - controls
+
+    /// The person pinched, dragged or double-tapped the photo up: the TV looks at the same part. Sent as fast as
+    /// the connection takes them, the last one always (PROTOCOL.md 4a).
+    func zoom(_ v: PhotoView) {
+        guard let m = show.zoomed(v), let s = tvs.session else { return }
+        zoomOut = m
+        guard !zoomSending else { return }
+        zoomSending = true
+        Task {
+            while let next = zoomOut {
+                zoomOut = nil
+                await s.send(next)
+            }
+            zoomSending = false
+        }
+    }
 
     func command(_ c: MediaCmdPayload) {
         guard let s = tvs.session else { return }

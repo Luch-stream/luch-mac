@@ -362,6 +362,7 @@ final class AssetServer: @unchecked Sendable {
         case "image/png": return "PNG"
         case "image/gif": return "GIF"
         case "image/webp": return "WebP"
+        case "image/avif": return "AVIF"
         case "": return (uti ?? "").contains("raw") ? "RAW" : "фото"
         default: return "фото"
         }
