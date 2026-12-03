@@ -111,6 +111,24 @@ final class PlayoutTests: XCTestCase {
         check(pcm) { _, st in XCTAssertEqual(st.repaired, 0, "PCM carries no copies") }
     }
 
+    /// PCM cut from 20 ms buffers goes four 5 ms frames at a time: the first of each four waits 15 ms longer than
+    /// the last, and the sender's timer was up to 9 ms late (as a sound check measured). Before (the target from
+    /// packets one by one, nothing held, half a millisecond to spare) 18 were concealed in 30 s here, about one a
+    /// second on the sound check; now none.
+    func testPcmInFoursIsNotConcealed() {
+        var s = Scenario(name: "PCM four frames at a time, timer up to 9 ms late", seconds: 30, jitterMean: 0.3,
+                         deviceFrames: 128, pcm: true)
+        s.sendEvery = 4
+        s.timerLateMs = 9
+        check(s) { r, st in
+            XCTAssertEqual(st.plc, 0)
+            XCTAssertEqual(st.late, 0)
+            XCTAssertEqual(st.underruns, 0)
+            XCTAssertEqual(r.discontinuities, 0)
+            XCTAssertLessThan(r.latencyP99Ms, 35, "the four's 15 ms and the timer's 9, and not much more")
+        }
+    }
+
     /// A Wi-Fi stall of 150 ms: concealed while it lasts, the packets that come at once after it are dropped as late,
     /// and the delay is back within a second or two instead of staying 150 ms behind.
     func testAStallDoesNotLeaveTheSoundBehind() {

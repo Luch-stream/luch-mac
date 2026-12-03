@@ -4,7 +4,7 @@ import Darwin
 import XCTest
 import LuchAudio
 import LuchMedia
-import LuchPlayout
+@testable import LuchPlayout
 import LuchProto
 import LuchReceive
 
@@ -133,6 +133,19 @@ final class PlayoutUnitTests: XCTestCase {
         let steps = zip(played, played.dropFirst()).map { abs($1 - $0) }
         XCTAssertLessThan(steps.max() ?? 1, 0.5 / 100)
         XCTAssertEqual(playout.stats().underruns, 1)
+    }
+
+    /// Packets that come together are one arrival, as late as the first of them: four 5 ms frames at a time, the
+    /// first 15 ms older than the last, are all 15 ms late, not 0, 5, 10 and 15 (whose 95th percentile, over the
+    /// packets, would be the firsts' 80th).
+    func testPacketsThatComeTogetherAreOneArrival() {
+        let window = JitterWindow(seconds: 2)
+        for burst in 0..<100 {
+            let at = Double(burst) * 0.02 + (burst % 10 == 0 ? 0.004 : 0)
+            for k in 0..<4 { window.add(at: at + Double(k) * 0.00005, offset: at - Double(burst * 4 + k) * 0.005) }
+        }
+        XCTAssertEqual(window.lateness(quantile: 0.5), 0.015, accuracy: 0.0001)
+        XCTAssertEqual(window.lateness(quantile: 0.95), 0.019, accuracy: 0.0001, "the late tenth, whole")
     }
 
     /// A device that runs dry before the first packet starts the sound once: the second packet must not put in

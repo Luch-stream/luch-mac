@@ -2,8 +2,9 @@
 //
 // - The network thread puts packets in order, decodes them and writes the sound into a lock-free ring; the audio thread
 //   only copies out of it. Nothing on the audio thread locks, allocates or waits.
-// - The ring holds a target taken from arrival: the 95th percentile of how late packets came over the last two seconds,
-//   plus one and a half device cycles and a millisecond (the device takes a whole cycle at once). A higher target is reached at once (concealed sound put in); a lower one
+// - The ring holds a target taken from arrival: the 95th percentile of how late packets came over the last two seconds
+//   (packets that come together counted once, as late as the first of them: JitterWindow), plus one and a half device
+//   cycles and a millisecond (the device takes a whole cycle at once). A higher target is reached at once (concealed sound put in); a lower one
 //   only by playing at most 0.1 % fast, which is also how the sender's clock is followed against the DAC's. The rate
 //   is spread over every sample (Resampler), never a whole frame at once.
 // - A packet is waited for until the ring is about to run dry without it (it may only be late, or overtaken), then
