@@ -3,9 +3,11 @@
 // RTSP port and the session goes on as over Wi-Fi Direct. STOP_PROJECTION ends it, from either side. The same as
 // luchd/src/tv/wfd/mice.rs.
 //
-// A sink set to ask for a PIN closes the connection after a plain SOURCE_READY: it wants the secure way (a DTLS
-// handshake carried in SECURITY_HANDSHAKE messages, then PIN_CHALLENGE). Its messages and the PIN hash are here and
-// tested; the DTLS itself is not (docs/other-tvs.md says why), so such a sink is told to the person in words.
+// A sink set to ask for a PIN closes the connection after a plain SOURCE_READY: it wants the secure way (MS-MICE
+// 3.2.5.4): SESSION_REQUEST with both security options, a DTLS handshake carried in SECURITY_HANDSHAKE messages
+// (DTLS.swift), the PIN the sink shows typed by the person and proved with PIN_CHALLENGE and PIN_RESPONSE, then
+// SOURCE_READY; every message after the handshake has its TLVs sealed as DTLS application data. The spec does not
+// say how its key protects RTP, so the stream itself goes as without a PIN (as luchd).
 // SPDX-License-Identifier: GPL-3.0-or-later
 import CommonCrypto
 import Foundation
@@ -33,6 +35,12 @@ public enum Mice {
     public static let optDTLS: UInt8 = 1
     public static let optPIN: UInt8 = 2
 
+    /// PIN_RESPONSE's reasons.
+    public static let pinAccepted: UInt8 = 0
+    public static let pinWrong: UInt8 = 1
+    /// The sink shows a PIN of this many digits (MS-MICE 3.1.5.4).
+    public static let pinDigits = 8
+
     /// A friendly name is at most this many UTF-16 units (520 bytes).
     static let nameUnits = 260
 
@@ -52,39 +60,48 @@ public enum Mice {
 
         /// Size (2 bytes, the whole message), version, command, then each TLV: type, length (2 bytes), value; all
         /// big-endian (MS-MICE 2.2).
-        public var bytes: [UInt8] {
-            var b: [UInt8] = [0, 0, version, command]
-            for (t, v) in tlvs {
-                b.append(t)
-                b += be16(UInt16(v.count))
-                b += v
-            }
-            let n = be16(UInt16(b.count))
-            b[0] = n[0]
-            b[1] = n[1]
-            return b
+        public var bytes: [UInt8] { frame(command, tlvBytes) }
+
+        /// The TLVs alone: what is sealed once the connection is secure.
+        public var tlvBytes: [UInt8] {
+            tlvs.flatMap { t, v in [t] + be16(UInt16(v.count)) + v }
         }
 
         public func tlv(_ t: UInt8) -> [UInt8]? { tlvs.first { $0.0 == t }?.1 }
 
         /// The first whole message of `b` and its length; nil until one is in, an error for a broken one.
         public static func parse(_ b: [UInt8]) throws -> (Msg, Int)? {
-            guard b.count >= 4 else { return nil }
-            let size = Int(b[0]) << 8 | Int(b[1])
-            guard size >= 4 else { throw TVError("a MICE message of \(size) bytes") }
-            guard b.count >= size else { return nil }
-            guard b[2] == version else { throw TVError("MICE version \(b[2])") }
+            guard let (command, payload, used) = try split(b) else { return nil }
+            return (Msg(command: command, tlvs: try parseTLVs(payload)), used)
+        }
+
+        static func parseTLVs(_ p: [UInt8]) throws -> [(UInt8, [UInt8])] {
             var tlvs: [(UInt8, [UInt8])] = []
-            var at = 4
-            while at < size {
-                guard at + 3 <= size else { throw TVError("a MICE TLV cut short") }
-                let len = Int(b[at + 1]) << 8 | Int(b[at + 2])
-                guard at + 3 + len <= size else { throw TVError("a MICE TLV longer than its message") }
-                tlvs.append((b[at], Array(b[at + 3..<at + 3 + len])))
+            var at = 0
+            while at < p.count {
+                guard at + 3 <= p.count else { throw TVError("a MICE TLV cut short") }
+                let len = Int(p[at + 1]) << 8 | Int(p[at + 2])
+                guard at + 3 + len <= p.count else { throw TVError("a MICE TLV longer than its message") }
+                tlvs.append((p[at], Array(p[at + 3..<at + 3 + len])))
                 at += 3 + len
             }
-            return (Msg(command: b[3], tlvs: tlvs), size)
+            return tlvs
         }
+    }
+
+    /// A message from its command and payload (TLVs, or a sealed datagram of them).
+    static func frame(_ command: UInt8, _ payload: [UInt8]) -> [UInt8] {
+        be16(UInt16(payload.count + 4)) + [version, command] + payload
+    }
+
+    /// The first whole message of `b`: command, payload, length; nil until one is in, an error for a broken one.
+    static func split(_ b: [UInt8]) throws -> (UInt8, [UInt8], Int)? {
+        guard b.count >= 4 else { return nil }
+        let size = Int(b[0]) << 8 | Int(b[1])
+        guard size >= 4 else { throw TVError("a MICE message of \(size) bytes") }
+        guard b.count >= size else { return nil }
+        guard b[2] == version else { throw TVError("MICE version \(b[2])") }
+        return (b[3], Array(b[4..<size]), size)
     }
 
     static func be16(_ v: UInt16) -> [UInt8] { [UInt8(v >> 8), UInt8(v & 0xff)] }
@@ -110,6 +127,10 @@ public enum Mice {
     public static func sessionRequest(name: String, id: [UInt8], options: UInt8) -> Msg {
         Msg(command: sessionRequest,
             tlvs: [(tlvSecurityOptions, [options]), (tlvFriendlyName, utf16(name)), (tlvSourceID, id)])
+    }
+
+    public static func securityHandshake(token: [UInt8], id: [UInt8]) -> Msg {
+        Msg(command: securityHandshake, tlvs: [(tlvSecurityToken, token), (tlvSourceID, id)])
     }
 
     public static func pinChallenge(hash: [UInt8], id: [UInt8]) -> Msg {
@@ -167,16 +188,29 @@ public enum MiceDNS {
     }
 }
 
-/// The 7250 connection: whole messages each way.
+/// The 7250 connection: whole messages each way, their TLVs sealed once a DTLS session is agreed.
 final class MiceLink: @unchecked Sendable {
     let conn: TCPConn
     private var buf: [UInt8] = []
+    /// The secure way's session; SECURITY_HANDSHAKE itself always goes plain. Sealing and opening share its state
+    /// and run on different threads (the session's watcher reads, stop writes), hence the lock.
+    var dtls: DTLS.Session? {
+        get { lock.withLock { session } }
+        set { lock.withLock { session = newValue } }
+    }
+    private var session: DTLS.Session?
+    private let lock = NSLock()
 
     init(_ conn: TCPConn) {
         self.conn = conn
     }
 
-    func send(_ m: Mice.Msg) -> Bool { conn.write(Data(m.bytes)) }
+    func send(_ m: Mice.Msg) -> Bool {
+        if let dtls, m.command != Mice.securityHandshake {
+            return conn.write(Data(Mice.frame(m.command, lock.withLock { dtls.seal(m.tlvBytes) })))
+        }
+        return conn.write(Data(m.bytes))
+    }
 
     enum Got: Equatable {
         case msg(Mice.Msg)
@@ -189,11 +223,16 @@ final class MiceLink: @unchecked Sendable {
         let until = Date().addingTimeInterval(timeout)
         while true {
             do {
-                if let (m, used) = try Mice.Msg.parse(buf) {
+                if let (command, payload, used) = try Mice.split(buf) {
                     buf.removeFirst(used)
-                    return .msg(m)
+                    let d = dtls
+                    let plain = try d.map { s in
+                        try command == Mice.securityHandshake ? payload : lock.withLock { try s.open(payload) }
+                    }
+                    return .msg(Mice.Msg(command: command, tlvs: try Mice.Msg.parseTLVs(plain ?? payload)))
                 }
             } catch {
+                // A message that does not open (tampered, or keys that do not agree) ends the connection too.
                 return .closed
             }
             switch conn.read(timeout: max(0, until.timeIntervalSinceNow)) {

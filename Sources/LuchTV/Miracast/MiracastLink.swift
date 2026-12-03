@@ -87,29 +87,134 @@ public final class MiracastLink: MirrorLink, @unchecked Sendable {
         return WFD.Ours(codecs: codecs, max: codecs.contains(.h265) ? (3840, 2160) : (1920, 1080), fps: 60)
     }
 
+    /// Asks the person for the PIN the sink `name` shows now (8 digits); nil when they cancel. Called on the opening
+    /// thread, which waits for it.
+    public typealias AskPIN = (_ name: String) -> String?
+
+    /// The sinks found to ask for a PIN, until the app quits: their next Mirror takes the secure way at once.
+    private static let pinSinks = PinSinks()
+
     /// Invites the sink `d` (found as `_display._tcp`), takes its RTSP connection and agrees on the stream up to PLAY.
-    /// `sourceName` is how the TV names this Mac. However it fails, the sink is told to stop (STOP_PROJECTION).
-    public static func open(_ d: Device, want: MirrorWant, sourceName: String, connectWait: Double = connectWait,
-                            keepaliveEvery: Double = keepaliveEvery,
+    /// `sourceName` is how the TV names this Mac. A sink that turns a plain invitation down may want a PIN: with
+    /// `askPIN` the secure way follows (`secure`). However it fails, the sink is told to stop (STOP_PROJECTION).
+    public static func open(_ d: Device, want: MirrorWant, sourceName: String, askPIN: AskPIN? = nil,
+                            connectWait: Double = connectWait, keepaliveEvery: Double = keepaliveEvery,
                             env: [String: String] = ProcessInfo.processInfo.environment) throws -> MiracastLink {
         guard let local = localAddress(for: d.address) else {
             throw TVError("\(d.name) cannot be reached over MS-MICE (no route to \(d.address))")
         }
-        let listener = try TCPListener(host: local)
-        let conn: TCPConn
+        let go = { (mice: MiceLink, id: [UInt8]) in
+            try session(d, mice: mice, id: id, local: local, want: want, sourceName: sourceName,
+                        connectWait: connectWait, keepaliveEvery: keepaliveEvery, env: env)
+        }
+        if let askPIN, pinSinks.has(d.id) {
+            return try secure(d, sourceName: sourceName, askPIN: askPIN, then: go)
+        }
         do {
-            conn = try TCPConn.connect(SockAddr(host: d.address, port: d.port), timeout: 5)
+            return try go(MiceLink(try connect(d)), Mice.newID())
+        } catch let e as TVError where e.message.contains(refused) && askPIN != nil {
+            // A sink set to ask for a PIN closes a plain invitation: the secure way, with the PIN it shows now.
+            log("miracast \(d.name): \(e.message): asking for its PIN")
+            pinSinks.add(d.id)
+            return try secure(d, sourceName: sourceName, askPIN: askPIN!, then: go)
+        }
+    }
+
+    /// What a sink that closed a plain invitation is said to have done (Deny, or a PIN it wants).
+    public static let refused = "refused the invitation"
+
+    static func connect(_ d: Device) throws -> TCPConn {
+        do {
+            return try TCPConn.connect(SockAddr(host: d.address, port: d.port), timeout: 5)
         } catch {
             throw TVError("\(d.name) cannot be reached over MS-MICE (\(error.localizedDescription))")
         }
+    }
+
+    /// How long each step of the secure way may take on the sink's side.
+    static let handshakeStep = 10.0
+
+    /// The secure way (MS-MICE 3.2.5.4): SESSION_REQUEST asking for a PIN (the sink shows it now), the DTLS handshake
+    /// in SECURITY_HANDSHAKE messages, the PIN typed by the person proved to the sink and the sink's proof checked,
+    /// then the session as ever with every MICE message sealed. A wrong PIN ends this connection: the sink shows a new
+    /// one on the next Mirror.
+    static func secure(_ d: Device, sourceName: String, askPIN: AskPIN,
+                       then go: (MiceLink, [UInt8]) throws -> MiracastLink) throws -> MiracastLink {
+        let conn = try connect(d)
         let mice = MiceLink(conn)
         let id = Mice.newID()
+        do {
+            try handshake(mice, name: sourceName, id: id, sink: d.name)
+            guard let typed = askPIN(d.name) else { throw TVError("no PIN was entered for \(d.name)") }
+            guard let pin = Mice.cleanPin(typed) else {
+                throw TVError("the PIN is \(Mice.pinDigits) digits, as shown on \(d.name)")
+            }
+            try prove(mice, pin: pin, id: id, sink: d.name)
+        } catch {
+            conn.close()
+            throw error
+        }
+        return try go(mice, id)
+    }
+
+    /// SESSION_REQUEST with both security options, then the DTLS handshake; `mice` is sealed after it.
+    static func handshake(_ mice: MiceLink, name: String, id: [UInt8], sink: String) throws {
+        guard mice.send(Mice.sessionRequest(name: name, id: id, options: Mice.optDTLS | Mice.optPIN)) else {
+            throw TVError("\(sink) closed the Miracast connection")
+        }
+        let client = DTLS.Client(name: name)
+        _ = mice.send(Mice.securityHandshake(token: client.start(), id: id))
+        while true {
+            let m = try expect(mice, Mice.securityHandshake, sink: sink)
+            guard let token = m.tlv(Mice.tlvSecurityToken) else {
+                throw TVError("\(sink): a SECURITY_HANDSHAKE without its token")
+            }
+            let (out, done) = try client.handle(token)
+            for d in out { _ = mice.send(Mice.securityHandshake(token: d, id: id)) }
+            if let done {
+                mice.dtls = done
+                return
+            }
+        }
+    }
+
+    /// PIN_CHALLENGE with the PIN and our address, and the sink's PIN_RESPONSE: accepted, and its own proof right.
+    static func prove(_ mice: MiceLink, pin: String, id: [UInt8], sink: String) throws {
+        let (local, peer) = (mice.conn.local?.host ?? "", mice.conn.peer?.host ?? "")
+        _ = mice.send(Mice.pinChallenge(hash: Mice.pinHash(pin, sender: local), id: id))
+        let r = try expect(mice, Mice.pinResponse, sink: sink)
+        switch r.tlv(Mice.tlvPinResponseReason)?.first {
+        case Mice.pinAccepted where r.tlv(Mice.tlvPinChallenge) == Mice.pinHash(pin, sender: peer):
+            return
+        case Mice.pinAccepted:
+            throw TVError("\(sink) took the PIN but could not prove it knew it: not trusted")
+        case Mice.pinWrong:
+            throw TVError("wrong PIN for \(sink): mirror again for a new one")
+        case let other:
+            throw TVError("\(sink) refused the PIN (\(other.map(String.init) ?? "no reason"))")
+        }
+    }
+
+    static func expect(_ mice: MiceLink, _ want: UInt8, sink: String) throws -> Mice.Msg {
+        switch mice.recv(timeout: handshakeStep) {
+        case .msg(let m) where m.command == want: return m
+        case .msg(let m): throw TVError("\(sink) sent MICE \(m.command) instead of \(want)")
+        case .timeout: throw TVError("\(sink) did not answer in time (MICE \(want))")
+        case .closed: throw TVError("\(sink) closed the Miracast connection")
+        }
+    }
+
+    /// SOURCE_READY on `mice` (sealed when it is secure), the sink's RTSP connection, and the stream agreed up to PLAY.
+    static func session(_ d: Device, mice: MiceLink, id: [UInt8], local: String, want: MirrorWant, sourceName: String,
+                        connectWait: Double, keepaliveEvery: Double, env: [String: String]) throws -> MiracastLink {
+        let conn = mice.conn
         func fail(_ e: Error) -> Error {
             _ = mice.send(Mice.stopProjection(name: sourceName, id: id))
             conn.close()
             return e
         }
         do {
+            let listener = try TCPListener(host: local)
             guard mice.send(Mice.sourceReady(name: sourceName, rtspPort: listener.port, id: id)) else {
                 throw TVError("\(d.name) closed the Miracast connection")
             }
@@ -139,8 +244,7 @@ public final class MiracastLink: MirrorLink, @unchecked Sendable {
     }
 
     /// The sink's RTSP connection, taken only from its address. A sink that closes the 7250 connection meanwhile
-    /// turned the invitation down: Deny on the TV, or a sink that asks for a PIN (MS-MICE's secure way, which needs a
-    /// DTLS handshake this Mac does not do yet).
+    /// turned the invitation down: Deny on the TV, or a sink that asks for a PIN (`secure`).
     static func accept(_ l: TCPListener, from d: Device, mice: MiceLink, wait: Double) throws -> TCPConn {
         let until = Date().addingTimeInterval(wait)
         while Date() < until {
@@ -151,8 +255,7 @@ public final class MiracastLink: MirrorLink, @unchecked Sendable {
             }
             switch mice.recv(timeout: 0) {
             case .closed:
-                throw TVError("\(d.name) refused the invitation (Deny on the TV, or it asks for a PIN, which Luch on "
-                              + "a Mac cannot answer yet: turn the PIN off on the TV)")
+                throw TVError("\(d.name) \(refused) (Deny on the TV, or it asks for a PIN)")
             case .msg(let m) where m.command == Mice.stopProjection:
                 throw TVError("\(d.name) refused the invitation (Deny on the TV)")
             default: break
@@ -324,4 +427,13 @@ public final class MiracastLink: MirrorLink, @unchecked Sendable {
             "uibc_offered": neg.caps.get("wfd_uibc_capability").map(WFD.uibcCategories) ?? [],
         ]
     }
+}
+
+/// The ids of the sinks that asked for a PIN, behind a lock: Mirror may start from any thread.
+final class PinSinks: @unchecked Sendable {
+    private let lock = NSLock()
+    private var ids: Set<String> = []
+
+    func has(_ id: String) -> Bool { lock.withLock { ids.contains(id) } }
+    func add(_ id: String) { _ = lock.withLock { ids.insert(id) } }
 }
