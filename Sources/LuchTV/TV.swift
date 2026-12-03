@@ -438,7 +438,12 @@ public func play(_ d: Device, _ m: Media, onState: StateSink? = nil) throws -> T
     switch d.control {
     case .dlna: return try DLNA.play(d, m, onState: onState)
     case .cast: return try CastV2.play(d, m, onState: onState)
-    case .mice, .airplay: throw TVError("\(d.name) shows this screen only: it plays no videos or photos from here")
+    case .airplay(let info):
+        guard info.media || (m.photo && info.mirrors) else {
+            throw TVError("\(d.name) \(info.screen ? "shows this screen only" : "plays sound only"): it plays no videos or photos from here")
+        }
+        return try AirPlayPlay.play(d, m, info: info, onState: onState)
+    case .mice: throw TVError("\(d.name) shows this screen only: it plays no videos or photos from here")
     }
 }
 
