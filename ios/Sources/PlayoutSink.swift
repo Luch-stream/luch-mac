@@ -1,0 +1,103 @@
+// Sound on iOS: the packets go through LuchPlayout (order, concealment, a target from arrival, the sender's clock
+// followed) and an AVAudioSourceNode pulls the sound out on the audio thread, which never takes a lock. OpusSink
+// decodes Opus (a sender with no PCM: an Android or Linux one), PcmSink plays raw PCM.
+// SPDX-License-Identifier: GPL-3.0-or-later
+import AVFoundation
+import LuchPlayout
+import LuchProto
+import LuchReceive
+
+class PlayoutSink: AudioSink, @unchecked Sendable {
+    /// The session's sound: from the sender only, whole frames, opened with the session's key.
+    private let input: AudioInput
+    private let opus: OpusCodec?
+    private let playout: Playout
+    private var engine: AVAudioEngine?
+    private var observer: NSObjectProtocol?
+    private let lock = NSLock()
+    private var running = true
+
+    init(input: AudioInput, opus: Bool) {
+        self.input = input
+        if opus {
+            let codec = OpusCodec()
+            self.opus = codec
+            playout = Playout(codec: codec)
+        } else {
+            self.opus = nil
+            playout = Playout(codec: PcmCodec())
+        }
+    }
+
+    var stats: [String: Any]? { playout.stats().json }
+
+    func start() {
+        // The engine must be built on the main thread; a background thread kills the process.
+        if Thread.isMainThread { setup() } else { DispatchQueue.main.sync { self.setup() } }
+        Thread.detachNewThread { [weak self] in self?.readLoop() }
+    }
+
+    private func setup() {
+        // Without a session the engine has no proper output route, and the sound arrives as clicks.
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        try? session.setPreferredIOBufferDuration(0.005)
+        try? session.setActive(true)
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2) else { return }
+        let engine = AVAudioEngine()
+        let playout = self.playout
+        let source = AVAudioSourceNode(format: format) { _, _, frameCount, list -> OSStatus in
+            let buffers = UnsafeMutableAudioBufferListPointer(list)
+            guard let left = buffers.first?.mData?.assumingMemoryBound(to: Float.self) else { return noErr }
+            let right = buffers.count > 1 ? buffers[1].mData?.assumingMemoryBound(to: Float.self) : nil
+            playout.render(frames: Int(frameCount), left: left, right: right)
+            return noErr
+        }
+        engine.attach(source)
+        engine.connect(source, to: engine.mainMixerNode, format: format)
+        self.engine = engine
+        observer = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
+        ) { [weak self] _ in
+            // A new route (headphones, AirPlay) stopped the engine: on again.
+            MainActor.assumeIsolated { self?.run() }
+        }
+        run()
+    }
+
+    private func run() {
+        guard lock.withLock({ running }), let engine else { return }
+        do {
+            try engine.start()
+        } catch {
+            NSLog("Luch sound: engine failed: %@", error.localizedDescription)
+            return
+        }
+        let session = AVAudioSession.sharedInstance()
+        playout.deviceFrames = max(64, Int((session.ioBufferDuration * 48_000).rounded()))
+        playout.outputLatency = session.outputLatency + session.ioBufferDuration
+    }
+
+    func stop() {
+        lock.withLock { running = false }
+        input.close()
+        DispatchQueue.main.async {
+            if let observer = self.observer { NotificationCenter.default.removeObserver(observer) }
+            self.engine?.stop()
+        }
+    }
+
+    private func readLoop() {
+        let playout = self.playout
+        let tick = { playout.tick(now: Double(DispatchTime.now().uptimeNanoseconds) / 1e9) }
+        while lock.withLock({ running }), let frame = input.next(idle: tick, every: playout.config.tickSeconds) {
+            if frame.isConfig {
+                if let opus, opus.configure(head: frame.bytes) { playout.restart() }
+                continue
+            }
+            if let opus, !opus.ready { continue }
+            let now = Double(DispatchTime.now().uptimeNanoseconds) / 1e9
+            playout.push(seq: frame.seq, pts: frame.pts, packet: frame.bytes, now: now)
+        }
+    }
+}

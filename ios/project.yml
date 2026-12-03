@@ -24,6 +24,8 @@ targets:
       - path: Sources
         excludes: [Broadcast, SendCore]
       - path: Sources/SendCore
+      # Opus for the playout, the same file the Mac's LuchAudio builds.
+      - path: ../Sources/LuchAudio/OpusCodec.swift
       - Assets.xcassets
     dependencies:
       - framework: Frameworks/opus.xcframework
@@ -33,6 +35,8 @@ targets:
         product: LuchReceive
       - package: Luch
         product: LuchProto
+      - package: Luch
+        product: LuchPlayout
       - target: LuchBroadcast
         embed: true
     info:
