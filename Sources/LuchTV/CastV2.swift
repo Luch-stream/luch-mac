@@ -273,16 +273,28 @@ public enum CastV2 {
         return v
     }
 
-    /// Our app in a RECEIVER_STATUS: its (sessionId, transportId).
-    static func ourApp(_ status: [String: Any]) -> (String, String)? {
+    /// App `app` in a RECEIVER_STATUS: its (sessionId, transportId).
+    static func app(_ app: String, in status: [String: Any]) -> (String, String)? {
         let apps = (status["status"] as? [String: Any])?["applications"] as? [[String: Any]] ?? []
-        guard let a = apps.first(where: { $0["appId"] as? String == defaultMediaReceiver }),
+        guard let a = apps.first(where: { $0["appId"] as? String == app }),
               let s = a["sessionId"] as? String, let t = a["transportId"] as? String else { return nil }
         return (s, t)
     }
 
-    /// Launches the Default Media Receiver on `d` and loads `m`; returns once it plays or buffers.
-    static func play(_ d: Device, _ m: Media, onState: StateSink?) throws -> TVSession {
+    /// Our app in a RECEIVER_STATUS: its (sessionId, transportId).
+    static func ourApp(_ status: [String: Any]) -> (String, String)? { app(defaultMediaReceiver, in: status) }
+
+    /// An app running on the TV for us, its virtual connection open.
+    struct Launched {
+        let ch: Channel
+        let appSession: String
+        let transport: String
+        /// The TV's volume as its status said.
+        let volume: [String: Any]
+    }
+
+    /// Opens a channel to `d`, launches app `app` (`extra` is the rest of the LAUNCH request) and connects to it.
+    static func launch(_ d: Device, app: String, extra: [String: Any] = [:]) throws -> Launched {
         let ch: Channel
         do {
             ch = try Channel(host: d.address, port: d.port)
@@ -290,35 +302,49 @@ public enum CastV2 {
             throw TVError("\(d.name) (\(d.address):\(d.port)): \(error.localizedDescription)")
         }
         let gone = TVError("the Chromecast went away")
-        guard ch.send(platform, nsConnection, ["type": "CONNECT"]),
-              let launch = ch.request(platform, nsReceiver, ["type": "LAUNCH", "appId": defaultMediaReceiver]) else {
+        var ask: [String: Any] = ["type": "LAUNCH", "appId": app]
+        ask.merge(extra) { a, _ in a }
+        guard ch.send(platform, nsConnection, ["type": "CONNECT"]), let launch = ch.request(platform, nsReceiver, ask) else {
             ch.stream.close()
             throw gone
         }
         do {
             // The app may take a few seconds to come up; a status without it is not yet the answer.
             let until = now() + 20
-            var found: (String, String, [String: Any])?
-            while found == nil {
+            while true {
                 guard now() < until else { throw TVError("the Chromecast did not start its player") }
                 let v = try ch.message(within: until - now())
                 switch v["type"] as? String {
                 case "LAUNCH_ERROR" where (v["requestId"] as? NSNumber)?.intValue == launch:
                     throw TVError("the Chromecast could not start its player: \(v["reason"] as? String ?? "?")")
                 case "RECEIVER_STATUS":
-                    if let (s, t) = ourApp(v) { found = (s, t, (v["status"] as? [String: Any])?["volume"] as? [String: Any] ?? [:]) }
+                    guard let (s, t) = Self.app(app, in: v) else { continue }
+                    guard ch.send(t, nsConnection, ["type": "CONNECT"]) else { throw gone }
+                    return Launched(ch: ch, appSession: s, transport: t,
+                                    volume: (v["status"] as? [String: Any])?["volume"] as? [String: Any] ?? [:])
                 default: break
                 }
             }
-            let (appSession, transport, volume) = found!
-            guard ch.send(transport, nsConnection, ["type": "CONNECT"]),
-                  let id = ch.request(transport, nsMedia, load(m, session: appSession)) else { throw gone }
+        } catch {
+            ch.stream.close()
+            throw error
+        }
+    }
+
+    /// Launches the Default Media Receiver on `d` and loads `m`; returns once it plays or buffers.
+    static func play(_ d: Device, _ m: Media, onState: StateSink?) throws -> TVSession {
+        let l = try launch(d, app: defaultMediaReceiver)
+        let ch = l.ch
+        do {
+            guard let id = ch.request(l.transport, nsMedia, load(m, session: l.appSession)) else {
+                throw TVError("the Chromecast went away")
+            }
             let first = try ch.answer(id, within: 30)
             guard first["type"] as? String == "MEDIA_STATUS" else {
                 throw TVError("the Chromecast could not play it: \(first["reason"] as? String ?? first["type"] as? String ?? "?")")
             }
             let s = TVSession(device: d, onState: onState)
-            let p = Player(ch: ch, transport: transport, appSession: appSession, volume: volume, session: s)
+            let p = Player(ch: ch, transport: l.transport, appSession: l.appSession, volume: l.volume, session: s)
             s.noteVolume(p.volumeNow)
             if let why = p.status(first) {
                 // Over before it began (a picture shown and done, an error): the session ends with this.

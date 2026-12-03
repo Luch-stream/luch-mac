@@ -14,13 +14,16 @@ public struct MirrorPicture: Equatable, Sendable {
     public var height: Int
     public var fps: Int
     public var kbps: Int
+    /// The H.264 profile the TV wants ("baseline", "main", "high"); nil for the encoder's own.
+    public var profile: String?
 
-    public init(codec: String, width: Int, height: Int, fps: Int, kbps: Int) {
+    public init(codec: String, width: Int, height: Int, fps: Int, kbps: Int, profile: String? = nil) {
         self.codec = codec
         self.width = width
         self.height = height
         self.fps = fps
         self.kbps = kbps
+        self.profile = profile
     }
 }
 
@@ -33,6 +36,25 @@ public enum MirrorSound: Equatable, Sendable {
     public var frameMs: Int {
         switch self {
         case .opus(let ms), .pcm(let ms): return ms
+        }
+    }
+}
+
+/// Where a show to a TV without Luch is before its first picture, as luchd's `MirrorProgress` steps say it.
+public enum MirrorStep: String, Sendable {
+    /// The TV's app for it is being started (Cast's mirroring receiver).
+    case launching
+    /// The picture and sound are being agreed on (Cast's OFFER, Miracast's RTSP).
+    case offering
+    /// The TV is being invited (Miracast's SOURCE_READY) or connected to.
+    case connecting
+
+    /// The words, with the TV's name.
+    public func say(_ tv: String) -> String {
+        switch self {
+        case .launching: return "Starting mirroring on \(tv)…"
+        case .offering: return "Agreeing on the picture with \(tv)…"
+        case .connecting: return "Connecting to \(tv)…"
         }
     }
 }
@@ -82,6 +104,12 @@ public protocol MirrorLink: AnyObject {
     func stats() -> [String: Any]
     /// Ends the show from this side; returns once the TV was told.
     func stop()
+    /// Whether the TV wants pictures at a steady rate even when the screen stands still (a Miracast sink does).
+    var wantsConstantRate: Bool { get }
+}
+
+extension MirrorLink {
+    public var wantsConstantRate: Bool { false }
 }
 
 /// The host clock in µs: the one ScreenCaptureKit's and VideoToolbox's presentation times are on
