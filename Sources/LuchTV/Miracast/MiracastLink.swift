@@ -66,10 +66,15 @@ public final class MiracastLink: MirrorLink, @unchecked Sendable {
         self.neg = neg
         self.keepaliveEvery = keepaliveEvery
         let v = neg.video
+        // The profile promised in M4 is what the encoder keeps to: Constrained Baseline for most TVs.
         picture = MirrorPicture(codec: v.codec == .h264 ? MirrorCodec.avc : MirrorCodec.hevc, width: v.mode.width,
-                                height: v.mode.height, fps: v.mode.fps, kbps: want.kbps)
+                                height: v.mode.height, fps: v.mode.fps, kbps: want.kbps,
+                                profile: v.codec == .h264 ? (v.profile == WFD.cbp ? "baseline" : "high") : nil)
         sound = neg.audio && want.audio ? .pcm(frameMs: 10) : nil
     }
+
+    /// A sink plays at the rate agreed in M4 and stalls on a still screen without new pictures.
+    public var wantsConstantRate: Bool { true }
 
     /// The H.264 profile promised in M4: the encoder must keep to it (Constrained Baseline for most TVs).
     public var baseline: Bool { neg.video.codec == .h264 && neg.video.profile == WFD.cbp }

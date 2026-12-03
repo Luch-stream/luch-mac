@@ -362,7 +362,8 @@ final class MiracastSessionTests: XCTestCase {
         link.onKeyframe = { lock.withLock { keys += 1 } }
         var ended: String?
         link.onEnd = { w in lock.withLock { ended = w } }
-        XCTAssertEqual(link.picture, MirrorPicture(codec: "video/avc", width: 1920, height: 1080, fps: 60, kbps: 8000))
+        XCTAssertEqual(link.picture, MirrorPicture(codec: "video/avc", width: 1920, height: 1080, fps: 60, kbps: 8000,
+                                                     profile: "baseline"), "the encoder keeps to CBP")
         XCTAssertEqual(link.sound, .pcm(frameMs: 10))
         XCTAssertTrue(link.baseline)
         sink.read {
