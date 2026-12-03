@@ -59,6 +59,9 @@ struct Scenario {
     /// Each send is this late at most, ms, uniformly: an ordinary macOS timer of a background process fires up to
     /// 9 ms late (a sound check measured 0 to 9 ms on a 20 ms timer).
     var timerLateMs = 0.0
+    /// Stalls of a Wi-Fi link, as a Mac's showed them: until `until` seconds in, every 5 to 20 s nothing gets through
+    /// for 80 to 250 ms (seeded), and what was held back comes at its end in a burst, in order, 50 µs apart.
+    var stalls: (until: Double, seed: UInt64)?
 }
 
 struct Packet {
@@ -157,15 +160,36 @@ enum Sim {
         return out
     }
 
+    /// `Scenario.stalls`' stalls, seconds.
+    static func stalls(until: Double, seed: UInt64) -> [(from: Double, to: Double)] {
+        var rng = SimRandom(state: seed)
+        var out: [(from: Double, to: Double)] = []
+        var t = 0.0
+        while true {
+            t += 5 + 15 * rng.uniform()
+            guard t < until else { return out }
+            out.append((t, t + 0.08 + 0.17 * rng.uniform()))
+        }
+    }
+
     /// The network: when each packet arrives (nil: lost).
     static func network(_ packets: [Packet], _ s: Scenario) -> [(Packet, Double)] {
         var rng = SimRandom(state: s.seed)
         var arrivals: [(Packet, Double)] = []
+        let stalls = s.stalls.map { Self.stalls(until: $0.until, seed: $0.seed) } ?? []
+        var burst = 0
         for p in packets {
             if !p.config, rng.uniform() < s.loss { continue }
             var at = p.sent + 0.001 + rng.pareto(mean: s.jitterMean, sd: s.jitterSd) / 1000
             for b in s.bursts where p.sent >= b.at && p.sent < b.at + b.length {
                 at = max(at, b.at + b.length + 0.00005 * Double(p.seq % 64))
+            }
+            // Held back by a stall that its way crosses: out at the stall's end, behind those before it.
+            if let st = stalls.first(where: { at > $0.from && p.sent < $0.to }) {
+                if at < st.to { burst += 1 }
+                at = max(at, st.to + 0.001 + s.jitterMean / 1000 + 0.00005 * Double(burst))
+            } else {
+                burst = 0
             }
             arrivals.append((p, at))
         }
@@ -209,8 +233,9 @@ enum Sim {
 
     /// Runs a receiver through the scenario; the left channel of what the device played, and the delays seen.
     /// `arrivals` replaces the scenario's network (a recorded run).
+    /// `watch` is called after each device cycle, with its time.
     static func run(_ s: Scenario, _ receiver: SimReceiver, playout: Playout? = nil,
-                    arrivals given: [(Packet, Double)]? = nil) -> SimResult {
+                    arrivals given: [(Packet, Double)]? = nil, watch: ((Double) -> Void)? = nil) -> SimResult {
         let arrivals = given ?? network(packets(s), s)
         let cycle = Double(s.deviceFrames) / rate
         var out: [Float] = []
@@ -239,6 +264,7 @@ enum Sim {
             }
             let block = receiver.render(frames: s.deviceFrames)
             for f in 0..<s.deviceFrames { out.append(block[2 * f]) }
+            watch?(tick)
             tick += cycle
         }
         // The first second (the start) and the last 0.6 s (the run's end, sound still in flight) are not judged.
