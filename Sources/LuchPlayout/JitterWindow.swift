@@ -63,6 +63,12 @@ final class JitterWindow {
         return m
     }
 
+    /// The lateness of the last arrival (of the first of its packets), seconds.
+    var lastLateness: Double {
+        guard let last = offsets.last, !isEmpty else { return 0 }
+        return max(0, last - minimum)
+    }
+
     /// The `q` quantile of lateness (seconds) in the window, over arrivals.
     func lateness(quantile q: Double) -> Double {
         guard !isEmpty else { return 0 }

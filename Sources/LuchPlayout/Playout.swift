@@ -11,6 +11,9 @@
 //   concealed: Opus's PLC, or a repeated period of PCM. When it comes after all it is dropped, its place played.
 // - A copy of a frame in a later packet (PROTOCOL.md 4, redundancy) goes in the frame's place when the frame is not
 //   here, before it is concealed. While losses come, the target also covers the wait for those copies.
+// - A packet that came too late is held for a minute: the target covers its lateness (up to 5 ms past the quantile).
+//   So is a stall of the network (nothing for a while, then all of it at once), up to 250 ms: the next ones like it
+//   play through, and the burst after the first one is played after what concealed it rather than dropped.
 // - Far too much in the ring is skipped at once, crossfaded over 3 ms on the audio thread.
 // - An empty ring ramps to silence from the last sample instead of stopping on it, and the sound fades back in.
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -52,10 +55,15 @@ public final class Playout: @unchecked Sendable {
         /// A packet that came too late (it was concealed) is covered by the target for this long, as by the Windows
         /// and Android receivers: what was late once comes again (a sender's timer, its card's periods), and past the
         /// quantile it would be concealed every time. Then it falls by `holdFall` seconds a second. Only up to
-        /// `holdMax` past the quantile: a stall or a long tail is concealment's, not a delay kept for a minute.
+        /// `holdMax` past the quantile: a long tail is concealment's, not a delay kept for a minute.
         public var holdSeconds = 60.0
         public var holdFall = 0.001
         public var holdMax = 0.005
+        /// A stall of the network (nothing for a while, then a burst of all that was held back) is covered as long, up
+        /// to this. Over 15 minutes of a Mac's Wi-Fi, stalls were 40 to 80 ms most of the time, one in ten 150 ms or
+        /// more, one in a hundred 250 ms or more (up to 420): those are rare enough to conceal, rather than to wait
+        /// that long for a minute.
+        public var stallMax = 0.25
         public init() {}
     }
 
@@ -157,7 +165,20 @@ public final class Playout: @unchecked Sendable {
     private var highest: UInt32?
     private var lastGap = -Double.infinity
     private var copyBack = 0.0
-    /// The lateness of the last packet that came too late, and when (`holdSeconds`).
+    /// Packets that came at once (copies aside): when the last of them came, how many, how much sound they brought;
+    /// how long nothing came before them, and how much sound the arrival before brought.
+    private struct Arrival {
+        var at: Double
+        var packets: Int
+        var sound: Double
+        var quiet: Double
+        var covered: Double
+    }
+    private var arrival: Arrival?
+    /// The lateness held, of packets that came too late and of stalls, over the last `holdSeconds`: (when, seconds),
+    /// each one less than the one before it (one no more than a later one's is of no more use). The held lateness
+    /// is the first, and falls from what it was by `holdFall` a second at most.
+    private var holds: [(at: Double, lateness: Double)] = []
     private var held = 0.0
     private var heldAt = -Double.infinity
     /// Frames lately put in from a copy, by number modulo the slots: the frame itself coming after all is no repair.
@@ -212,7 +233,18 @@ public final class Playout: @unchecked Sendable {
         lastOffset = nil
         jitter.reset()
         highest = nil
+        arrival = nil
+        holds.removeAll()
         held = 0
+        for i in copied.indices { copied[i] = nil }
+    }
+
+    /// Nothing has come for longer than concealment goes on: the sound fades out, and whatever comes next starts it
+    /// again. The stream is the same: what was learnt of its network is kept (that may have been a long stall).
+    private func lose() {
+        nextSeq = nil
+        nextMedia = nil
+        waiting.removeAll()
         for i in copied.indices { copied[i] = nil }
     }
 
@@ -222,11 +254,23 @@ public final class Playout: @unchecked Sendable {
         shared.add(S.packets)
         let media = mediaTime(pts: pts, seq: seq)
         let offset = now - media
-        if let lastOffset, abs(offset - lastOffset) > 1 { jitter.reset() }
+        if let lastOffset, abs(offset - lastOffset) > 1 {
+            // A second off: the sender's clock was set anew, not a network. Measured from here.
+            jitter.reset()
+            holds.removeAll()
+            held = 0
+        }
         lastOffset = offset
         jitter.add(at: now, offset: offset)
         let lateBy = max(0, offset - jitter.minimum)
         let device = Double(deviceFrames) / rate
+        let len = frameSeconds
+        if let a = arrival, now - a.at < JitterWindow.together {
+            arrival = Arrival(at: now, packets: a.packets + 1, sound: a.sound + len, quiet: a.quiet, covered: a.covered)
+        } else {
+            arrival = Arrival(at: now, packets: 1, sound: len, quiet: arrival.map { now - $0.at } ?? 0,
+                              covered: arrival?.sound ?? 0)
+        }
         if let h = highest {
             let ahead = Int32(bitPattern: seq &- h)
             if ahead > 1, ahead <= 64 { lastGap = now }
@@ -236,11 +280,28 @@ public final class Playout: @unchecked Sendable {
         }
         let quantile = jitter.lateness(quantile: config.quantile)
         let slot = Int(seq % UInt32(copied.count))
+        let tooLate: Bool
         if let n = nextSeq, case let behind = Int32(bitPattern: seq &- n), behind < 0, behind >= -64,
            copied[slot] != seq {
             // Too late: its turn went by, it was concealed. Its lateness is held, and covered from this packet on.
-            held = max(heldLateness(now: now), min(lateBy, quantile + config.holdMax))
-            heldAt = now
+            hold(min(lateBy, quantile + config.holdMax), now: now)
+            tooLate = true
+        } else {
+            tooLate = false
+        }
+        // A stall: a Wi-Fi link that stops sending for a while, then sends all it kept at once. Its packets come
+        // after their time was concealed (or after the sound ran dry), and a stall comes again, as long or less: its
+        // length is held as a late packet's lateness is, and the stalls after it are played through. It lasted no
+        // longer than the quiet before the burst, nor than the burst's lateness and a packet (the first one held up
+        // may have been sent up to a packet after it began). It is a stall when several packets come together after
+        // nothing came for longer than the sound the arrival before brought, a late packet's hold and a packet: a
+        // shorter one cannot be told from a packet late on its own, which the next follows closely.
+        var stall = false
+        if let a = arrival, a.packets == 2, a.quiet - a.covered > quantile + config.holdMax + len {
+            stall = true
+            let length = min(jitter.lastLateness + len, a.quiet, config.stallMax)
+            hold(length, now: now)
+            trace?(String(format: "stall %.4f quiet %.2f held %.2f", now, a.quiet * 1000, length * 1000))
         }
         let copies = now - lastGap < config.copyWaitSeconds ? copyBack : 0
         let late = max(quantile, heldLateness(now: now))
@@ -258,6 +319,15 @@ public final class Playout: @unchecked Sendable {
             guard let n = nextSeq else { return 0 }
             let ahead = Int32(bitPattern: seq &- n)
             return abs(ahead) > 64 ? 0 : Double(ahead) * frameSeconds
+        }
+        if stall, tooLate {
+            // The burst after a stall whose time was concealed: the target now wants that much more in the ring, and
+            // the burst is it. It is played from this packet on, after the concealment, instead of dropped as late.
+            waiting = waiting.filter { Int32(bitPattern: $0.key &- seq) > 0 }
+            nextSeq = seq
+            nextMedia = media
+            base = nil
+            trace?(String(format: "replay %u %.4f", seq, now))
         }
         var measured = level + gap + lateBy
         // Read every time: a device that ran dry before the first packet must not start the sound a second time.
@@ -313,9 +383,19 @@ public final class Playout: @unchecked Sendable {
         concealDue(now: now)
     }
 
-    /// The held lateness now: whole for `holdSeconds`, then falling.
+    /// Holds `lateness` from `now` on, for `holdSeconds`.
+    private func hold(_ lateness: Double, now: Double) {
+        while let last = holds.last, last.lateness <= lateness { holds.removeLast() }
+        holds.append((now, lateness))
+    }
+
+    /// The held lateness now: the most of the last `holdSeconds`, falling from what it was by `holdFall` a second
+    /// at most.
     private func heldLateness(now: Double) -> Double {
-        max(0, held - config.holdFall * max(0, now - heldAt - config.holdSeconds))
+        while let first = holds.first, now - first.at > config.holdSeconds { holds.removeFirst() }
+        held = max(holds.first?.lateness ?? 0, held - config.holdFall * max(0, now - heldAt))
+        heldAt = now
+        return held
     }
 
     private func mediaTime(pts: UInt32?, seq: UInt32) -> Double {
@@ -366,8 +446,8 @@ public final class Playout: @unchecked Sendable {
         let due = Double(deviceFrames) / rate + config.tickSeconds / 2
         while level < due {
             guard Double(concealRun) / rate < config.maxConcealSeconds else {
-                // The sender has stopped: let the sound fade out, and start again from whatever comes.
-                restart()
+                // The sender has stopped, or a long stall: let the sound fade out, and start again from whatever comes.
+                lose()
                 return
             }
             let n = codec.conceal(frames: frameFrames, into: &decoded)
