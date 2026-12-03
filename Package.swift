@@ -18,6 +18,11 @@ let package = Package(
         // The iOS app (ios/project.yml) links these two.
         .library(name: "LuchProto", targets: ["LuchProto"]),
         .library(name: "LuchReceive", targets: ["LuchReceive"]),
+        // The iOS gallery sends photos and videos with these: the control channel and pairing, the file server, and
+        // what to show when.
+        .library(name: "LuchNet", targets: ["LuchNet"]),
+        .library(name: "LuchCast", targets: ["LuchCast"]),
+        .library(name: "LuchGallery", targets: ["LuchGallery"]),
         .library(name: "LuchAudio", targets: ["LuchAudio"]),
         // The receivers' sound between network and device, for the Mac and the iOS app alike.
         .library(name: "LuchPlayout", targets: ["LuchPlayout"]),
@@ -41,7 +46,9 @@ let package = Package(
         .target(name: "LuchLocal", dependencies: ["LuchProto"], path: "Sources/LuchLocal"),
         // Finding receivers past mDNS and waking them (PROTOCOL.md 1, luchd's find/ and wake.rs).
         .target(name: "LuchFind", dependencies: ["LuchProto", "LuchNet"], path: "Sources/LuchFind"),
-        .target(name: "LuchCast", dependencies: ["LuchProto", "LuchNet", "LuchEngine"], path: "Sources/LuchCast"),
+        .target(name: "LuchCast", dependencies: ["LuchProto", "LuchNet"], path: "Sources/LuchCast"),
+        // A phone's photos and videos on a TV (the iOS gallery): what goes when, in which format, and following the TV.
+        .target(name: "LuchGallery", dependencies: ["LuchProto"], path: "Sources/LuchGallery"),
         .target(name: "LuchTV", dependencies: ["LuchProto", "LuchNet", "LuchCast"], path: "Sources/LuchTV"),
         .target(name: "LuchWeb", dependencies: ["LuchProto", "LuchNet", "LuchTV"], path: "Sources/LuchWeb"),
         // Crashes and failures to the developers' GlitchTip on their own: the signal handler is C (luch_crash.c).
@@ -82,7 +89,7 @@ let package = Package(
                     dependencies: ["LuchProto", "LuchNet", "LuchMedia", "LuchEngine", "LuchCast", "LuchLocal",
                                    "LuchPresent", "LuchFind", "LuchTV", "LuchWeb", "LuchReport", "LuchReceive",
                                    "LuchCrash", "LuchCrashProbe", "LuchUpdate", "LuchApp", "LuchPlayout", "LuchAudio",
-                                   "COpus", "LuchWays"],
+                                   "COpus", "LuchWays", "LuchGallery"],
                     path: "Tests/LuchTests"),
     ]
 )
