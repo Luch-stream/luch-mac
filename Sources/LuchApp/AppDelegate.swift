@@ -13,6 +13,7 @@ import LuchReceiveUI
 import LuchTV
 import LuchWeb
 import ServiceManagement
+import SystemConfiguration
 
 /// `@unchecked Sendable`: the only stored property is `UserDefaults`, documented thread-safe.
 final class Preferences: @unchecked Sendable {
@@ -180,6 +181,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         if !Home.isolated { try? finding.finder.start("auto") }
         let identity = senderIdentity()
         if !Home.isolated { discovery.publish(name: identity.name, id: identity.id) }
+        // Links and photos to an AirPlay TV pair as mirroring does: as this Mac, asking for a code when it shows one.
+        AirPlayPlay.connect = { [senderID = identity.id] d, info in
+            let ourName = SCDynamicStoreCopyComputerName(nil, nil) as String? ?? "Mac"
+            let t = AirPlayTarget(d, info: info, senderID: senderID, ourName: ourName)
+            return try airPlayLink(t, id: d.id, pairings: AirPlayPairings()) { password in
+                Thread.isMainThread ? AirPlayCode.ask(d.name, password: password)
+                    : DispatchQueue.main.sync { AirPlayCode.ask(d.name, password: password) }
+            }
+        }
         startLocalServer()
         caster.onChange = { [weak self] in DispatchQueue.main.async { self?.rebuildMenu() } }
         pairPrompt.start()
