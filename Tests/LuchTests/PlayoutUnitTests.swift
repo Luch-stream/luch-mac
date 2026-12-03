@@ -1,10 +1,12 @@
 // The playout's parts one by one: the ring, the opus head, the PCM concealment, the audio thread's fades.
 // SPDX-License-Identifier: GPL-3.0-or-later
+import Darwin
 import XCTest
 import LuchAudio
 import LuchMedia
 import LuchPlayout
 import LuchProto
+import LuchReceive
 
 final class PlayoutUnitTests: XCTestCase {
     func testRingWrapsAndNeverOverwritesWhatIsUnread() {
@@ -131,6 +133,56 @@ final class PlayoutUnitTests: XCTestCase {
         let steps = zip(played, played.dropFirst()).map { abs($1 - $0) }
         XCTAssertLessThan(steps.max() ?? 1, 0.5 / 100)
         XCTAssertEqual(playout.stats().underruns, 1)
+    }
+
+    /// A device that runs dry before the first packet starts the sound once: the second packet must not put in
+    /// silence and fade in again (a dip a few ms into every start).
+    func testADeviceThatRanDryFirstStartsTheSoundOnce() {
+        let playout = Playout(codec: PcmCodec())
+        playout.deviceFrames = 128
+        var starts = 0
+        playout.trace = { if $0.hasPrefix("start") { starts += 1 } }
+        var out = [Float](repeating: 0, count: 128 * 2)
+        out.withUnsafeMutableBufferPointer { playout.render(frames: 128, into: $0.baseAddress!) }
+        let packet = [UInt8](repeating: 0, count: 960)
+        playout.push(seq: 0, pts: 0, packet: packet, now: 0)
+        playout.push(seq: 1, pts: 5000, packet: packet, now: 0.005)
+        XCTAssertEqual(starts, 1)
+    }
+
+    /// What waited in the socket while the device started: only the decoder's config and the newest frame are
+    /// played, and the socket is not waited on once it is empty.
+    func testASinkStartsFromTheNewestFrameOfTheBacklog() throws {
+        let rx = socket(AF_INET, SOCK_DGRAM, 0), tx = socket(AF_INET, SOCK_DGRAM, 0)
+        defer { close(tx) }
+        var a = sockaddr_in()
+        a.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        a.sin_family = sa_family_t(AF_INET)
+        a.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+        withUnsafeMutablePointer(to: &a) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                _ = Darwin.bind(rx, $0, len)
+                _ = getsockname(rx, $0, &len)
+                _ = connect(tx, $0, len)
+            }
+        }
+        func send(seq: UInt32, flags: PacketFlags, _ body: [UInt8]) {
+            let d = Proto.header(kind: .audio, flags: flags, shard: 0, shards: 1, seq: seq, ptsUS: seq * 5000,
+                                 frameLen: UInt32(body.count), hostLat: 0) + body
+            _ = d.withUnsafeBytes { Darwin.send(tx, $0.baseAddress, d.count, 0) }
+        }
+        send(seq: 0, flags: .config, Array("OpusHead".utf8) + [UInt8](repeating: 1, count: 11))
+        for seq in 1...5 { send(seq: UInt32(seq), flags: [], [UInt8](repeating: UInt8(seq), count: 40)) }
+        let input = AudioInput(fd: rx)
+        defer { input.close() }
+        usleep(20_000)
+        let start = input.backlog()
+        XCTAssertEqual(start.map(\.isConfig), [true, false])
+        XCTAssertEqual(start.last?.seq, 5)
+        let began = Date()
+        XCTAssertTrue(input.backlog().isEmpty)
+        XCTAssertLessThan(Date().timeIntervalSince(began), 0.1, "a quiet socket is waited on 2 ms, no more")
     }
 
     func testStatsAreReadyForTheReceiversMessage() {

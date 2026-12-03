@@ -237,7 +237,9 @@ public final class Playout: @unchecked Sendable {
             return abs(ahead) > 64 ? 0 : Double(ahead) * frameSeconds
         }
         var measured = level + gap + lateBy
-        if !started || shared.exchange(S.starved, 0) != 0 {
+        // Read every time: a device that ran dry before the first packet must not start the sound a second time.
+        let starved = shared.exchange(S.starved, 0) != 0
+        if !started || starved {
             // Nothing is playing: silence up to the target, and the sound fades in after it.
             started = true
             if target > measured { putSilence(frames: Int((target - measured) * rate)) }
