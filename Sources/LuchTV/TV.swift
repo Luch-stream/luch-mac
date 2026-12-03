@@ -42,6 +42,11 @@ public enum TVKind: String, CaseIterable, Comparable, Sendable {
     /// The way it is shown as (LuchWays): this Mac reaches Miracast over the network only, which is MS-MICE.
     public var way: String { self == .miracast ? "mice" : rawValue }
 
+    /// The kind of a way's name (LuchWays), the inverse of `way`.
+    public init?(way: String) {
+        self.init(rawValue: way == "mice" ? "miracast" : way)
+    }
+
     /// About how long a press takes to show on the TV (ms), measured on real devices of each kind.
     public var controlMs: Int {
         switch self {
@@ -60,7 +65,7 @@ public struct TVError: Error, LocalizedError, Equatable {
 }
 
 /// A TV found on the network that is not (only) a Luch receiver.
-public struct Device: Equatable {
+public struct Device: Equatable, Sendable {
     /// "dlna:<UDN>", "cast:<id>", "miracast:<container id>" or "airplay:<device id>": stable across restarts, never
     /// a Luch id.
     public var id: String
@@ -73,7 +78,7 @@ public struct Device: Equatable {
     /// The network interface it was found on (0: any): what reaches it is sent from there, past a VPN.
     public var interface: UInt32 = 0
 
-    public enum Control: Equatable {
+    public enum Control: Equatable, Sendable {
         /// AVTransport's control URL and service type as announced (SOAP actions are named with it), and
         /// RenderingControl's when there is one.
         case dlna(avTransport: String, avType: String, rendering: (url: String, type: String)?)
