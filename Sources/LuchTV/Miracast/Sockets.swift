@@ -78,10 +78,15 @@ final class TCPConn: @unchecked Sendable {
     deinit { Darwin.close(fd) }
 
     /// Connects to `to` within `timeout` seconds.
-    static func connect(_ to: SockAddr, timeout: Double) throws -> TCPConn {
+    /// `interface` (0: any) is the one the TV was found on: the connection goes out there, past a VPN.
+    static func connect(_ to: SockAddr, timeout: Double, interface: UInt32 = 0) throws -> TCPConn {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { throw TVError("no socket: \(String(cString: strerror(errno)))") }
         let c = TCPConn(fd: fd)
+        if interface != 0 {
+            var index = interface
+            setsockopt(fd, IPPROTO_IP, IP_BOUND_IF, &index, socklen_t(MemoryLayout<UInt32>.size))
+        }
         let flags = fcntl(fd, F_GETFL)
         _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
         let r = withSockaddr(try to.raw()) { Darwin.connect(fd, $0, $1) }
@@ -177,14 +182,19 @@ final class TCPListener: @unchecked Sendable {
 final class UDPSocket: @unchecked Sendable {
     let fd: Int32
 
-    init(host: String, port: UInt16 = 0) throws {
+    /// `tos` 40 << 2 is CS5, Wi-Fi's video queue (WMM), as the Luch streams are marked; sound goes as CS6 (48).
+    /// `interface` (0: any): the one the TV was found on.
+    init(host: String, port: UInt16 = 0, tos: Int32 = 40 << 2, interface: UInt32 = 0) throws {
         let fd = socket(AF_INET, SOCK_DGRAM, 0)
         guard fd >= 0 else { throw TVError("no socket") }
         self.fd = fd
         var size: Int32 = 1 << 20
         setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &size, socklen_t(MemoryLayout<Int32>.size))
-        // CS5: Wi-Fi's video queue (WMM), as the Luch streams are marked.
-        var tos: Int32 = 40 << 2
+        if interface != 0 {
+            var index = interface
+            setsockopt(fd, IPPROTO_IP, IP_BOUND_IF, &index, socklen_t(MemoryLayout<UInt32>.size))
+        }
+        var tos = tos
         setsockopt(fd, IPPROTO_IP, IP_TOS, &tos, socklen_t(MemoryLayout<Int32>.size))
         let r = withSockaddr(try SockAddr(host: host, port: port).raw()) { bind(fd, $0, $1) }
         // Thrown with every property set, so deinit closes it.
@@ -202,6 +212,24 @@ final class UDPSocket: @unchecked Sendable {
 
     func send(_ b: [UInt8]) {
         _ = b.withUnsafeBytes { Darwin.send(fd, $0.baseAddress, $0.count, 0) }
+    }
+
+    /// Sends one datagram to `to` (an unconnected socket: the timing and control ports answer whoever asks).
+    func send(_ b: [UInt8], to: SockAddr) {
+        guard let a = try? to.raw() else { return }
+        _ = b.withUnsafeBytes { p in withSockaddr(a) { sendto(fd, p.baseAddress, p.count, 0, $0, $1) } }
+    }
+
+    /// One datagram and who sent it, or nil after `timeout` seconds.
+    func recvFrom(timeout: Double) -> ([UInt8], SockAddr)? {
+        guard wait(fd, seconds: timeout) else { return nil }
+        var buf = [UInt8](repeating: 0, count: 2048)
+        var a = sockaddr_in()
+        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let n = withUnsafeMutablePointer(to: &a) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.recvfrom(fd, &buf, buf.count, 0, $0, &len) }
+        }
+        return n > 0 ? (Array(buf[0..<n]), SockAddr(a)) : nil
     }
 
     /// One datagram, or nil after `timeout` seconds.
