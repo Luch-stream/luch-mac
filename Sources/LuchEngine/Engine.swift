@@ -916,7 +916,14 @@ public final class Engine: @unchecked Sendable {
         let rtt = await control?.rttMs ?? 0
         guard let tx = videoTx else {
             if options.soundOnly {
-                log(String(format: "stats: sound only, %llu pkt, rtt %.1f ms", audioFrames, rtt))
+                var line = String(format: "stats: sound only, %llu pkt, rtt %.1f ms", audioFrames, rtt)
+                // The receiver's playout (underruns, concealment, latency): what a sound test on two devices reads.
+                if let audio = receiverStats.audio, let data = try? JSONEncoder().encode(audio),
+                   let text = String(data: data, encoding: .utf8)
+                {
+                    line += " audio \(text)"
+                }
+                log(line)
             }
             return
         }
