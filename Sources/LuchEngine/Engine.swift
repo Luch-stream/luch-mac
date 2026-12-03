@@ -594,16 +594,22 @@ public final class Engine: @unchecked Sendable {
         // write raises SIGPIPE and kills the process instead of returning EPIPE.
         signal(SIGPIPE, SIG_IGN)
         signal(SIGINT, SIG_IGN)
-        let sigint = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
+        // Not on the main queue: the CLI calls this from its top-level code, which holds the main queue while the run
+        // loop runs, so nothing queued there would ever run (neither Ctrl-C nor --seconds stopped the CLI).
+        let sigint = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global())
         sigint.setEventHandler { [weak self] in Task { await self?.stop(reason: "SIGINT") } }
         sigint.resume()
-        if options.seconds > 0 {
-            DispatchQueue.main.asyncAfter(deadline: .now() + options.seconds) { [weak self] in
-                Task { await self?.stop(reason: "timer \(self?.options.seconds ?? 0) s") }
-            }
-        }
+        stopAfter(seconds: options.seconds)
         RunLoop.main.run()
         sigint.cancel()
+    }
+
+    /// Stops the session after `seconds` (`--seconds`; 0 never), off the main queue for the same reason as `run`.
+    public func stopAfter(seconds: Double) {
+        guard seconds > 0 else { return }
+        DispatchQueue.global().asyncAfter(deadline: .now() + seconds) { [weak self] in
+            Task { await self?.stop(reason: "timer \(seconds) s") }
+        }
     }
 
     public func stop(reason: String) async {
@@ -756,9 +762,10 @@ public final class Engine: @unchecked Sendable {
         case .reports:
             // Taken by the connector, as they come (Reports.take).
             break
-        case .closed:
-            // As before: a closed channel is not a stop of its own — the missing stats end the session.
-            break
+        case let .closed(why):
+            // The receiver went away (it stopped, quit or lost the network): nothing more reaches it, so the session
+            // ends here, as it would after its `stop`.
+            await stop(reason: "the receiver closed the connection (\(why))")
         }
     }
 
