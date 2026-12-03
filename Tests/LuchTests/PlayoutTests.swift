@@ -77,6 +77,34 @@ final class PlayoutTests: XCTestCase {
         }
     }
 
+    /// Opus in every frame length a sender may use (the Mac sends 20 ms, luchd 5): each packet is decoded whole and
+    /// played at its own length, on a clean network with drift; with copies, 2 % lost leaves next to nothing audible
+    /// (the first loss may come before the wait covers its copy). 60 ms frames carry no copies: two do not fit a
+    /// datagram at 128 kbit/s. (luch-recv and the web receiver took every packet for 5 ms until December 2026; this
+    /// playout always went by the length of what it decoded.)
+    func testOpusOfEveryFrameLengthPlaysCleanly() {
+        for ms in [5, 10, 20, 40, 60] {
+            var clean = Scenario(name: "\(ms) ms, clean, +100 ppm", seconds: 12, senderPpm: 100)
+            clean.frameMs = ms
+            check(clean) { r, st in
+                XCTAssertEqual(r.discontinuities, 0, clean.name)
+                XCTAssertEqual(st.plc, 0, clean.name)
+                XCTAssertEqual(st.underruns, 0, clean.name)
+                XCTAssertLessThan(r.latencyP99Ms, 15, "never a packet's length more: \(clean.name)")
+            }
+            guard ms < 60 else { continue }
+            var lossy = Scenario(name: "\(ms) ms, 2 % lost, copies", seconds: 20, loss: 0.02, jitterMean: 1,
+                                 jitterSd: 1)
+            lossy.frameMs = ms
+            lossy.red = true
+            check(lossy) { r, st in
+                XCTAssertGreaterThan(st.repaired, 0, lossy.name)
+                XCTAssertEqual(st.underruns, 0, lossy.name)
+                XCTAssertLessThanOrEqual(r.discontinuities, 3, lossy.name)
+            }
+        }
+    }
+
     /// Opus over the same network: libopus's PLC is not seamless on a pure tone (about every other concealment shows),
     /// but every discontinuity is a concealment, none is an underrun, and the delay stays bounded.
     func testOpusConcealsWithItsOwnPLC() {
