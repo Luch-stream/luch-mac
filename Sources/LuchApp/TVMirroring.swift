@@ -85,7 +85,13 @@ final class TVMirroring: @unchecked Sendable {
                 case .mice:
                     // The TV is invited, then connects back for RTSP and asks once to allow this Mac.
                     say(.connecting)
-                    link = try MiracastLink.open(device, want: want, sourceName: SCDynamicStoreCopyComputerName(nil, nil) as String? ?? "Mac")
+                    // A TV set to ask for a PIN shows it once invited the secure way: the person types it here.
+                    link = try MiracastLink.open(device, want: want,
+                                                 sourceName: SCDynamicStoreCopyComputerName(nil, nil) as String? ?? "Mac",
+                                                 askPIN: { name in
+                                                     DispatchQueue.main.async { step("Type the PIN \(name) shows") }
+                                                     return DispatchQueue.main.sync { MicePIN.ask(name) }
+                                                 })
                 default:
                     throw TVError("\(device.name) is not reached that way from this Mac")
                 }
@@ -280,5 +286,36 @@ extension AppDelegate {
         parent.submenu = m
         parent.toolTip = "How long after capture a Chromecast shows a picture (Cast Streaming's target delay)"
         return parent
+    }
+}
+
+/// The window for the PIN a Miracast TV shows when it is set to ask for one (MS-MICE's secure way): 8 digits, spaces
+/// and dashes allowed. It stays until they are right or the person cancels.
+enum MicePIN {
+    /// What the window says under its title, before anything was typed and after a wrong-looking PIN.
+    static func words(_ name: String, typed: String?) -> String {
+        typed == nil ? "Type the \(Mice.pinDigits)-digit PIN \(name) shows."
+            : "The PIN is \(Mice.pinDigits) digits, as \(name) shows it."
+    }
+
+    /// Asks on the main thread, as a modal window; the PIN's digits, or nil when cancelled.
+    static func ask(_ name: String) -> String? {
+        let alert = NSAlert()
+        alert.messageText = "Pair with \(name)"
+        alert.informativeText = words(name, typed: nil)
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 220, height: 30))
+        field.placeholderString = "1234 5678"
+        field.font = .monospacedDigitSystemFont(ofSize: 20, weight: .regular)
+        field.alignment = .center
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Pair")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        NSApp.activate(ignoringOtherApps: true)
+        while alert.runModal() == .alertFirstButtonReturn {
+            if let pin = Mice.cleanPin(field.stringValue) { return pin }
+            alert.informativeText = words(name, typed: field.stringValue)
+        }
+        return nil
     }
 }

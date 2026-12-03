@@ -64,4 +64,11 @@ final class TVMirroringTests: XCTestCase {
         XCTAssertNil(picks.apply(["cmd": "cast", "items": ["/tmp/film.mp4"]], row: "cast:a")["options"],
                      "Miracast plays no files: the cast takes the best way")
     }
+
+    func testThePinWindowSaysWhatToType() {
+        XCTAssertEqual(MicePIN.words("Living room TV", typed: nil), "Type the 8-digit PIN Living room TV shows.")
+        XCTAssertEqual(MicePIN.words("Living room TV", typed: "1234"), "The PIN is 8 digits, as Living room TV shows it.")
+        XCTAssertEqual(Mice.cleanPin("1234-5678"), "12345678")
+        XCTAssertNil(Mice.cleanPin("1234 567"))
+    }
 }
