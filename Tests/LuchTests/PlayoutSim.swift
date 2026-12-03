@@ -52,6 +52,13 @@ struct Scenario {
     var headEvery = 2.0
     /// Each packet carries copies of earlier frames (AudioRed: n−2 and n−4), as to a receiver with `hw.audio_red`.
     var red = false
+    /// The sender's frames, ms: 5, or the Mac sender's 20 for Opus (PCM is never more than 5).
+    var frameMs = 5
+    /// Frames sent at once: 4 for PCM cut from the 20 ms buffers a capture or a 20 ms timer hands over.
+    var sendEvery = 1
+    /// Each send is this late at most, ms, uniformly: an ordinary macOS timer of a background process fires up to
+    /// 9 ms late (a sound check measured 0 to 9 ms on a 20 ms timer).
+    var timerLateMs = 0.0
 }
 
 struct Packet {
@@ -99,10 +106,10 @@ struct SimResult {
 enum Sim {
     static let rate = 48_000.0
     static let tone = 997.0
-    static let frame = 240
-
     /// The sender's packets: the tone at 0.5 of full scale, cut and encoded as the Mac sender does.
     static func packets(_ s: Scenario) -> [Packet] {
+        let frameMs = s.pcm ? min(s.frameMs, 5) : s.frameMs
+        let frame = Int(rate) * frameMs / 1000
         let count = Int(s.seconds * rate) / frame
         let step = (1 + s.senderPpm / 1e6)
         var samples = [Float](repeating: 0, count: count * frame * 2)
@@ -112,19 +119,23 @@ enum Sim {
             samples[2 * i + 1] = v
         }
         var out: [Packet] = []
-        let audio = OpusAudio(pcm: s.pcm)!
+        let audio = OpusAudio(frameMs: frameMs, pcm: s.pcm)!
         var seq: UInt32 = 1000
         var nextHead = 0.0
         var current = 0
-        var red = AudioRed(frameMs: 5)
+        var red = AudioRed(frameMs: frameMs)
+        var timer = SimRandom(state: s.seed &+ 0x5EED)
+        var batch = 0.0
         audio.onPacket = { data, _ in
-            let sent = Double(current * frame) / (rate * step)
+            if current % max(1, s.sendEvery) == 0 {
+                batch = Double(current * frame) / (rate * step) + timer.uniform() * s.timerLateMs / 1000
+            }
+            let sent = batch
+            let pts = UInt32(truncatingIfNeeded: current * frameMs * 1000)
             if !s.pcm, sent >= nextHead {
-                out.append(Packet(seq: 0, pts: UInt32(truncatingIfNeeded: current * 5000), bytes: [UInt8](audio.head),
-                                  config: true, sent: sent))
+                out.append(Packet(seq: 0, pts: pts, bytes: [UInt8](audio.head), config: true, sent: sent))
                 nextHead += s.headEvery
             }
-            let pts = UInt32(truncatingIfNeeded: current * 5000)
             var packet = Packet(seq: seq, pts: pts, bytes: [UInt8](data), config: false, sent: sent)
             if s.red {
                 // The datagram as the sender makes it, and its copies as the receiver reads them.
@@ -174,9 +185,33 @@ enum Sim {
         return arrivals.sorted { $0.1 < $1.1 }
     }
 
+    /// The arrivals a sound check recorded (`LuchSoundCheck --trace`, its `p` lines): each packet's own number and
+    /// pts at the time it came, counted from the device's start (the `engine` line); the bytes are the tone's, cut
+    /// and encoded here as `s` says. The Opus decoder's config goes just before the first packet.
+    static func recorded(_ trace: String, _ s: Scenario) -> [(Packet, Double)] {
+        let tone = packets(s).filter { !$0.config }
+        let head = packets(s).first { $0.config }
+        let frameUs = Double((s.pcm ? min(s.frameMs, 5) : s.frameMs) * 1000)
+        var start: Double?
+        var out: [(Packet, Double)] = []
+        for line in trace.split(separator: "\n") {
+            let f = line.split(separator: " ")
+            if f.first == "engine", f.count > 1 { start = Double(f[1]) }
+            guard f.count > 4, f[0] == "p", let seq = UInt32(f[1]), let at = Double(f[2]), let pts = UInt32(f[4]),
+                  let t0 = start else { continue }
+            let k = Int((Double(pts) / frameUs).rounded())
+            guard k < tone.count else { break }
+            if out.isEmpty, let head { out.append((head, at - t0)) }
+            out.append((Packet(seq: seq, pts: pts, bytes: tone[k].bytes, config: false, sent: at - t0), at - t0))
+        }
+        return out
+    }
+
     /// Runs a receiver through the scenario; the left channel of what the device played, and the delays seen.
-    static func run(_ s: Scenario, _ receiver: SimReceiver, playout: Playout? = nil) -> SimResult {
-        let arrivals = network(packets(s), s)
+    /// `arrivals` replaces the scenario's network (a recorded run).
+    static func run(_ s: Scenario, _ receiver: SimReceiver, playout: Playout? = nil,
+                    arrivals given: [(Packet, Double)]? = nil) -> SimResult {
+        let arrivals = given ?? network(packets(s), s)
         let cycle = Double(s.deviceFrames) / rate
         var out: [Float] = []
         out.reserveCapacity(Int((s.seconds + 1) * rate))

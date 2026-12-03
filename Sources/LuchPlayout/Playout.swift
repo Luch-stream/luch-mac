@@ -97,6 +97,9 @@ public final class Playout: @unchecked Sendable {
     }
     /// What the ring is aiming at now, seconds.
     public var target: Double { Double(shared.load(S.targetUs)) / 1e6 }
+    /// Each decision of the network thread, one line each, for a sound check's per-packet trace: set before the first
+    /// packet; nil (always, outside a sound check) costs nothing.
+    public var trace: ((String) -> Void)?
 
     // MARK: shared, lock-free
 
@@ -220,6 +223,11 @@ public final class Playout: @unchecked Sendable {
         let target = min(config.maxTargetSeconds,
                          jitter.lateness(quantile: config.quantile) + 1.5 * device + config.safetySeconds + copies)
         shared.store(S.targetUs, Int64(target * 1e6))
+        if let trace {
+            trace(String(format: "p %u %.4f pts %u late %.2f level %.2f next %d target %.2f copies %.1f", seq, now,
+                         pts ?? 0, lateBy * 1000, level * 1000,
+                         nextSeq.map { Int(Int32(bitPattern: seq &- $0)) } ?? 0, target * 1000, copies * 1000))
+        }
 
         // What the ring would hold now for this packet had it and those before it come on time: the ones before it
         // that are still on their way count as if here (they are late, which is lateness, not a short ring).
@@ -233,6 +241,7 @@ public final class Playout: @unchecked Sendable {
             // Nothing is playing: silence up to the target, and the sound fades in after it.
             started = true
             if target > measured { putSilence(frames: Int((target - measured) * rate)) }
+            trace?(String(format: "start %.4f silence %.2f", now, max(0, target - measured) * 1000))
             fadeIn = fadeFrames
             base = nil
             measured = level + gap + lateBy
@@ -241,6 +250,7 @@ public final class Playout: @unchecked Sendable {
             // cycle low is only the moment: the device has just taken its cycle.)
             let frames = Int(((target - measured) * rate / 120).rounded(.up)) * 120
             put(frames: codec.conceal(frames: frames, into: &decoded))
+            trace?(String(format: "grow %.4f %.2f", now, Double(frames) / rate * 1000))
             measured = level + gap + lateBy
             if let b = base { base = b + Double(frames) / rate }
         }
@@ -268,6 +278,7 @@ public final class Playout: @unchecked Sendable {
         guard ahead >= 0, ahead <= 64, waiting[seq] == nil else { return }
         waiting[seq] = Waiting(packet: packet, arrival: now, media: mediaTime(pts: pts, seq: seq))
         copied[Int(seq % UInt32(copied.count))] = seq
+        trace?(String(format: "copy %u %.4f", seq, now))
         shared.add(S.repaired)
         drain(now: now)
     }
@@ -292,6 +303,7 @@ public final class Playout: @unchecked Sendable {
             let ahead = Int32(bitPattern: seq &- expected)
             let current = nextMedia.map { media >= $0 - frameSeconds / 2 } ?? false
             if ahead < 0, !current {
+                trace?(String(format: "late %u %.4f", seq, now))
                 shared.add(S.late)
                 return
             }
@@ -330,6 +342,7 @@ public final class Playout: @unchecked Sendable {
                 return
             }
             let n = codec.conceal(frames: frameFrames, into: &decoded)
+            trace?(String(format: "plc %u %.4f level %.2f", nextSeq ?? 0, now, level * 1000))
             shared.add(S.plc)
             put(frames: n)
             concealRun += n
@@ -385,6 +398,7 @@ public final class Playout: @unchecked Sendable {
         if error > config.hardSeconds, shared.load(S.skipRequest) == 0 {
             // Far too much (a burst after a stall): down to the target at once, crossfaded on the audio thread.
             shared.store(S.skipRequest, Int64(error * rate))
+            trace?(String(format: "skip %.4f %.2f", now, error * 1000))
             base = target
             integral = 0
             return

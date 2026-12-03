@@ -2,10 +2,11 @@
 // LuchPlayout, AVAudioSourceNode) into the real output device, with what the playout plays recorded on the way and
 // its numbers written once a second. A sender (`luch mirror --synthetic --tone 997`) sends to it by address.
 //
-//   LuchSoundCheck --port N --seconds N --wav out.wav [--stats out.jsonl]
+//   LuchSoundCheck --port N --seconds N --wav out.wav [--stats out.jsonl] [--trace out.txt]
 //
 // The WAV is the left channel as it goes to the device, 32-bit float at 48 kHz; RecordedToneTests reads it with the
-// playout tests' discontinuity detector and THD+N. Nothing here mutes the Mac: whoever runs it does.
+// playout tests' discontinuity detector and THD+N. The trace is the playout's every decision, one line each (Playout.trace),
+// kept in memory and written at the end. Nothing here mutes the Mac: whoever runs it does.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import CoreAudio
 import CoreMedia
@@ -20,6 +21,7 @@ struct Options {
     var seconds = 60.0
     var wav = "soundcheck.wav"
     var stats: String?
+    var trace: String?
 }
 
 func parse() -> Options {
@@ -33,8 +35,9 @@ func parse() -> Options {
         case "--seconds": o.seconds = Double(value) ?? o.seconds
         case "--wav": o.wav = value
         case "--stats": o.stats = value
+        case "--trace": o.trace = value
         default:
-            FileHandle.standardError.write(Data("usage: LuchSoundCheck --port N --seconds N --wav F [--stats F]\n".utf8))
+            FileHandle.standardError.write(Data("usage: LuchSoundCheck --port N --seconds N --wav F [--stats F] [--trace F]\n".utf8))
             exit(2)
         }
     }
@@ -121,6 +124,18 @@ final class Locked<T>: @unchecked Sendable {
     }
 }
 
+/// The playout's trace lines (each with its own time), in memory until the end.
+final class TraceLines: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lines: [String] = []
+
+    init() { lines.reserveCapacity(200_000) }
+
+    func append(_ line: String) { lock.withLock { lines.append(line) } }
+
+    var text: String { lock.withLock { lines.joined(separator: "\n") + "\n" } }
+}
+
 func cpuSeconds() -> Double {
     var r = rusage()
     getrusage(RUSAGE_SELF, &r)
@@ -131,11 +146,13 @@ let options = parse()
 // A few seconds more than asked: the start and the end are trimmed by the analysis.
 let recorder = Recorder(seconds: options.seconds + 30)
 let current = Locked<AudioSession?>(nil)
+let traced = TraceLines()
 let receiver = Receiver(name: "Sound Check", sink: NullSink(), audioCodecs: ["audio/opus", "audio/pcm"],
                         port: options.port, announce: false, id: UUID().uuidString)
 receiver.makeAudio = { [weak receiver] input in
     let session = AudioSession(input: input, codec: receiver?.audioCodec)
     session.tap = { x, n in recorder.append(x, n) }
+    if options.trace != nil { session.trace = { line in traced.append(line) } }
     current.value = session
     return session
 }
@@ -190,6 +207,9 @@ timer.setEventHandler {
             do {
                 try recorder.write(to: options.wav)
                 log("soundcheck: wrote \(Double(recorder.count) / 48_000) s to \(options.wav)")
+                if let path = options.trace {
+                    try traced.text.write(toFile: path, atomically: true, encoding: .utf8)
+                }
             } catch {
                 log("soundcheck: could not write the WAV: \(error)")
             }

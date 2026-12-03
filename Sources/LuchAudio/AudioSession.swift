@@ -44,6 +44,12 @@ public final class AudioSession: AudioSink, @unchecked Sendable {
     /// the playout played. Set before `start`; it must not lock or allocate.
     public var tap: (@Sendable (UnsafePointer<Float>, Int) -> Void)?
 
+    /// The playout's per-packet trace (Playout.trace), for a sound check. Set before `start`.
+    public var trace: ((String) -> Void)? {
+        get { playout.trace }
+        set { playout.trace = newValue }
+    }
+
     public init(input: AudioInput, codec: String? = nil) {
         self.input = input
         pcm = codec == PcmFrames.codec
@@ -104,6 +110,7 @@ public final class AudioSession: AudioSink, @unchecked Sendable {
             return
         }
         let frames = device.frames ?? 512
+        playout.trace?(String(format: "engine %.4f %d", Self.now(), frames))
         playout.deviceFrames = frames
         playout.outputLatency = engine.outputNode.presentationLatency + Double(frames) / 48000
         let out = Output(frames: frames, presentationLatency: engine.outputNode.presentationLatency,

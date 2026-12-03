@@ -21,6 +21,8 @@ final class PlayoutTests: XCTestCase {
     private func check(_ s: Scenario, file: StaticString = #filePath, line: UInt = #line,
                        _ judge: (SimResult, Playout.Stats) -> Void) {
         let receiver = PlayoutReceiver(s)
+        // `LUCH_SIM_TRACE=1`: the playout's every decision, as a sound check's trace has them.
+        if ProcessInfo.processInfo.environment["LUCH_SIM_TRACE"] != nil { receiver.playout.trace = { note($0) } }
         let r = Sim.run(s, receiver, playout: receiver.playout)
         let st = r.stats ?? Playout.Stats()
         note("\(s.pcm ? "pcm " : "opus")\(s.red ? "+red" : "") \(s.name): \(r.line), plc \(st.plc), " +
@@ -120,6 +122,27 @@ final class PlayoutTests: XCTestCase {
             XCTAssertLessThan(r.discontinuities, 8)
             XCTAssertLessThan(r.latencyLastMs, 40)
         }
+    }
+
+    /// A sound check's recorded arrivals played through the playout here, with a 128-frame device: what that run
+    /// would have played with this playout. On demand: `LUCH_ARRIVALS=run.trace LUCH_ARRIVALS_CODEC=opus20|pcm
+    /// swift test --filter testRecordedArrivals`.
+    func testRecordedArrivals() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["LUCH_ARRIVALS"] != nil, "the replay is on demand")
+        let trace = try String(contentsOfFile: env["LUCH_ARRIVALS"] ?? "", encoding: .utf8)
+        let pcm = env["LUCH_ARRIVALS_CODEC"] == "pcm"
+        var s = Scenario(name: "recorded", seconds: 400, deviceFrames: 128, pcm: pcm)
+        s.frameMs = pcm ? 5 : 20
+        let arrivals = Sim.recorded(trace, s)
+        s.seconds = (arrivals.last?.1 ?? 1) - 0.1
+        let receiver = PlayoutReceiver(s)
+        if env["LUCH_SIM_TRACE"] != nil { receiver.playout.trace = { note($0) } }
+        let r = Sim.run(s, receiver, playout: receiver.playout, arrivals: arrivals)
+        let st = r.stats ?? Playout.Stats()
+        note("replayed \(arrivals.count) packets, \(String(format: "%.1f", s.seconds)) s: \(r.line)")
+        note("    plc \(st.plc) late \(st.late) underruns \(st.underruns) resyncs \(st.resyncs) " +
+             "overflow \(st.overflowDropped) target \(String(format: "%.1f", st.targetMs)) ms")
     }
 
     /// The table of before and after, for the record: `LUCH_PLAYOUT_TABLE=1 swift test -c release -Xswiftc
