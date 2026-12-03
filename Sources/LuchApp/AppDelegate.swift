@@ -188,7 +188,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         setUpPresenting { [weak self] id in self?.currentReceiverID == id ? self?.engine : nil }
         wireTogether()
         caster.tvs.onChange = { [weak self] in DispatchQueue.main.async { self?.refreshReceivers() } }
-        if !Home.isolated { caster.tvs.start() } // other TVs (DLNA, Chromecast) are real ones: not for a test instance
+        // Other TVs (DLNA, Chromecast, AirPlay screens) are real ones: not for a test instance.
+        if !Home.isolated {
+            caster.tvs.browse(AirPlayDNS.browser())
+            caster.tvs.start()
+        }
         startWebReceiver()
         MainActor.assumeIsolated { startReceivingIfChosen() }
 
@@ -218,6 +222,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
     let caster = Caster()
     let pairPrompt = PairPrompt()
     let together = Together()
+    /// A TV without Luch showing this screen (Cast Streaming, Miracast), if any (TVMirroring.swift).
+    let tvMirroring = TVMirroring()
     /// "Receive on This Mac" (AppDelegate+Receive.swift).
     let receiving = MacReceiver()
     /// Updating the app by itself (Updates.swift).
@@ -297,7 +303,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                 ["id": receiver.id, "name": receiver.name, "model": receiver.model,
                  "address": receiver.address, "iface": receiver.interfaceName,
                  "port": Int(receiver.port), "kind": TVKind.of(receiver.id).rawValue,
-                 "mirroring": engine != nil && currentReceiverID == receiver.id,
+                 "mirroring": (engine != nil && currentReceiverID == receiver.id) || tvMirroring.row == receiver.id,
                  "media_types": caster.mediaTypes(receiver.id) ?? finding.finder.cachedWelcome(receiver.id)?["media_types"] ?? NSNull()]
             }]
         case "state":
@@ -322,8 +328,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
             let match = receivers.first { $0.id == wanted || $0.name == wanted }
                 ?? (receivers.count == 1 ? receivers[0] : nil)
             guard let receiver = match else { return ["error": "receiver not found"] }
+            if let way = tvMirrorWay(receiver) {
+                guard request["source"] == nil || request["source"] as? String == "audio" || way.kind != .airplay else {
+                    return ["error": "\(receiver.name) is mirrored by macOS itself over AirPlay: no source to choose"]
+                }
+                startTVMirror(receiver, way: way, soundOnly: request["source"] as? String == "audio")
+                return ["ok": true, "receiver": receiver.name, "way": way.kind.way]
+            }
             if TVKind.of(receiver.id) != .luch {
-                return ["error": "\(receiver.name) has no Luch app: it plays files and links (luchctl cast), not this screen"]
+                return ["error": "\(receiver.name) cannot show this screen: it plays files and links (luchctl cast)"]
             }
             if let word = request["source"] as? String {
                 guard let source = MirrorSource.parse(word, which: request["which"] as? String) else {
@@ -418,6 +431,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
             }
             menu.addItem(.run("Stop Mirroring", symbol: "stop.circle") { [weak self] in self?.stopMirror() })
         }
+        addTVMirrorStatus(to: menu)
         let playingTogether = together.addStatusItems(to: menu)
         if needsScreenRecording { screenRecordingItems().forEach(menu.addItem) }
         let update = updates.menuItems()
@@ -439,7 +453,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
             decorate(item, for: receiver, menu: sub, row: way)
             item.submenu = sub
             if caster.existing(receiver.id)?.showing != nil || currentReceiverID == receiver.id
-                || caster.tvs.session(receiver.id) != nil { item.state = .on }
+                || caster.tvs.session(receiver.id) != nil || tvMirroring.row == receiver.id { item.state = .on }
             menu.addItem(item)
         }
         finding.addMenu(to: menu, online: receivers)
@@ -573,6 +587,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         settings.addItem(choices("Sound Frame Size", frames, chosen: String(Preferences.shared.audioFrameMs),
                                  #selector(setAudioFrameMs(_:))))
         // The default for every receiver without its own choice (its own is under the receiver, Sound Format).
+        settings.addItem(castDelayItem())
         settings.addItem(choices("Sound Format", SoundFormat.allCases.map { ($0.rawValue, $0.label) },
                                  chosen: SyncStore.shared.defaultSoundFormat.rawValue, #selector(setSoundFormat(_:))))
         if let engine, engine.options.audio || engine.options.soundOnly {
@@ -647,6 +662,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
 
     func startMirror(_ receiver: Receiver, soundOnly: Bool = false, extend: Bool? = nil,
                      ultra: UltraPriority? = nil, window: CGWindowID? = nil, displayID: CGDirectDisplayID? = nil) {
+        // A TV without Luch (or one picked to be reached another way) goes its own way (TVMirroring.swift).
+        if let way = tvMirrorWay(receiver) {
+            startTVMirror(receiver, way: way, soundOnly: soundOnly)
+            return
+        }
         // Nothing asked for: the way chosen for this TV in its menu (also for mirror on launch and luchctl).
         let saved = Preferences.shared.screenMode(for: receiver.id)
         let ultra = ultra ?? (extend == nil && !soundOnly ? saved.ultra : nil)
@@ -671,42 +691,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         beginMirror(receiver, soundOnly: soundOnly, extend: extend, ultra: ultra, window: window, displayID: displayID)
     }
 
+    /// Whether this Mac may record its screen; asks (with our words first) when it was never asked. False when it may
+    /// not: the menu then says what to do.
+    func screenRecordingAllowed(for receiver: Receiver) -> Bool {
+        guard !CGPreflightScreenCaptureAccess() else { return true }
+        // What it is for and what to click, before macOS's own words.
+        guard FirstLaunch.explainScreenRecording(for: receiver.name) else {
+            state = "Idle"
+            rebuildMenu()
+            return false
+        }
+        // The system dialog only comes forward for a regular, active app; a background
+        // accessory app gets an immediate "declined" with no window at all.
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+        _ = CGRequestScreenCaptureAccess()
+        if !CGPreflightScreenCaptureAccess() {
+            // Second system path: ScreenCaptureKit itself triggers the prompt on modern macOS.
+            let ready = DispatchSemaphore(value: 0)
+            SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { _, _ in
+                ready.signal()
+            }
+            _ = ready.wait(timeout: .now() + 5)
+        }
+        NSApp.setActivationPolicy(.accessory)
+        if !CGPreflightScreenCaptureAccess() {
+            // Once refused, macOS shows no dialog again: only the switch in Settings can allow it, and the
+            // app sees the change only after it restarts.
+            state = "Luch may not record the screen yet: allow it in System Settings, then restart Luch"
+            needsScreenRecording = true
+            rebuildMenu()
+            if let pane = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+                NSWorkspace.shared.open(pane)
+            }
+            return false
+        }
+        return true
+    }
+
     private func beginMirror(_ receiver: Receiver, soundOnly: Bool, extend: Bool, ultra: UltraPriority?,
                              window: CGWindowID?, displayID: CGDirectDisplayID?) {
-        if !CGPreflightScreenCaptureAccess() {
-            // What it is for and what to click, before macOS's own words.
-            guard FirstLaunch.explainScreenRecording(for: receiver.name) else {
-                state = "Idle"
-                rebuildMenu()
-                return
-            }
-            // The system dialog only comes forward for a regular, active app; a background
-            // accessory app gets an immediate "declined" with no window at all.
-            NSApp.setActivationPolicy(.regular)
-            NSApp.activate(ignoringOtherApps: true)
-            RunLoop.current.run(until: Date().addingTimeInterval(0.4))
-            _ = CGRequestScreenCaptureAccess()
-            if !CGPreflightScreenCaptureAccess() {
-                // Second system path: ScreenCaptureKit itself triggers the prompt on modern macOS.
-                let ready = DispatchSemaphore(value: 0)
-                SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { _, _ in
-                    ready.signal()
-                }
-                _ = ready.wait(timeout: .now() + 5)
-            }
-            NSApp.setActivationPolicy(.accessory)
-            if !CGPreflightScreenCaptureAccess() {
-                // Once refused, macOS shows no dialog again: only the switch in Settings can allow it, and the
-                // app sees the change only after it restarts.
-                state = "Luch may not record the screen yet: allow it in System Settings, then restart Luch"
-                needsScreenRecording = true
-                rebuildMenu()
-                if let pane = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
-                    NSWorkspace.shared.open(pane)
-                }
-                return
-            }
-        }
+        guard screenRecordingAllowed(for: receiver) else { return }
 
         stopMirror()
         DispatchQueue.global(qos: .userInitiated).async { [together] in together.stop() }
@@ -804,6 +830,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
     }
 
     @objc func stopMirror() {
+        if tvMirroring.active {
+            tvMirroring.stop()
+            state = "Idle"
+            rebuildMenu()
+        }
         guard let engine else { return }
         forgetHeat()
         self.engine = nil

@@ -1,4 +1,6 @@
-// The menu of a TV without Luch (a Chromecast, a DLNA TV, or a Luch TV reached another way): what it can do, for the mouse, as luchctl does it.
+// The menu of a TV without Luch (a Chromecast, a DLNA TV, a Miracast sink, an AirPlay screen, or a Luch TV reached
+// another way): what it can do, for the mouse, as luchctl does it. Showing this screen comes first, the way
+// TVMirroring.swift takes; files and links after it on the TVs that play them.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import AppKit
 import LuchNet
@@ -8,6 +10,12 @@ extension AppDelegate {
     func tvMenu(_ r: Receiver) -> NSMenu {
         // The way and what it does come first, from decorate() (WayMenu.swift).
         let m = NSMenu()
+        tvMirrorItems(r).forEach(m.addItem)
+        // A TV that only shows the screen plays no files or links from here.
+        let plays = caster.tvs.groups(luch: Caster.entries(receivers)).first { $0.contains { $0.id == r.id } }?
+            .contains { $0.kind.can.contains("media") } ?? TVKind.of(r.id).can.contains("media")
+        guard plays else { return m }
+        m.addItem(.separator())
         m.addItem(.run("Show File…", symbol: "doc") { [weak self] in self?.chooseFiles(for: r) })
         let link = Self.clipboardLink()
         let linkTitle = link.flatMap { URL(string: $0)?.host }.map { "Show Link from Clipboard (\($0))" }
