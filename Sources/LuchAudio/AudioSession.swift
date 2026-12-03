@@ -1,9 +1,13 @@
 // Sound playback for the viewer: Opus (an `OpusHead` frame before the first packet, then one Opus packet per frame)
-// or raw PCM (PcmFrames: no head, a lost frame faded over instead of a click), with the same datagram header as video.
+// or raw PCM (PcmFrames), with the same datagram header as video. The packets go through LuchPlayout (order,
+// concealment, a target from arrival, the sender's clock followed) and an AVAudioSourceNode pulls the sound out on the
+// audio thread. While it plays, this process asks the output device for a 128-frame cycle (2.7 ms) and puts back what
+// it had when it stops.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import AVFoundation
-import COpus
+import CoreAudio
 import Foundation
+import LuchPlayout
 import LuchProto
 import LuchReceive
 
@@ -13,25 +17,29 @@ public final class AudioSession: AudioSink, @unchecked Sendable {
     private let input: AudioInput
     private let lock = NSLock()
     private var running = true
-    private var decoder: OpaquePointer?
-    private var channels = 2
-    private var preSkip = 0
-    private var frameCount = 0
-    private var concealed = 0
-    private var lastSeq: UInt32?
+    private var packets = 0
     /// Raw PCM instead of Opus (the start's codec `audio/pcm`).
     private let pcm: Bool
-    /// The last PCM frame played, to fade out in a lost one's place.
-    private var lastPCM: [Float] = []
+    private let opus: OpusCodec?
+    private let playout: Playout
 
     private let engine = AVAudioEngine()
-    private let player = AVAudioPlayerNode()
-    private var format: AVAudioFormat?
+    private var source: AVAudioSourceNode?
+    private var device = DeviceCycle()
+    private var observer: NSObjectProtocol?
 
     public init(input: AudioInput, codec: String? = nil) {
         self.input = input
         pcm = codec == PcmFrames.codec
-        if pcm { log("viewer: PCM 48000 Hz x2, no decoder") }
+        if pcm {
+            opus = nil
+            playout = Playout(codec: PcmCodec())
+            log("viewer: PCM 48000 Hz x2, no decoder")
+        } else {
+            let opus = OpusCodec()
+            self.opus = opus
+            playout = Playout(codec: opus)
+        }
     }
 
     public func start() {
@@ -47,175 +55,137 @@ public final class AudioSession: AudioSink, @unchecked Sendable {
 
     private func setup() {
         // The mixer only accepts the standard (deinterleaved) float layout.
-        guard let audioFormat = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2) else {
-            return
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2) else { return }
+        let playout = self.playout
+        let source = AVAudioSourceNode(format: format) { _, _, frameCount, list -> OSStatus in
+            let buffers = UnsafeMutableAudioBufferListPointer(list)
+            guard let left = buffers.first?.mData?.assumingMemoryBound(to: Float.self) else { return noErr }
+            let right = buffers.count > 1 ? buffers[1].mData?.assumingMemoryBound(to: Float.self) : nil
+            playout.render(frames: Int(frameCount), left: left, right: right)
+            return noErr
         }
-        format = audioFormat
-        engine.attach(player)
-        engine.connect(player, to: engine.mainMixerNode, format: audioFormat)
+        self.source = source
+        engine.attach(source)
+        engine.connect(source, to: engine.mainMixerNode, format: format)
+        observer = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
+        ) { [weak self] _ in
+            // Another output (headphones in, a display's speakers): the engine stopped; on again with a short cycle.
+            MainActor.assumeIsolated { self?.restart() }
+        }
+        restart()
+    }
+
+    private func restart() {
+        guard running else { return }
+        device.shorten(engine.outputNode.audioUnit)
         do {
             try engine.start()
-            player.play()
         } catch {
             logFailure("viewer", "audio engine failed: \(error)")
+            return
         }
+        let frames = device.frames ?? 512
+        playout.deviceFrames = frames
+        playout.outputLatency = engine.outputNode.presentationLatency + Double(frames) / 48000
+        log("viewer: audio out, \(frames)-frame cycle, \(Int(playout.outputLatency * 1000)) ms to the ear")
     }
 
     public func stop() {
-        running = false
+        lock.withLock { running = false }
         input.close()
-        player.stop()
-        engine.stop()
-        if let decoder {
-            opus_decoder_destroy(decoder)
-            self.decoder = nil
+        let finish = {
+            if let observer = self.observer { NotificationCenter.default.removeObserver(observer) }
+            self.engine.stop()
+            self.device.restore()
         }
+        if Thread.isMainThread { finish() } else { DispatchQueue.main.async(execute: finish) }
     }
 
     public func frames() -> Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return frameCount
+        lock.withLock { packets }
     }
+
+    public var stats: [String: Any]? { playout.stats().json }
+
+    private var isRunning: Bool { lock.withLock { running } }
 
     private func readLoop() {
-        while running, let frame = input.next() {
-            if pcm {
-                playPCM(frame)
-            } else if frame.isConfig {
-                configure(head: frame.bytes)
-            } else {
-                concealGap(upTo: frame.seq)
-                play(packet: frame.bytes)
-                lastSeq = frame.seq
-            }
-        }
-    }
-
-    /// A gap in the sequence: rebuild what we can from the next packet's FEC, conceal the rest.
-    private func concealGap(upTo seq: UInt32) {
-        guard let last = lastSeq else { return }
-        let missing = Int(seq &- last &- 1)
-        guard missing > 0, missing <= 5 else { return }
-        for _ in 0..<missing {
-            conceal()
-        }
-    }
-
-    private func conceal() {
-        lock.lock()
-        guard let decoder else {
-            lock.unlock()
-            return
-        }
-        lock.unlock()
-        var pcm = [Float](repeating: 0, count: 5760 * 2)
-        // The decoder itself produces the concealment frame; FEC data from the next packet would be
-        // used with decode_fec = 1, but a plain PLC is enough for one lost 10-20 ms frame.
-        _ = opus_decode_float(decoder, nil, 0, &pcm, 5760, 0)
-        lock.lock()
-        concealed += 1
-        lock.unlock()
-    }
-
-    private func configure(head: [UInt8]) {
-        guard head.count >= 19, String(bytes: head[0..<8], encoding: .utf8) == "OpusHead" else { return }
-        let channels = Int(head[9])
-        let preSkip = Int(head[10]) | (Int(head[11]) << 8)
-        lock.lock()
-        self.channels = channels
-        self.preSkip = preSkip
-        if let decoder { opus_decoder_destroy(decoder) }
-        var error: Int32 = 0
-        decoder = opus_decoder_create(48000, Int32(channels), &error)
-        frameCount = 0
-        lock.unlock()
-        log("viewer: opus \(channels) ch, pre-skip \(preSkip)")
-    }
-
-    private func play(packet: [UInt8]) {
-        lock.lock()
-        guard let decoder else {
-            lock.unlock()
-            return
-        }
-        let channels = self.channels
-        var skip = self.preSkip
-        self.preSkip = 0
-        lock.unlock()
-
-        var pcm = [Float](repeating: 0, count: 5760 * 2)
-        let samples = opus_decode_float(decoder, packet, Int32(packet.count), &pcm, 5760, 0)
-        guard samples > 0 else { return }
-        let total = Int(samples)
-        let start = min(total, skip)
-        let usable = total - start
-        guard usable > 0 else { return }
-
-        ensureFormat(channels: channels)
-        guard engine.isRunning, let format,
-            let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(usable))
-        else { return }
-        buffer.frameLength = AVAudioFrameCount(usable)
-        if let data = buffer.floatChannelData {
-            for frame in 0..<usable {
-                let base = (start + frame) * channels
-                for channel in 0..<channels {
-                    data[channel][frame] = pcm[base + channel]
+        let playout = self.playout
+        let tick = { playout.tick(now: Self.now()) }
+        while isRunning, let frame = input.next(idle: tick, every: playout.config.tickSeconds) {
+            if frame.isConfig {
+                if let opus, opus.configure(head: frame.bytes) {
+                    playout.restart()
+                    log("viewer: opus, pre-skip \(opus.preSkip)")
                 }
+                continue
+            }
+            if let opus, !opus.ready { continue }
+            playout.push(seq: frame.seq, pts: frame.pts, packet: frame.bytes, now: Self.now())
+            let n = lock.withLock { () -> Int in
+                packets += 1
+                return packets
+            }
+            if n % 2000 == 0 {
+                let s = playout.stats()
+                log(String(format: "viewer: %d %@ packets, %.1f/%.1f ms (p50/p99), target %.1f ms, plc %d, " +
+                           "underruns %d, late %d, dropped %d, repeated %d, resyncs %d",
+                           n, pcm ? "PCM" : "opus", s.audioMsP50, s.audioMsP99, s.targetMs, s.plc, s.underruns,
+                           s.late, s.dropped, s.repeated, s.resyncs))
             }
         }
-        player.scheduleBuffer(buffer, completionHandler: nil)
-        lock.lock()
-        frameCount += 1
-        let played = frameCount
-        lock.unlock()
-        if played % 100 == 0 {
-            lock.lock()
-            let plc = concealed
-            lock.unlock()
-            log("viewer: \(played) opus frames played, \(plc) concealed")
-        }
     }
 
-    /// A PCM frame: after a gap the last one fades out in the lost ones' place and this one fades in.
-    private func playPCM(_ frame: AudioFrame) {
-        guard !frame.isConfig else { return }
-        var samples = PcmFrames.samples(frame.bytes)
-        if let last = lastSeq, frame.seq &- last > 1, !lastPCM.isEmpty {
-            schedule(interleaved: PcmFrames.fadeOut(lastPCM))
-            samples = PcmFrames.fadeIn(samples)
-            lock.withLock { concealed += 1 }
+    /// Monotonic seconds.
+    private static func now() -> Double { Double(DispatchTime.now().uptimeNanoseconds) / 1e9 }
+}
+
+/// The output device's IO cycle for this process: as short as the device allows from 128 frames while Luch plays,
+/// what it was before afterwards.
+struct DeviceCycle {
+    private var deviceID: AudioObjectID?
+    private var before: UInt32?
+    private(set) var frames: Int?
+    static let wanted: UInt32 = 128
+
+    mutating func shorten(_ unit: AudioUnit?) {
+        guard let unit else { return }
+        var id = AudioObjectID(0)
+        var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        guard AudioUnitGetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &id,
+                                   &size) == noErr, id != 0 else { return }
+        if id != deviceID { restore() }
+        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyBufferFrameSize,
+                                                 mScope: kAudioObjectPropertyScopeGlobal,
+                                                 mElement: kAudioObjectPropertyElementMain)
+        var current: UInt32 = 0
+        size = UInt32(MemoryLayout<UInt32>.size)
+        guard AudioObjectGetPropertyData(id, &address, 0, nil, &size, &current) == noErr else { return }
+        if deviceID != id { before = current }
+        deviceID = id
+        var range = AudioValueRange()
+        var rangeAddress = address
+        rangeAddress.mSelector = kAudioDevicePropertyBufferFrameSizeRange
+        size = UInt32(MemoryLayout<AudioValueRange>.size)
+        var wanted = Self.wanted
+        if AudioObjectGetPropertyData(id, &rangeAddress, 0, nil, &size, &range) == noErr {
+            wanted = UInt32(max(range.mMinimum, min(range.mMaximum, Double(wanted))))
         }
-        lastSeq = frame.seq
-        lastPCM = samples
-        schedule(interleaved: samples)
-        let played = lock.withLock { () -> Int in
-            frameCount += 1
-            return frameCount
+        if wanted < current {
+            _ = AudioObjectSetPropertyData(id, &address, 0, nil, UInt32(MemoryLayout<UInt32>.size), &wanted)
         }
-        if played % 1000 == 0 {
-            log("viewer: \(played) PCM frames played, \(lock.withLock { concealed }) faded over")
-        }
+        size = UInt32(MemoryLayout<UInt32>.size)
+        if AudioObjectGetPropertyData(id, &address, 0, nil, &size, &current) == noErr { frames = Int(current) }
     }
 
-    /// Interleaved stereo samples onto the player.
-    private func schedule(interleaved samples: [Float]) {
-        let frames = samples.count / 2
-        guard frames > 0, engine.isRunning, let format,
-            let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames))
-        else { return }
-        buffer.frameLength = AVAudioFrameCount(frames)
-        if let data = buffer.floatChannelData {
-            for f in 0..<frames {
-                data[0][f] = samples[2 * f]
-                data[1][f] = samples[2 * f + 1]
-            }
-        }
-        player.scheduleBuffer(buffer, completionHandler: nil)
-    }
-
-    private func ensureFormat(channels: Int) {
-        // The connection is made once for stereo, which is what the sender always produces.
+    mutating func restore() {
+        guard let id = deviceID, var value = before else { return }
+        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyBufferFrameSize,
+                                                 mScope: kAudioObjectPropertyScopeGlobal,
+                                                 mElement: kAudioObjectPropertyElementMain)
+        _ = AudioObjectSetPropertyData(id, &address, 0, nil, UInt32(MemoryLayout<UInt32>.size), &value)
+        deviceID = nil
+        before = nil
     }
 }
