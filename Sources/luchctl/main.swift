@@ -120,6 +120,12 @@ case "mirror":
             index += 1
             continue
         }
+        // An AirPlay TV mirrored by macOS's own AirPlay rather than Luch's.
+        if args[index] == "--system" {
+            request["system"] = true
+            index += 1
+            continue
+        }
         if args[index] == "--size-mode", index + 1 < args.count {
             request["size_mode"] = args[index + 1]
             index += 2
@@ -461,7 +467,7 @@ case "ping":
 
 default:
     print("""
-    usage: luchctl list | mirror [r] [fast|monitor|window|virtual|audio|asis|extend|speed|quality|mac] [display|window]
+    usage: luchctl list | mirror [r] [fast|monitor|window|virtual|audio|asis|extend|speed|quality|mac] [display|window] [--system]
                           [--codec auto|h264|hevc] [--profile baseline|main|high] [--frame-ms N]
                    | stats | state | stop | ping
                    | cast <file|link>... [--to r] [--title T] [--start m:ss] [--sub file] [--relay] | stop-cast [r]

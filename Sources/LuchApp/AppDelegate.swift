@@ -329,13 +329,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
             let match = receivers.first { $0.id == wanted || $0.name == wanted }
                 ?? (receivers.count == 1 ? receivers[0] : nil)
             guard let receiver = match else { return ["error": "receiver not found"] }
-            if let way = tvMirrorWay(receiver) {
-                guard request["source"] == nil || request["source"] as? String == "audio" || way.kind != .airplay else {
-                    return ["error": "\(receiver.name) is mirrored by macOS itself over AirPlay: no source to choose"]
+            let system = request["system"] as? Bool == true
+            if let way = tvMirrorWay(receiver) ?? tvSpeakerWay(receiver) {
+                let soundOnly = request["source"] as? String == "audio" || !way.can.contains("mirror")
+                if way.kind == .airplay, !soundOnly, system || airPlayInfo(way)?.mirrors != true {
+                    guard request["source"] == nil else {
+                        return ["error": "\(receiver.name) is mirrored by macOS itself over AirPlay: no source to choose"]
+                    }
+                    startTVMirror(receiver, way: way, system: true)
+                    return ["ok": true, "receiver": receiver.name, "way": "airplay-system"]
                 }
-                startTVMirror(receiver, way: way, soundOnly: request["source"] as? String == "audio")
+                guard request["source"] == nil || request["source"] as? String == "audio" else {
+                    return ["error": "\(receiver.name) shows the whole screen over \(way.kind.way): no other source"]
+                }
+                startTVMirror(receiver, way: way, soundOnly: soundOnly)
                 return ["ok": true, "receiver": receiver.name, "way": way.kind.way]
             }
+            if system { return ["error": "--system is for AirPlay TVs"] }
             if TVKind.of(receiver.id) != .luch {
                 return ["error": "\(receiver.name) cannot show this screen: it plays files and links (luchctl cast)"]
             }
@@ -589,6 +599,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                                  #selector(setAudioFrameMs(_:))))
         // The default for every receiver without its own choice (its own is under the receiver, Sound Format).
         settings.addItem(castDelayItem())
+        settings.addItem(airPlayHEVCItem())
         settings.addItem(choices("Sound Format", SoundFormat.allCases.map { ($0.rawValue, $0.label) },
                                  chosen: SyncStore.shared.defaultSoundFormat.rawValue, #selector(setSoundFormat(_:))))
         if let engine, engine.options.audio || engine.options.soundOnly {
