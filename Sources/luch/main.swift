@@ -4,7 +4,7 @@
 //   luch mirror [<name>] [--ip A.B.C.D] [--iface en0] [--port N] [--display N]
 //               [--fps N] [--bitrate KBPS, 0 auto] [--audio-bitrate BPS, 0 auto] [--size WxH] [--seconds N] [--no-audio] [--synthetic]
 //   luch sound [<name>] [--ip A.B.C.D] [--seconds N] [--synthetic]
-//   (both: [--sound-format auto|opus|pcm] [--no-copies] [--tone HZ])
+//   (both: [--sound-format auto|opus|pcm] [--no-copies] [--frame-ms 5|10|20|40|60] [--tone HZ])
 // SPDX-License-Identifier: GPL-3.0-or-later
 import CoreMedia
 import Darwin
@@ -30,6 +30,7 @@ func usage() -> Never {
       luch sound [<name>] [--ip A.B.C.D] [--port N] [--seconds N] [--synthetic]
     sound, for mirror and sound alike:
                   [--sound-format auto|opus|pcm] [--no-copies]   (no copies of earlier frames in sound packets)
+                  [--frame-ms 5|10|20|40|60]   (Opus frame length; PCM stays at 5 ms at most)
                   [--tone HZ]   (with --synthetic: a steady sine instead of silence, for a test that records it)
     A receiver that asks for pairing shows a code: it is asked for here, then the command goes on.
     """
@@ -108,6 +109,9 @@ func parse(_ argv: [String]) -> Args {
             guard let format = SoundFormat(rawValue: next()) else { usage() }
             a.options.soundFormat = format
         case "--no-copies": a.options.audioCopies = false
+        case "--frame-ms":
+            guard let ms = Int(next()), [5, 10, 20, 40, 60].contains(ms) else { usage() }
+            a.options.audioFrameMs = ms
         case "--extend": a.options.extend = true
         case "--watch-device": a.options.watchDevice = true
         case "--ultra":
