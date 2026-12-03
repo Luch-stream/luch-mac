@@ -185,6 +185,21 @@ final class SoundOnlyTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(tv.packet())[1], PacketFlags.config.rawValue, "OpusHead first")
     }
 
+    /// PCM's 5 ms frames go one at a time at their own pace (a strict timer, a tick per frame), not four at once
+    /// every 20 ms: the first of four would wait 15 ms longer than the last at every receiver.
+    func testSyntheticPCMGoesFrameByFrame() throws {
+        let tv = FakeReceiver(modes: ["audio"], audio: ["audio/pcm"])
+        let engine = Engine(options: options())
+        try runBlocking { try await engine.start(receiver: tv.receiver) }
+        defer { try? runBlocking { await engine.stop(reason: "test") } }
+        XCTAssertTrue(tv.waitStart())
+        var times: [Double] = []
+        while times.count < 100, tv.packet() != nil { times.append(Date().timeIntervalSince1970) }
+        XCTAssertEqual(times.count, 100)
+        let gaps = zip(times.dropFirst(10), times.dropFirst(11)).map { $1 - $0 }.sorted()
+        XCTAssertGreaterThan(gaps[gaps.count / 2], 0.003, "the median gap is a frame's 5 ms, not 0 inside a burst")
+    }
+
     func testAReceiverWithoutSoundOnlyIsRefused() {
         let tv = FakeReceiver(modes: ["mirror"])
         let engine = Engine(options: options())

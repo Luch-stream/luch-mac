@@ -850,22 +850,29 @@ public final class Engine: @unchecked Sendable {
     /// Silence or a sine at the real pace: the whole path runs without capturing anything. Each tick sends what the
     /// host clock says is due since the start, so a late timer neither loses samples nor slows the sender's clock,
     /// and the pts are the samples' own.
+    ///
+    /// One tick per frame (5 ms for PCM, not the Opus frame's 20), on a strict timer: macOS lets an ordinary timer of
+    /// a background process fire up to 9 ms late, which a receiver sees as network jitter. A frame is due at the tick
+    /// nearest its start, so a tick a little early or late still sends exactly one, never none and then two.
     private func startSyntheticSound() {
-        let ms = options.audioFrameMs
+        let ms = audio?.frameMs ?? options.audioFrameMs
         let hz = options.toneHz ?? 0
         let rate = 48_000.0
-        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "luch.synthetic.sound",
+        let frame = Int64(rate) * Int64(ms) / 1000
+        let timer = DispatchSource.makeTimerSource(flags: .strict,
+                                                   queue: DispatchQueue(label: "luch.synthetic.sound",
                                                                         qos: .userInteractive))
         var start: CMTime?
         var sent: Int64 = 0
-        timer.schedule(deadline: .now(), repeating: .milliseconds(ms))
+        timer.schedule(deadline: .now(), repeating: .milliseconds(ms), leeway: .nanoseconds(0))
         timer.setEventHandler { [weak self] in
             guard let self, let audio = self.audio else { return }
             let now = CMClockGetTime(CMClockGetHostTimeClock())
             let first = start ?? now
             start = first
             if self.basePTS == nil { self.basePTS = first }
-            let due = Int64(CMTimeGetSeconds(CMTimeSubtract(now, first)) * rate) + Int64(rate) * Int64(ms) / 1000
+            let frames = (CMTimeGetSeconds(CMTimeSubtract(now, first)) * rate / Double(frame)).rounded()
+            let due = (Int64(frames) + 1) * frame
             guard due > sent else { return }
             let n = Int(due - sent)
             var samples = [Float](repeating: 0, count: n * 2)
