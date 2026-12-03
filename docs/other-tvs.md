@@ -84,7 +84,23 @@ The menu's line while it runs: `delay 100 ms (TV n ms) · rtt n ms · resent n �
 
 ## Miracast over MS-MICE
 
-MICE_SECTION
+Ported from luchd's `tv/wfd/` (`LuchTV/Miracast/`). A Mac has no Wi-Fi Direct API, so only sinks that announce
+`_display._tcp` on the home network are found (Windows' "Miracast over infrastructure": many Samsung and LG TVs,
+Microsoft's adapters; most other TVs do Miracast over Wi-Fi Direct only and are not listed).
+
+1. MS-MICE: TCP 7250 to the sink, SOURCE_READY with our RTSP port and a friendly name (the Mac's computer name);
+   the sink connects back from its own address (other addresses are refused). The TV asks once to allow this Mac.
+2. WFD RTSP M1-M16, luchd's quirk table (Samsung, LG, Roku, Microsoft): H.264 Constrained Baseline at the sink's best
+   mode up to 1080p60, H.265 only where it gives a bigger picture (4K); LPCM 48 kHz stereo when the sink plays it.
+   M16 keep-alives every 20 s (none for sinks that refuse them).
+3. MPEG-TS per WFD Annex D over RTP/UDP, one clock for picture, sound and PCR, paced in bursts. The sink stalls on a
+   still screen, so the last captured picture is encoded again at the agreed rate (`wantsConstantRate`).
+   `LUCH_WFD_LEAD_MS` and `LUCH_WFD_FLOOR_KBPS` tune the lead and the minimum rate as on Linux.
+4. **PIN mode is not done.** A sink set to ask for a PIN wants MS-MICE's secure way: DTLS carried inside the TCP
+   messages. macOS does DTLS only on its own UDP connections (Network.framework), with no way to feed it bytes by
+   hand; a relay through a local UDP socket would be a hack. Such a sink closes the connection after SOURCE_READY and
+   the menu says: turn the PIN off on the TV. The PIN messages and the PIN hash are built and tested (MS-MICE
+   3.1.5.6.1), ready for when a DTLS that takes bytes exists (e.g. a bundled library).
 
 ## Tested without hardware
 
@@ -99,7 +115,12 @@ MICE_SECTION
   Sender Reports answered and the round trip measured; a PLI turned into a key frame; a new delay on the next frame; a
   lost packet NACKed and sent again; a TV without Opus getting AAC; sound only on the audio receiver; a refused offer;
   the end on the TV (Home, another app); the mirroring order and a picked way; AirPlay rows and speakers.
-- MICE_TESTS
+- `MiceTests`, `WFDTests`, `TSTests`, `MiracastSessionTests` (`FakeMiceSink.swift`, luchd's fake sink): MS-MICE
+  messages byte for byte against the spec's examples; the Samsung, LG, Roku, Microsoft and 4K M3 answers; the TS
+  format; whole sessions on loopback (start to stop, an older sink's shorter M3, keep-alives refused or not sent, the
+  sink ending or stopping it, pause and play, a PIN sink, one that never connects or cannot be reached).
+- `TVMirroringTests`: the way Mirror Screen takes, the menu's line, the end in words, the AirPlay device matched, a
+  Miracast pick kept out of file casts.
 
 ## What needs a real Mac and TV
 
@@ -107,7 +128,10 @@ MICE_SECTION
   100 ms and lower, and that their feedback reads as Open Screen's tests say. The AAC fallback on a TV without Opus.
 - AirPlay: that `sharedSystemScreenContext` with the found device starts mirroring on this macOS (the call is not
   public); otherwise the fallback's words are what the person sees.
-- MICE_REAL
+- Miracast: a real `_display._tcp` sink (a Samsung or LG TV with "Screen Mirroring" on the network, a Microsoft
+  adapter) accepting the invitation and the RTSP connection back (the macOS firewall may ask about Luch once);
+  Constrained Baseline from VideoToolbox as the sink wants it; packet pacing on Mac Wi-Fi; clock re-syncs.
+  Not covered by tests: RTSP accepted only from the sink's address, re-sync after a clock jump, the rate floor.
 
 ## Real-device test plan
 
@@ -125,4 +149,9 @@ Mac and TVs on one network; Luch.app from this branch; Console.app filtered on `
 3. **AirPlay**: an Apple TV and an AirPlay 2 TV (Samsung, LG). Mirror with AirPlay…: macOS starts mirroring to that TV
    without its own picker (Control Center shows it), or Displays settings opens with the words in the menu; note which
    on this macOS. The TV's PIN or "Allow" is macOS's dialog.
-4. MICE_PLAN
+4. **Miracast**: a TV that shows up with the Miracast (MICE) icon. Mirror Screen: "Connecting to …", the TV asks to
+   allow this Mac (allow it), the picture within ~5 s; the menu line gives mode and Mbit/s. Leave the screen still
+   for a minute: the picture stays live. Stop from the TV's remote: "Stopped on …". With the TV's PIN on: the menu
+   says to turn it off. If nothing connects within 30 s: allow Luch in the macOS firewall.
+5. **Ways**: on a TV with Cast and Miracast, pick Miracast under "Other ways…" and mirror; then Show File… still
+   goes over Cast.
