@@ -205,6 +205,7 @@ final class ControlServer: @unchecked Sendable {
     private var lastMessageAt = Date()
     private var askedKeyframe = false
     private var registerRef: DNSServiceRef?
+    private let bonjourQueue = DispatchQueue(label: "luch.viewer.bonjour")
     private let wantedPort: UInt16
     private let announce: Bool
     private(set) var port: UInt16 = 0
@@ -291,7 +292,8 @@ final class ControlServer: @unchecked Sendable {
         tlsListener?.cancel()
         tlsListener = nil
         if let ref = registerRef {
-            DNSServiceRefDeallocate(ref)
+            // On the queue its replies come in on, as DNS-SD wants it.
+            bonjourQueue.async { DNSServiceRefDeallocate(ref) }
             registerRef = nil
         }
     }
@@ -334,9 +336,9 @@ final class ControlServer: @unchecked Sendable {
             log(
                 "viewer: advertised \(Proto.receiverType) as \(name) on port \(port)"
                     + (tlsPort > 0 ? ", TLS on \(tlsPort)" : ""))
-            DispatchQueue.global(qos: .utility).async {
-                _ = DNSServiceProcessResult(ref)
-            }
+            // Its replies come in on a queue of its own: no thread of the shared pool waits on it.
+            let err = DNSServiceSetDispatchQueue(ref, bonjourQueue)
+            if err != kDNSServiceErr_NoError { log("viewer: bonjour replies not taken: \(err)") }
         }
     }
 

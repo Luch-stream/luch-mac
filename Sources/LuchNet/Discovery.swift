@@ -87,11 +87,13 @@ private let browseCallback: DNSServiceBrowseReply = { _, flags, ifIndex, err, na
     discovery.handleBrowse(flags: flags, ifIndex: ifIndex, error: err, name: name)
 }
 
-private let resolveCallback: DNSServiceResolveReply = { _, _, ifIndex, err, fullname, host, port, txtLen, txt, ctx in
+private let resolveCallback: DNSServiceResolveReply = { ref, _, ifIndex, err, fullname, host, port, txtLen, txt, ctx in
     guard let ctx else { return }
     let discovery = Unmanaged<Discovery>.fromOpaque(ctx).takeUnretainedValue()
     discovery.handleResolve(ifIndex: ifIndex, error: err, fullname: fullname, host: host,
                             port: port, txtLen: txtLen, txt: txt)
+    // One answer is all a resolve is for: it is let go once this callback is done with what the reference holds.
+    if let ref, err == kDNSServiceErr_NoError { discovery.endResolveSoon(ref) }
 }
 
 private let registerCallback: DNSServiceRegisterReply = { _, _, err, name, _, _, ctx in
@@ -111,9 +113,18 @@ public final class Discovery {
 
     private var browserRef: DNSServiceRef?
     private var registerRef: DNSServiceRef?
-    private var resolveRefs: [DNSServiceRef] = []
+    /// The resolves still waiting for their answer, by a number of their own; only touched on `queue`.
+    private var resolveRefs: [Int: DNSServiceRef] = [:]
+    private var resolveCount = 0
     private let lock = NSLock()
     private var started = false
+    /// Every reference's results come in on this queue, as DNS-SD hands them over: no thread sits blocked in
+    /// DNSServiceProcessResult per reference. (Each browse "add" used to start a resolve that was never let go, with a
+    /// thread of the shared pool blocked on it for good: after a day of TVs coming and going the pool was used up, and
+    /// the app no longer answered Apple events, nor took its windows down.)
+    private let queue = DispatchQueue(label: "luch.bonjour")
+    /// How long a resolve may wait for its answer before it is given up.
+    static let resolveSeconds: TimeInterval = 10
 
     public init() {}
 
@@ -151,16 +162,24 @@ public final class Discovery {
         log("bonjour: published \(Proto.senderType) as \"\(name)\"")
     }
 
-    /// Keeps processing results on a background thread for the lifetime of the reference.
+    /// The reference's results are handled on `queue` for as long as it lives.
     private func process(_ ref: DNSServiceRef) {
-        DispatchQueue.global(qos: .utility).async {
-            while true {
-                let err = DNSServiceProcessResult(ref)
-                if err != kDNSServiceErr_NoError {
-                    log("bonjour: process result stopped: \(err)")
-                    break
-                }
-            }
+        let err = DNSServiceSetDispatchQueue(ref, queue)
+        if err != kDNSServiceErr_NoError { log("bonjour: cannot take results: \(err)") }
+    }
+
+    /// A resolve is over (answered, or given up after `resolveSeconds`): its reference goes. On `queue`; a second
+    /// call does nothing.
+    private func endResolve(_ n: Int) {
+        guard let ref = resolveRefs.removeValue(forKey: n) else { return }
+        DNSServiceRefDeallocate(ref)
+    }
+
+    /// The resolve `ref` answered: it goes once its callback is done with what the reference holds.
+    fileprivate func endResolveSoon(_ ref: DNSServiceRef) {
+        queue.async { [weak self] in
+            guard let self, let n = self.resolveRefs.first(where: { $0.value == ref })?.key else { return }
+            self.endResolve(n)
         }
     }
 
@@ -191,10 +210,12 @@ public final class Discovery {
             log("bonjour: resolve \(service) failed: \(err)")
             return
         }
-        lock.lock()
-        resolveRefs.append(ref)
-        lock.unlock()
+        // Browse results come in on `queue`, so this is on it too.
+        resolveCount += 1
+        let n = resolveCount
+        resolveRefs[n] = ref
         process(ref)
+        queue.asyncAfter(deadline: .now() + Self.resolveSeconds) { [weak self] in self?.endResolve(n) }
     }
 
     fileprivate func handleResolve(ifIndex: UInt32, error: DNSServiceErrorType, fullname: UnsafePointer<CChar>?,
