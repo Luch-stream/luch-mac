@@ -101,7 +101,7 @@ sender, how it was checked and the receiver patch.
 | Video | VideoToolbox H.264 or HEVC, real time, no B-frames, IDR on request, Annex-B with SPS/PPS before every IDR |
 | Discovery | DNS-SD (Bonjour), a sweep of the LAN, Bluetooth LE, the TV's sound and its QR code; every socket is pinned to a LAN interface, never a VPN's |
 | Control | Unix socket + JSON, the stand-in for the Linux sender's D-Bus API |
-| Receiving | DNS-SD announcement as `_luch._tcp`, VideoToolbox decode (H.264, HEVC, AV1 where the chip has it) with honest timing, Opus playback with packet-loss concealment, raw PCM with a fade over a lost frame |
+| Receiving | DNS-SD announcement as `_luch._tcp`, VideoToolbox decode (H.264, HEVC, AV1 where the chip has it) with honest timing, Opus or raw PCM through a jitter buffer that waits at most 30 ms for the network, stretching the sound over a stall and catching up after, without a click |
 
 ## Requirements
 
@@ -294,9 +294,11 @@ control connection, and a message the receiver does not know is answered with an
 Video is decoded by `VTDecompressionSession` (H.264, HEVC, and AV1 on M3 and later) and handed to the display layer
 already decoded, so
 the receiver reports an honest `decode_ms`; those measurements are remembered and offered back to senders as
-`bench`, so their codec choice starts from real numbers. Audio is Opus, played through `AVAudioEngine`, with the
-decoder's packet-loss concealment, or raw PCM (`hw.audio` lists Opus first, PCM second; Receiver Window ▸ Prefer PCM
-Sound puts PCM first), where a lost frame is the last one fading out and the next fading in, not a click. A sender that goes quiet is asked for a keyframe after 5 s and let go after 10 s;
+`bench`, so their codec choice starts from real numbers. Audio is Opus or raw PCM (`hw.audio` lists Opus first, PCM
+second; Receiver Window ▸ Prefer PCM Sound puts PCM first), played through `AVAudioEngine` by the same playout as
+luch-recv's (Sources/LuchPlayout/Playout.swift): it waits for the network's 95th percentile, never more than 30 ms; a
+lost frame is made up from the sound's own period, a stall is stretched over a period at a time and what it left
+behind caught up by leaving periods out, and every start, stop and jump is a fade or a cross-fade, never a click. A sender that goes quiet is asked for a keyframe after 5 s and let go after 10 s;
 one that sends nothing at all for 4 s is gone. The window keeps its place between launches.
 
 The welcome lists the hardware decoders as `video/avc`, `video/hevc` and `video/av01` (Android's names; `dec=` in the

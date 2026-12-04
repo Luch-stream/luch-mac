@@ -374,6 +374,16 @@ sender's and the DAC's clocks are followed by dropping or repeating single frame
 neighbours), and anything more than 20 ms off is set right at once behind a 3 ms fade. The receiver measures the first
 half second before it plays.
 
+The Mac and iOS receivers (LuchPlayout) and luch-recv hold no lateness for a minute, of a late packet or of a stall:
+on a Mac's Wi-Fi, which stops for 40 to 80 ms every second or so and for 150 to 250 ms every 10 to 20 s, that kept
+250 to 300 ms of delay. Their D (without a group) is the larger of the 95th percentile of the last 2 s's lateness and
+the 95th percentile of the latest arrival of each half second over the last 30 s (as WebRTC's NetEq keeps it), never
+more than 30 ms, plus the output's cycle and a margin; it rises at once and falls by 1 % of the time passed. A frame
+not there in time with nothing after it (a stall) is waited for, the sound stretched a pitch period at a time, and
+played when it comes; what that added is caught up by leaving out one period at a time, cross-faded, at most every
+100 ms (30 ms beyond 50 ms late). With frames after it there, it is concealed for its length and skipped. Every gain
+change takes 5 ms or more; concealment fades out by 90 ms, when the sound stops and starts again at D.
+
 **Loss.** A sound frame that never comes (a gap in the sequence, no copy in time) is stood in for when its time comes,
 never left as a click: the end of the frame before it played backwards under a short fade (3 ms, raised cosine) to
 silence, for the lost frame's length, and the frame after it faded in. A frame that comes late or out of order is
@@ -399,7 +409,9 @@ A receiver may add its own fields; Android adds `stretches` (rises of D taken as
 played, not counted in `resyncs`), `repaired` (frames played from a redundant copy), `decoder_full`
 (packets the Opus decoder had no room for), `decode_ms` (the Opus decoder's lag, p99, which D also covers), `output_ms` (the output's own path that D covers: `audio_ms_p50` less it is the receiver's own share), `track_rate` (the rate the track runs at: the output's own, 44100 on some
 TVs, the sound resampled to it), `fast` (the track got the system's low-latency path, Android 8+), and without a group
-`jitter_ms` (the lateness D covers), `sender_ppm` (the sender's clock against this one) and `target_rises`.
+`jitter_ms` (the lateness D covers), `sender_ppm` (the sender's clock against this one) and `target_rises`. The Mac
+and iOS receivers and luch-recv add `repaired`, `jitter_ms`, `stretched` (of `plc`, pitch periods stretched while a
+frame was waited for) and `accelerated` (periods left out to catch up).
 `out.audio_concealed` (section 4k) is `plc` again, for older senders.
 
 **Receiver rules**: a frame goes to the decoder the moment its last shard arrives. A frame is lost when a packet of a
