@@ -84,7 +84,7 @@ public enum Ways {
     public static func name(_ way: Way, _ lang: Lang = .en) -> String { entry(way).name.in(lang) }
 
     /// One line on what the way is and why to choose it; the line without the screen when this way here cannot
-    /// show it (Cast from this Mac, which does not mirror over it yet; an AirPlay speaker).
+    /// show it (an AirPlay speaker).
     public static func line(_ way: Way, can: [String]? = nil, _ lang: Lang = .en) -> String {
         let e = entry(way)
         if let can, !can.contains("mirror"), let other = e.line_no_mirror { return other.in(lang) }

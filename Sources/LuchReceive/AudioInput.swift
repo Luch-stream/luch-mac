@@ -80,6 +80,33 @@ public final class AudioInput: @unchecked Sendable {
         return nil
     }
 
+    /// What a sink starts from once its device runs: of the frames that waited in the socket meanwhile, the
+    /// decoder's last config and the newest frame. The rest is older than the sound should be: played, it would
+    /// start the sound as late as the setup took, and a playout would take the heap that comes at once for lateness.
+    /// The heap is over once the socket has been quiet for `quiet` seconds: one coming in while it is read is
+    /// part of it.
+    public func backlog(quiet: Double = 0.002) -> [AudioFrame] {
+        let frames = waiting(quiet: quiet)
+        return frames.filter(\.isConfig).suffix(1) + frames.filter { !$0.isConfig }.suffix(1)
+    }
+
+    /// The whole frames waiting in the socket, and those that come within `quiet` seconds of the last.
+    func waiting(quiet: Double) -> [AudioFrame] {
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        var frames: [AudioFrame] = []
+        while !isClosed {
+            let n = MediaSource.receive(fd, &buffer, from: peer, flags: MSG_DONTWAIT)
+            if n < 0, errno == EINTR { continue }
+            if n < 0 {
+                var p = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+                guard poll(&p, 1, Int32(quiet * 1000)) > 0 else { break }
+                continue
+            }
+            if let frame = take(buffer, count: n) { frames.append(frame) }
+        }
+        return frames
+    }
+
     /// One datagram; the frame it completes, if it does.
     func take(_ datagram: [UInt8], count n: Int) -> AudioFrame? {
         guard n > Proto.headerSize, datagram[0] == MediaKind.audio.rawValue else { return nil }
@@ -146,14 +173,14 @@ public final class AudioInput: @unchecked Sendable {
 /// control connection): anything from another address is dropped before it is looked at.
 enum MediaSource {
     /// The next datagram from `peer` (0: from anyone) into `buffer`: its length, or -1 with `errno` set.
-    static func receive(_ fd: Int32, _ buffer: inout [UInt8], from peer: in_addr_t) -> Int {
+    static func receive(_ fd: Int32, _ buffer: inout [UInt8], from peer: in_addr_t, flags: Int32 = 0) -> Int {
         var source = sockaddr_in()
-        return receive(fd, &buffer, from: peer, source: &source)
+        return receive(fd, &buffer, from: peer, source: &source, flags: flags)
     }
 
     /// The same, and where the datagram came from (its address and port: the flow input goes back on).
-    static func receive(_ fd: Int32, _ buffer: inout [UInt8], from peer: in_addr_t, source: inout sockaddr_in)
-        -> Int
+    static func receive(_ fd: Int32, _ buffer: inout [UInt8], from peer: in_addr_t, source: inout sockaddr_in,
+                        flags: Int32 = 0) -> Int
     {
         while true {
             var from = sockaddr_in()
@@ -161,7 +188,7 @@ enum MediaSource {
             let n = buffer.withUnsafeMutableBytes { raw in
                 withUnsafeMutablePointer(to: &from) { p in
                     p.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                        recvfrom(fd, raw.baseAddress, raw.count, 0, $0, &length)
+                        recvfrom(fd, raw.baseAddress, raw.count, flags, $0, &length)
                     }
                 }
             }

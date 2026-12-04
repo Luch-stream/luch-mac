@@ -24,8 +24,9 @@ struct WayRow: Equatable {
         }
         let ways = group ?? [Entry(kind: TVKind.of(r.id), id: r.id, name: r.name, model: r.model,
                                    address: r.address, port: r.port)]
-        let choices = Ways.choices(ways.map { ($0.kind.rawValue, $0.id, $0.kind.can) },
-                                   forced: ways.contains { $0.kind.rawValue == picked } ? picked : nil)
+        // A Miracast sink is shown as the way this Mac reaches it (MS-MICE); picks are kept as kinds.
+        let pickedWay = ways.first { $0.kind.rawValue == picked }?.kind.way
+        let choices = Ways.choices(ways.map { ($0.kind.way, $0.id, $0.kind.can) }, forced: pickedWay)
         let used = choices.first(where: \.picked) ?? choices.first
         let way = used?.way ?? .luch
         let can = ways.first { $0.id == used?.id }?.kind.can
@@ -47,7 +48,9 @@ final class WayPicks: @unchecked Sendable {
 
     /// `request` with the picked way as `options.transport`, for a cast to `row`.
     func apply(_ request: [String: Any], row: String) -> [String: Any] {
-        guard request["cmd"] as? String == "cast", let kind = self[row] else { return request }
+        // A way that shows the screen only (Miracast, AirPlay) is no transport for files: the cast takes the best.
+        guard request["cmd"] as? String == "cast", let kind = self[row],
+              TVKind(rawValue: kind)?.can.contains("media") ?? true else { return request }
         var out = request
         var options = request["options"] as? [String: Any] ?? [:]
         if options["transport"] == nil { options["transport"] = kind }
@@ -138,8 +141,8 @@ extension AppDelegate {
         item.toolTip = Ways.name(row.way) + ": " + row.line
         menu.insertItem(WayMenu.header(row), at: 0)
         menu.insertItem(.separator(), at: 1)
-        if let other = WayMenu.otherWays(row, pick: { [weak self] kind in
-            WayPicks.shared[r.id] = kind
+        if let other = WayMenu.otherWays(row, pick: { [weak self] way in
+            WayPicks.shared[r.id] = way.flatMap(TVKind.init(way:))?.rawValue
             self?.rebuildMenu()
         }) {
             menu.addItem(.separator())

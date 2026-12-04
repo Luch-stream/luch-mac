@@ -37,7 +37,8 @@ final class WaysTests: XCTestCase {
     func testBadgesSayWhatTheWayCan() {
         XCTAssertEqual(Ways.badges(.luch, can: TVKind.luch.can), [.fast, .mirror, .media])
         XCTAssertEqual(Ways.badges(.browser), [.mirror], "a browser is no faster than its page, and plays no files")
-        XCTAssertEqual(Ways.badges(.cast, can: TVKind.cast.can), [.media])
+        XCTAssertEqual(Ways.badges(.cast, can: TVKind.cast.can), [.mirror, .media], "Cast Streaming shows the screen")
+        XCTAssertEqual(Ways.badges(.cast, can: ["media"]), [.media])
         XCTAssertEqual(Ways.badges(.cast, can: ["mirror", "media"]), [.mirror, .media])
         XCTAssertEqual(Ways.badges(.miracast), [.mirror])
         XCTAssertEqual(Ways.badges(.airplay, can: ["audio", "volume"], screen: false), [.audio, .speaker])
@@ -85,8 +86,8 @@ final class WaysTests: XCTestCase {
 
         let cast = WayRow.of(tv, group: group, picked: "cast")
         XCTAssertEqual(cast.way, .cast)
-        XCTAssertEqual(cast.badges, [.media])
-        XCTAssertEqual(cast.line, Ways.line(.cast, can: ["media"]))
+        XCTAssertEqual(cast.badges, [.mirror, .media])
+        XCTAssertEqual(cast.line, Ways.line(.cast, can: TVKind.cast.can))
         XCTAssertEqual(cast.choices.map(\.picked), [false, true, false])
 
         XCTAssertEqual(WayRow.of(tv, group: group, picked: "airplay").way, .luch, "a way this TV has not: the best")

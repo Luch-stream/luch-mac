@@ -27,6 +27,28 @@ public final class AudioSession: AudioSink, @unchecked Sendable {
     private var source: AVAudioSourceNode?
     private var device = DeviceCycle()
     private var observer: NSObjectProtocol?
+    private var granted: Output?
+
+    /// What the output device gave this process: its IO cycle, the output node's `presentationLatency` (the
+    /// device's own, past the cycle) and the mixer's `outputPresentationLatency` (from the mixer to the ear), seconds.
+    public struct Output: Sendable {
+        public let frames: Int
+        public let presentationLatency: Double
+        public let outputLatency: Double
+    }
+
+    /// The device's side once the engine runs; nil before.
+    public var output: Output? { lock.withLock { granted } }
+
+    /// Sees each cycle's left channel as it goes to the device, on the audio thread: for a test that records what
+    /// the playout played. Set before `start`; it must not lock or allocate.
+    public var tap: (@Sendable (UnsafePointer<Float>, Int) -> Void)?
+
+    /// The playout's per-packet trace (Playout.trace), for a sound check. Set before `start`.
+    public var trace: ((String) -> Void)? {
+        get { playout.trace }
+        set { playout.trace = newValue }
+    }
 
     public init(input: AudioInput, codec: String? = nil) {
         self.input = input
@@ -50,18 +72,25 @@ public final class AudioSession: AudioSink, @unchecked Sendable {
         } else {
             DispatchQueue.main.sync { self.setup() }
         }
-        Thread.detachNewThread { [weak self] in self?.readLoop() }
+        // The packets' thread conceals what is due before the device asks: at the default priority it was woken
+        // a few ms late now and then, which the playout counted as the network's lateness, or ran dry over.
+        let reader = Thread { [weak self] in self?.readLoop() }
+        reader.qualityOfService = .userInteractive
+        reader.name = "luch.audio.read"
+        reader.start()
     }
 
     private func setup() {
         // The mixer only accepts the standard (deinterleaved) float layout.
         guard let format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2) else { return }
         let playout = self.playout
+        let tap = self.tap
         let source = AVAudioSourceNode(format: format) { _, _, frameCount, list -> OSStatus in
             let buffers = UnsafeMutableAudioBufferListPointer(list)
             guard let left = buffers.first?.mData?.assumingMemoryBound(to: Float.self) else { return noErr }
             let right = buffers.count > 1 ? buffers[1].mData?.assumingMemoryBound(to: Float.self) : nil
             playout.render(frames: Int(frameCount), left: left, right: right)
+            tap?(left, Int(frameCount))
             return noErr
         }
         self.source = source
@@ -86,8 +115,12 @@ public final class AudioSession: AudioSink, @unchecked Sendable {
             return
         }
         let frames = device.frames ?? 512
+        playout.trace?(String(format: "engine %.4f %d", Self.now(), frames))
         playout.deviceFrames = frames
         playout.outputLatency = engine.outputNode.presentationLatency + Double(frames) / 48000
+        let out = Output(frames: frames, presentationLatency: engine.outputNode.presentationLatency,
+                         outputLatency: engine.mainMixerNode.outputPresentationLatency)
+        lock.withLock { granted = out }
         log("viewer: audio out, \(frames)-frame cycle, \(Int(playout.outputLatency * 1000)) ms to the ear")
     }
 
@@ -113,32 +146,39 @@ public final class AudioSession: AudioSink, @unchecked Sendable {
     private func readLoop() {
         let playout = self.playout
         let tick = { playout.tick(now: Self.now()) }
+        // What came while the device started waited in the socket: taken for lateness, it raised the target to the
+        // setup's 60 to 100 ms, and the ring was skipped down a few seconds later (a resync on every start).
+        for frame in input.backlog() { handle(frame) }
         while isRunning, let frame = input.next(idle: tick, every: playout.config.tickSeconds) {
-            if frame.isConfig {
-                if let opus, opus.configure(head: frame.bytes) {
-                    playout.restart()
-                    log("viewer: opus, pre-skip \(opus.preSkip)")
-                }
-                continue
+            handle(frame)
+        }
+    }
+
+    private func handle(_ frame: AudioFrame) {
+        if frame.isConfig {
+            if let opus, opus.configure(head: frame.bytes) {
+                playout.restart()
+                log("viewer: opus, pre-skip \(opus.preSkip)")
             }
-            if let opus, !opus.ready { continue }
-            let now = Self.now()
-            // Copies of earlier frames first: one that fills a gap plays before this packet's own frame.
-            for c in frame.copies {
-                playout.pushCopy(seq: c.seq, pts: c.pts, packet: c.bytes, carrier: frame.seq, now: now)
-            }
-            playout.push(seq: frame.seq, pts: frame.pts, packet: frame.bytes, now: now)
-            let n = lock.withLock { () -> Int in
-                packets += 1
-                return packets
-            }
-            if n % 2000 == 0 {
-                let s = playout.stats()
-                log(String(format: "viewer: %d %@ packets, %.1f/%.1f ms (p50/p99), target %.1f ms, plc %d, " +
-                           "underruns %d, late %d, dropped %d, repeated %d, resyncs %d, repaired %d",
-                           n, pcm ? "PCM" : "opus", s.audioMsP50, s.audioMsP99, s.targetMs, s.plc, s.underruns,
-                           s.late, s.dropped, s.repeated, s.resyncs, s.repaired))
-            }
+            return
+        }
+        if let opus, !opus.ready { return }
+        let now = Self.now()
+        // Copies of earlier frames first: one that fills a gap plays before this packet's own frame.
+        for c in frame.copies {
+            playout.pushCopy(seq: c.seq, pts: c.pts, packet: c.bytes, carrier: frame.seq, now: now)
+        }
+        playout.push(seq: frame.seq, pts: frame.pts, packet: frame.bytes, now: now)
+        let n = lock.withLock { () -> Int in
+            packets += 1
+            return packets
+        }
+        if n % 2000 == 0 {
+            let s = playout.stats()
+            log(String(format: "viewer: %d %@ packets, %.1f/%.1f ms (p50/p99), target %.1f ms, plc %d (stretched %d), " +
+                       "accelerated %d, underruns %d, late %d, dropped %d, repeated %d, resyncs %d, repaired %d",
+                       n, pcm ? "PCM" : "opus", s.audioMsP50, s.audioMsP99, s.targetMs, s.plc, s.stretched,
+                       s.accelerated, s.underruns, s.late, s.dropped, s.repeated, s.resyncs, s.repaired))
         }
     }
 

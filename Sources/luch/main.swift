@@ -4,6 +4,7 @@
 //   luch mirror [<name>] [--ip A.B.C.D] [--iface en0] [--port N] [--display N]
 //               [--fps N] [--bitrate KBPS, 0 auto] [--audio-bitrate BPS, 0 auto] [--size WxH] [--seconds N] [--no-audio] [--synthetic]
 //   luch sound [<name>] [--ip A.B.C.D] [--seconds N] [--synthetic]
+//   (both: [--sound-format auto|opus|pcm] [--no-copies] [--frame-ms 5|10|20|40|60] [--tone HZ])
 // SPDX-License-Identifier: GPL-3.0-or-later
 import CoreMedia
 import Darwin
@@ -27,6 +28,10 @@ func usage() -> Never {
                   [--ultra quality|mac|speed]   (the desktop drawn at one of the TV's own modes)
                   [--watch-device]   (watch the TV's heat and battery: a badge on a hot TV)
       luch sound [<name>] [--ip A.B.C.D] [--port N] [--seconds N] [--synthetic]
+    sound, for mirror and sound alike:
+                  [--sound-format auto|opus|pcm] [--no-copies]   (no copies of earlier frames in sound packets)
+                  [--frame-ms 5|10|20|40|60]   (Opus frame length; PCM stays at 5 ms at most)
+                  [--tone HZ]   (with --synthetic: a steady sine instead of silence, for a test that records it)
     A receiver that asks for pairing shows a code: it is asked for here, then the command goes on.
     """
     FileHandle.standardError.write(Data((text + "\n").utf8))
@@ -97,6 +102,16 @@ func parse(_ argv: [String]) -> Args {
             guard let profile = VideoProfile(rawValue: value) else { usage() }
             a.options.profile = profile
         case "--synthetic": a.options.synthetic = true
+        case "--tone":
+            guard let hz = Double(next()), hz > 0, hz < 24_000 else { usage() }
+            a.options.toneHz = hz
+        case "--sound-format":
+            guard let format = SoundFormat(rawValue: next()) else { usage() }
+            a.options.soundFormat = format
+        case "--no-copies": a.options.audioCopies = false
+        case "--frame-ms":
+            guard let ms = Int(next()), [5, 10, 20, 40, 60].contains(ms) else { usage() }
+            a.options.audioFrameMs = ms
         case "--extend": a.options.extend = true
         case "--watch-device": a.options.watchDevice = true
         case "--ultra":

@@ -66,10 +66,10 @@ public final class UdpSender {
                 log("udp \(label): IP_BOUND_IF(\(interfaceIndex)) failed: \(errnoString())")
             }
         }
-        // Same marking as Linux: DSCP<<2 in IP_TOS (CS5 video, CS6 audio).
-        var tos = dscp << 2
-        if setsockopt(s, IPPROTO_IP, IP_TOS, &tos, socklen_t(MemoryLayout<Int32>.size)) != 0 {
-            log("udp \(label): IP_TOS(\(tos)) failed: \(errnoString())")
+        // Same DSCP as Linux (CS5 video, CS6 audio), and the service type that puts it in Wi-Fi's video or voice
+        // queue on this Mac's own radio, which reads no DSCP.
+        if let failed = NetClass.mark(s, dscp: dscp) {
+            log("udp \(label): marking failed: \(failed)")
         }
 
         var dest = sockaddr_in()
@@ -87,7 +87,8 @@ public final class UdpSender {
         if rc != 0 {
             return fail("connect \(ip):\(port) failed: \(errnoString())")
         }
-        log("udp \(label): \(ip):\(port) ifindex=\(interfaceIndex) dscp=\(dscp)\(seal != nil ? ", sealed" : "")")
+        let service = NetClass.serviceType(s).map { ", service=\($0)" } ?? ""
+        log("udp \(label): \(ip):\(port) ifindex=\(interfaceIndex) dscp=\(dscp)\(service)\(seal != nil ? ", sealed" : "")")
         return UdpSender(kind: kind, fd: s, seal: seal)
     }
 

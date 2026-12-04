@@ -41,7 +41,7 @@ let package = Package(
         .target(name: "CVirtualDisplay", path: "Sources/CVirtualDisplay",
                 linkerSettings: [.linkedFramework("CoreGraphics"), .linkedFramework("Foundation")]),
         .target(name: "LuchMedia", dependencies: ["LuchProto", "COpus", "CVirtualDisplay"], path: "Sources/LuchMedia"),
-        .target(name: "LuchEngine", dependencies: ["LuchProto", "LuchNet", "LuchMedia"], path: "Sources/LuchEngine"),
+        .target(name: "LuchEngine", dependencies: ["LuchProto", "LuchNet", "LuchMedia", "LuchTV"], path: "Sources/LuchEngine"),
         .target(name: "LuchNowPlaying", path: "Sources/LuchNowPlaying", linkerSettings: [.linkedFramework("AppKit")]),
         .target(name: "LuchLocal", dependencies: ["LuchProto"], path: "Sources/LuchLocal"),
         // Finding receivers past mDNS and waking them (PROTOCOL.md 1, luchd's find/ and wake.rs).
@@ -56,6 +56,10 @@ let package = Package(
         .target(name: "LuchCrash", dependencies: ["LuchProto", "CLuchCrash"], path: "Sources/LuchCrash"),
         // Crashes on purpose for CrashCatcherTests, which run it and read what it left.
         .executableTarget(name: "LuchCrashProbe", dependencies: ["LuchCrash"], path: "Tests/LuchCrashProbe"),
+        // A receiver with no window that records what it plays, for the sound check on real hardware
+        // (RecordedToneTests reads its WAV).
+        .executableTarget(name: "LuchSoundCheck", dependencies: ["LuchProto", "LuchReceive", "LuchAudio"],
+                          path: "Tests/LuchSoundCheck", swiftSettings: [.swiftLanguageMode(.v5)]),
         // "Report a Problem…": logs of this Mac and its receivers in one zip (ProblemReport.swift).
         .target(name: "LuchReport", dependencies: ["LuchProto", "LuchNet", "LuchCrash"], path: "Sources/LuchReport"),
         // Updating the app by itself from the GitHub release: check, download, SHA-256 and signature, swap (Updater.swift).

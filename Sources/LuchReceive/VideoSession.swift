@@ -85,9 +85,8 @@ public final class VideoSession: @unchecked Sendable {
         self.codec = codec
         self.sink = sink
         let video = try VideoSession.openSocket()
-        // DSCP EF (the Wi-Fi voice queue) for what goes back on it: the receiver's input.
-        var tos: Int32 = 0xB8
-        setsockopt(video.fd, IPPROTO_IP, IP_TOS, &tos, socklen_t(MemoryLayout<Int32>.size))
+        // DSCP EF and the voice service type (Wi-Fi's voice queue) for what goes back on it: the receiver's input.
+        NetClass.mark(video.fd, dscp: 46)
         self.videoFD = video.fd
         self.videoPort = video.port
         let audio = try Self.openSocket()

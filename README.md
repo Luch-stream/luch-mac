@@ -101,7 +101,7 @@ sender, how it was checked and the receiver patch.
 | Video | VideoToolbox H.264 or HEVC, real time, no B-frames, IDR on request, Annex-B with SPS/PPS before every IDR |
 | Discovery | DNS-SD (Bonjour), a sweep of the LAN, Bluetooth LE, the TV's sound and its QR code; every socket is pinned to a LAN interface, never a VPN's |
 | Control | Unix socket + JSON, the stand-in for the Linux sender's D-Bus API |
-| Receiving | DNS-SD announcement as `_luch._tcp`, VideoToolbox decode (H.264, HEVC, AV1 where the chip has it) with honest timing, Opus playback with packet-loss concealment, raw PCM with a fade over a lost frame |
+| Receiving | DNS-SD announcement as `_luch._tcp`, VideoToolbox decode (H.264, HEVC, AV1 where the chip has it) with honest timing, Opus or raw PCM through a jitter buffer that waits at most 30 ms for the network, stretching the sound over a stall and catching up after, without a click |
 
 ## Requirements
 
@@ -294,9 +294,11 @@ control connection, and a message the receiver does not know is answered with an
 Video is decoded by `VTDecompressionSession` (H.264, HEVC, and AV1 on M3 and later) and handed to the display layer
 already decoded, so
 the receiver reports an honest `decode_ms`; those measurements are remembered and offered back to senders as
-`bench`, so their codec choice starts from real numbers. Audio is Opus, played through `AVAudioEngine`, with the
-decoder's packet-loss concealment, or raw PCM (`hw.audio` lists Opus first, PCM second; Receiver Window ▸ Prefer PCM
-Sound puts PCM first), where a lost frame is the last one fading out and the next fading in, not a click. A sender that goes quiet is asked for a keyframe after 5 s and let go after 10 s;
+`bench`, so their codec choice starts from real numbers. Audio is Opus or raw PCM (`hw.audio` lists Opus first, PCM
+second; Receiver Window ▸ Prefer PCM Sound puts PCM first), played through `AVAudioEngine` by the same playout as
+luch-recv's (Sources/LuchPlayout/Playout.swift): it waits for the network's 95th percentile, never more than 30 ms; a
+lost frame is made up from the sound's own period, a stall is stretched over a period at a time and what it left
+behind caught up by leaving periods out, and every start, stop and jump is a fade or a cross-fade, never a click. A sender that goes quiet is asked for a keyframe after 5 s and let go after 10 s;
 one that sends nothing at all for 4 s is gone. The window keeps its place between launches.
 
 The welcome lists the hardware decoders as `video/avc`, `video/hevc` and `video/av01` (Android's names; `dec=` in the
@@ -650,11 +652,18 @@ luchctl direct off                          # leave its network now and go back
 
 ## TVs without Luch and the web receiver
 
-Chromecasts and Google TVs (mDNS `_googlecast._tcp`, Google Cast on port 8009) and DLNA/UPnP renderers (SSDP, on
-nearly every smart TV) are listed next to the Luch receivers, one row per TV (a TV with Luch keeps its Luch row), and
-`luchctl list` shows how each is reached (luch, cast, dlna). `cast`, `media`, `volume` and `stop-cast` work for them
-as in luch-linux's docs/other-tvs.md; they play files and links, not this screen. The file server answers what they
-ask for: DLNA's content features, CORS for a Chromecast's page, SubRip as WebVTT.
+Chromecasts and Google TVs (mDNS `_googlecast._tcp`, Google Cast on port 8009), DLNA/UPnP renderers (SSDP, on
+nearly every smart TV), Miracast sinks on the network (MS-MICE, `_display._tcp`) and AirPlay screens
+(`_airplay._tcp`) are listed next to the Luch receivers, one row per TV (a TV with Luch keeps its Luch row), each with
+the icon of the way it is reached; `luchctl list` shows it (luch, cast, dlna, miracast, airplay). `cast`, `media`,
+`volume` and `stop-cast` work for the TVs that play files as in luch-linux's docs/other-tvs.md. The file server
+answers what they ask for: DLNA's content features, CORS for a Chromecast's page, SubRip as WebVTT.
+
+**Mirror Screen** (and `luchctl mirror <tv>`) works on them too, in luchd's order: Luch, then Cast Streaming (the way
+Chrome mirrors a tab: ~130-250 ms at a 100 ms delay, Settings ▸ Cast Mirroring Delay or `LUCH_CAST_DELAY_MS`), then
+Miracast over MS-MICE, then AirPlay, which macOS mirrors itself. A way picked under "Other ways…" goes first.
+[docs/other-tvs.md](docs/other-tvs.md) says how each works, why AirPlay is the system's, and what is left to try on real
+TVs.
 
 Any browser with WebCodecs (a TV's will do) can watch this screen: open `https://<this Mac>:47801/` (Web Receiver in
 the menu has the address; the certificate is this Mac's own, so the browser asks once). A new browser shows a 4-digit

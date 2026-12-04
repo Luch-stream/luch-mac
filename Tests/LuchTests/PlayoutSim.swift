@@ -1,7 +1,8 @@
 // A network and an audio device in simulated time, for the playout's tests: a sender playing a 997 Hz tone on a clock
 // of its own, packets delayed (Pareto), lost, held in bursts and overtaken, and a device pulling fixed cycles off the
 // receiver. All offline: nothing is played on this Mac. The detector is the one the research asks for: 1 ms blocks,
-// a phase jump over 0.05 rad or a dip over 1 dB is a discontinuity; THD+N over the whole run.
+// a phase jump over 0.05 rad or a dip over 1 dB is a discontinuity; THD+N over the whole run. Beside it, luch-latency's
+// (tone.rs): a click is a step off the tone's own course, a gap the tone 20 dB down, soft when no click is at its edges.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import COpus
 import CoreMedia
@@ -52,6 +53,19 @@ struct Scenario {
     var headEvery = 2.0
     /// Each packet carries copies of earlier frames (AudioRed: n−2 and n−4), as to a receiver with `hw.audio_red`.
     var red = false
+    /// The sender's frames, ms: 5, or the Mac sender's 20 for Opus (PCM is never more than 5).
+    var frameMs = 5
+    /// Frames sent at once: 4 for PCM cut from the 20 ms buffers a capture or a 20 ms timer hands over.
+    var sendEvery = 1
+    /// Each send is this late at most, ms, uniformly: an ordinary macOS timer of a background process fires up to
+    /// 9 ms late (a sound check measured 0 to 9 ms on a 20 ms timer).
+    var timerLateMs = 0.0
+    /// Stalls of a Wi-Fi link, as a Mac's showed them: until `until` seconds in, every 5 to 20 s nothing gets through
+    /// for 80 to 250 ms (seeded), and what was held back comes at its end in a burst, in order, 50 µs apart.
+    var stalls: (until: Double, seed: UInt64)?
+    /// A Mac's Wi-Fi as real runs showed it (seeded; nil: none): nothing through for 40 to 80 ms every 0.3 to 1.2 s,
+    /// for 150 to 250 ms every 10 to 20 s, what was held back coming at the end in a burst (luch-recv's `Net::wifi`).
+    var wifi: UInt64?
 }
 
 struct Packet {
@@ -70,7 +84,7 @@ protocol SimReceiver: AnyObject {
     func render(frames: Int) -> [Float]
     /// Frames waiting to be played: the delay a packet arriving now has before the ear.
     var queued: Int { get }
-    /// The network thread looking in between packets.
+    /// The network thread looking in when nothing has come for a millisecond.
     func tick(now: Double)
 }
 
@@ -78,8 +92,29 @@ extension SimReceiver {
     func tick(now: Double) {}
 }
 
+/// A click: a sample the tone's own course does not lead to, where (seconds into what was analysed) and how big a
+/// step (dB of the tone).
+struct Click {
+    var at: Double
+    var db: Double
+}
+
+/// A gap: the tone 20 dB or more down, from `at` for `ms`; soft when no click is at its edges.
+struct Gap {
+    var at: Double
+    var ms: Double
+    var soft: Bool
+}
+
 struct SimResult {
     var discontinuities = 0
+    var clicks: [Click] = []
+    var gaps: [Gap] = []
+    /// The biggest step off the tone's course, dB of the tone.
+    var worstStepDb = -200.0
+    /// Where each discontinuity starts, in 1 ms blocks from the start, and what it is: the phase jump (rad) and the
+    /// level against the median (dB) of its first block.
+    var events: [(block: Int, jump: Double, db: Double)] = []
     var thdnDb = 0.0
     var latencyP50Ms = 0.0
     var latencyP99Ms = 0.0
@@ -87,19 +122,22 @@ struct SimResult {
     var latencyLastMs = 0.0
     var stats: Playout.Stats?
 
+    var softGaps: Int { gaps.filter(\.soft).count }
+
     var line: String {
-        String(format: "disc %4d  THD+N %6.1f dB  latency p50 %6.1f p99 %6.1f max %6.1f end %6.1f ms",
-               discontinuities, thdnDb, latencyP50Ms, latencyP99Ms, latencyMaxMs, latencyLastMs)
+        String(format: "disc %4d  clicks %3d  gaps %3d (%3d soft, %5.0f ms)  THD+N %6.1f dB  latency p50 %6.1f p99 " +
+               "%6.1f max %6.1f end %6.1f ms", discontinuities, clicks.count, gaps.count, softGaps,
+               gaps.map(\.ms).reduce(0, +), thdnDb, latencyP50Ms, latencyP99Ms, latencyMaxMs, latencyLastMs)
     }
 }
 
 enum Sim {
     static let rate = 48_000.0
     static let tone = 997.0
-    static let frame = 240
-
     /// The sender's packets: the tone at 0.5 of full scale, cut and encoded as the Mac sender does.
     static func packets(_ s: Scenario) -> [Packet] {
+        let frameMs = s.pcm ? min(s.frameMs, 5) : s.frameMs
+        let frame = Int(rate) * frameMs / 1000
         let count = Int(s.seconds * rate) / frame
         let step = (1 + s.senderPpm / 1e6)
         var samples = [Float](repeating: 0, count: count * frame * 2)
@@ -109,19 +147,23 @@ enum Sim {
             samples[2 * i + 1] = v
         }
         var out: [Packet] = []
-        let audio = OpusAudio(pcm: s.pcm)!
+        let audio = OpusAudio(frameMs: frameMs, pcm: s.pcm)!
         var seq: UInt32 = 1000
         var nextHead = 0.0
         var current = 0
-        var red = AudioRed(frameMs: 5)
+        var red = AudioRed(frameMs: frameMs)
+        var timer = SimRandom(state: s.seed &+ 0x5EED)
+        var batch = 0.0
         audio.onPacket = { data, _ in
-            let sent = Double(current * frame) / (rate * step)
+            if current % max(1, s.sendEvery) == 0 {
+                batch = Double(current * frame) / (rate * step) + timer.uniform() * s.timerLateMs / 1000
+            }
+            let sent = batch
+            let pts = UInt32(truncatingIfNeeded: current * frameMs * 1000)
             if !s.pcm, sent >= nextHead {
-                out.append(Packet(seq: 0, pts: UInt32(truncatingIfNeeded: current * 5000), bytes: [UInt8](audio.head),
-                                  config: true, sent: sent))
+                out.append(Packet(seq: 0, pts: pts, bytes: [UInt8](audio.head), config: true, sent: sent))
                 nextHead += s.headEvery
             }
-            let pts = UInt32(truncatingIfNeeded: current * 5000)
             var packet = Packet(seq: seq, pts: pts, bytes: [UInt8](data), config: false, sent: sent)
             if s.red {
                 // The datagram as the sender makes it, and its copies as the receiver reads them.
@@ -143,15 +185,56 @@ enum Sim {
         return out
     }
 
+    /// `Scenario.stalls`' stalls, seconds.
+    static func stalls(until: Double, seed: UInt64) -> [(from: Double, to: Double)] {
+        var rng = SimRandom(state: seed)
+        var out: [(from: Double, to: Double)] = []
+        var t = 0.0
+        while true {
+            t += 5 + 15 * rng.uniform()
+            guard t < until else { return out }
+            out.append((t, t + 0.08 + 0.17 * rng.uniform()))
+        }
+    }
+
+    /// `Scenario.wifi`'s stalls over `seconds`, seconds.
+    static func wifi(seconds: Double, seed: UInt64) -> [(from: Double, to: Double)] {
+        var rng = SimRandom(state: seed)
+        var out: [(from: Double, to: Double)] = []
+        var t = 0.0, long = 10 * rng.uniform()
+        while t < seconds {
+            let length: Double
+            if t >= long {
+                long = t + 10 + 10 * rng.uniform()
+                length = 0.15 + 0.1 * rng.uniform()
+            } else {
+                length = 0.04 + 0.04 * rng.uniform()
+            }
+            if t > 0 { out.append((t, t + length)) }
+            t += length + 0.3 + 0.9 * rng.uniform()
+        }
+        return out
+    }
+
     /// The network: when each packet arrives (nil: lost).
     static func network(_ packets: [Packet], _ s: Scenario) -> [(Packet, Double)] {
         var rng = SimRandom(state: s.seed)
         var arrivals: [(Packet, Double)] = []
+        let stalls = ((s.stalls.map { Self.stalls(until: $0.until, seed: $0.seed) } ?? [])
+            + (s.wifi.map { Self.wifi(seconds: s.seconds, seed: $0) } ?? [])).sorted { $0.from < $1.from }
+        var burst = 0
         for p in packets {
             if !p.config, rng.uniform() < s.loss { continue }
             var at = p.sent + 0.001 + rng.pareto(mean: s.jitterMean, sd: s.jitterSd) / 1000
             for b in s.bursts where p.sent >= b.at && p.sent < b.at + b.length {
                 at = max(at, b.at + b.length + 0.00005 * Double(p.seq % 64))
+            }
+            // Held back by a stall that its way crosses: out at the stall's end, behind those before it.
+            if let st = stalls.first(where: { at > $0.from && p.sent < $0.to }) {
+                if at < st.to { burst += 1 }
+                at = max(at, st.to + 0.001 + s.jitterMean / 1000 + 0.00005 * Double(burst))
+            } else {
+                burst = 0
             }
             arrivals.append((p, at))
         }
@@ -171,9 +254,34 @@ enum Sim {
         return arrivals.sorted { $0.1 < $1.1 }
     }
 
+    /// The arrivals a sound check recorded (`LuchSoundCheck --trace`, its `p` lines): each packet's own number and
+    /// pts at the time it came, counted from the device's start (the `engine` line); the bytes are the tone's, cut
+    /// and encoded here as `s` says. The Opus decoder's config goes just before the first packet.
+    static func recorded(_ trace: String, _ s: Scenario) -> [(Packet, Double)] {
+        let tone = packets(s).filter { !$0.config }
+        let head = packets(s).first { $0.config }
+        let frameUs = Double((s.pcm ? min(s.frameMs, 5) : s.frameMs) * 1000)
+        var start: Double?
+        var out: [(Packet, Double)] = []
+        for line in trace.split(separator: "\n") {
+            let f = line.split(separator: " ")
+            if f.first == "engine", f.count > 1 { start = Double(f[1]) }
+            guard f.count > 4, f[0] == "p", let seq = UInt32(f[1]), let at = Double(f[2]), let pts = UInt32(f[4]),
+                  let t0 = start else { continue }
+            let k = Int((Double(pts) / frameUs).rounded())
+            guard k < tone.count else { break }
+            if out.isEmpty, let head { out.append((head, at - t0)) }
+            out.append((Packet(seq: seq, pts: pts, bytes: tone[k].bytes, config: false, sent: at - t0), at - t0))
+        }
+        return out
+    }
+
     /// Runs a receiver through the scenario; the left channel of what the device played, and the delays seen.
-    static func run(_ s: Scenario, _ receiver: SimReceiver, playout: Playout? = nil) -> SimResult {
-        let arrivals = network(packets(s), s)
+    /// `arrivals` replaces the scenario's network (a recorded run).
+    /// `watch` is called after each device cycle, with its time.
+    static func run(_ s: Scenario, _ receiver: SimReceiver, playout: Playout? = nil,
+                    arrivals given: [(Packet, Double)]? = nil, watch: ((Double) -> Void)? = nil) -> SimResult {
+        let arrivals = given ?? network(packets(s), s)
         let cycle = Double(s.deviceFrames) / rate
         var out: [Float] = []
         out.reserveCapacity(Int((s.seconds + 1) * rate))
@@ -198,10 +306,18 @@ enum Sim {
                 if !p.config, at > 1 { latencies.append(Double(receiver.queued) / rate * 1000) }
                 receiver.receive(p, now: at)
                 i += 1
+                // As the sinks' network thread does: it looks in when nothing has come for a tick (the socket's
+                // receive timeout), never between the packets of a burst.
+                look = max(look, at + 0.001)
             }
             let block = receiver.render(frames: s.deviceFrames)
             for f in 0..<s.deviceFrames { out.append(block[2 * f]) }
+            watch?(tick)
             tick += cycle
+        }
+        // `LUCH_SIM_DUMP=file`: what was played, raw 32-bit floats, left channel (the last run's, when several).
+        if let path = ProcessInfo.processInfo.environment["LUCH_SIM_DUMP"] {
+            out.withUnsafeBytes { try? Data($0).write(to: URL(fileURLWithPath: path)) }
         }
         // The first second (the start) and the last 0.6 s (the run's end, sound still in flight) are not judged.
         var r = out.count > Int(rate * 2) ? analyse(Array(out[Int(rate)..<(out.count - Int(rate * 0.6))])) : SimResult()
@@ -251,19 +367,75 @@ enum Sim {
         let reference = amps.sorted()[amps.count / 2]
         let floor = reference * pow(10, -1.0 / 20)
         var events = 0
+        var where_: [(block: Int, jump: Double, db: Double)] = []
         var inEvent = false
         for i in 1..<amps.count {
             var jump = phases[i] - phases[i - 1]
             while jump > .pi { jump -= 2 * .pi }
             while jump < -.pi { jump += 2 * .pi }
             let bad = abs(jump) > 0.05 || amps[i] < floor
-            if bad, !inEvent { events += 1 }
+            if bad, !inEvent {
+                events += 1
+                where_.append((i, jump, 20 * log10(max(1e-12, amps[i] / reference))))
+            }
             inEvent = bad
         }
         var r = SimResult()
         r.discontinuities = events
+        r.events = where_
         r.thdnDb = 10 * log10(max(1e-20, residual) / max(1e-20, total))
+        (r.clicks, r.gaps, r.worstStepDb) = clicksAndGaps(x, tone: tone, level: reference)
         return r
+    }
+
+    /// luch-latency's clicks and gaps (tone.rs, Linux e7fec23d). What is heard as a click is a step: a sample that the
+    /// tone's own course does not lead to. A sine of the tone's frequency, whatever its level or phase, has x[n+1] =
+    /// 2 cos ω x[n] − x[n−1]; what is left is the step. A fade of 5 ms leaves −59 dB of the tone, one of 1 ms −45 dB,
+    /// a phase jumping 0.05 rad at once up to −26 dB, a sample cut at once −18 dB: above −30 dB is a click (those within
+    /// 10 ms of each other one). A gap is 1 ms blocks whose RMS is 20 dB or more under the tone's (an underrun's fade,
+    /// its silence and the fade back); it is soft when no click is within 5 ms of either edge. `level`: the tone's
+    /// amplitude.
+    static func clicksAndGaps(_ x: [Float], tone: Double = Sim.tone, level: Double)
+        -> (clicks: [Click], gaps: [Gap], worstStepDb: Double) {
+        let c = 2 * cos(2 * Double.pi * tone / rate)
+        var clicks: [Click] = []
+        var worst = 0.0
+        var last: Int?
+        let near = Int(rate) / 100
+        if x.count > 2 {
+            for n in 1..<(x.count - 1) {
+                let e = abs(Double(x[n + 1]) - c * Double(x[n]) + Double(x[n - 1])) / level
+                worst = max(worst, e)
+                guard e > 0.03 else { continue }
+                if let l = last, n - l < near, !clicks.isEmpty {
+                    clicks[clicks.count - 1].db = max(clicks[clicks.count - 1].db, 20 * log10(e))
+                } else {
+                    clicks.append(Click(at: Double(n) / rate, db: 20 * log10(e)))
+                }
+                last = n
+            }
+        }
+        var gaps: [Gap] = []
+        let block = Int(rate) / 1000
+        let quiet = level / 2.0.squareRoot() * 0.1
+        var from: Int?
+        var b = 0
+        while b + block <= x.count {
+            var sum = 0.0
+            for i in b..<(b + block) { sum += Double(x[i]) * Double(x[i]) }
+            let low = (sum / Double(block)).squareRoot() < quiet
+            if low, from == nil { from = b }
+            if !low, let f = from {
+                gaps.append(Gap(at: Double(f) / rate, ms: Double(b - f) * 1000 / rate, soft: true))
+                from = nil
+            }
+            b += block
+        }
+        for i in gaps.indices {
+            let end = gaps[i].at + gaps[i].ms / 1000
+            gaps[i].soft = !clicks.contains { abs($0.at - gaps[i].at) < 0.005 || abs($0.at - end) < 0.005 }
+        }
+        return (clicks, gaps, 20 * log10(max(1e-9, worst)))
     }
 
     private static func solve3(_ a: [[Double]], _ b: [Double]) -> [Double] {
@@ -318,7 +490,7 @@ final class PlayoutReceiver: SimReceiver {
         return out
     }
 
-    var queued: Int { playout.ring.available }
+    var queued: Int { playout.delayFrames }
 
     func tick(now: Double) { playout.tick(now: now) }
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Darwin
 import Foundation
+import os
 import XCTest
 @testable import LuchEngine
 @testable import LuchNet
@@ -14,6 +15,8 @@ private final class FakeReceiver {
     private let udp: Int32
     var start: [String: Any]?
     private let started = DispatchSemaphore(value: 0)
+    /// The control connection, once the sender is in.
+    private var connection: Int32 = -1
 
     init(modes: [String], audio: [String] = ["audio/opus"]) {
         listener = socket(AF_INET, SOCK_STREAM, 0)
@@ -31,6 +34,7 @@ private final class FakeReceiver {
         Thread.detachNewThread { [self] in
             let c = accept(listener, nil, nil)
             guard c >= 0 else { return }
+            self.connection = c
             let input = FileHandle(fileDescriptor: c, closeOnDealloc: false)
             var buffer = Data()
             func line() -> [String: Any]? {
@@ -80,6 +84,9 @@ private final class FakeReceiver {
     }
 
     func waitStart() -> Bool { started.wait(timeout: .now() + 5) == .success }
+
+    /// The receiver goes away without a word, as one that quits or loses the network does.
+    func hangUp() { shutdown(connection, SHUT_RDWR) }
 
     /// The next audio datagram, or nil after 3 s of silence on the wire.
     func packet() -> [UInt8]? {
@@ -183,6 +190,57 @@ final class SoundOnlyTests: XCTestCase {
         XCTAssertTrue(tv.waitStart())
         XCTAssertEqual((tv.start?["audio"] as? [String: Any])?["codec"] as? String, "audio/opus")
         XCTAssertEqual(try XCTUnwrap(tv.packet())[1], PacketFlags.config.rawValue, "OpusHead first")
+    }
+
+    /// PCM's 5 ms frames go one at a time at their own pace (a strict timer, a tick per frame), not four at once
+    /// every 20 ms: the first of four would wait 15 ms longer than the last at every receiver.
+    func testSyntheticPCMGoesFrameByFrame() throws {
+        let tv = FakeReceiver(modes: ["audio"], audio: ["audio/pcm"])
+        let engine = Engine(options: options())
+        try runBlocking { try await engine.start(receiver: tv.receiver) }
+        defer { try? runBlocking { await engine.stop(reason: "test") } }
+        XCTAssertTrue(tv.waitStart())
+        var times: [Double] = []
+        while times.count < 100, tv.packet() != nil { times.append(Date().timeIntervalSince1970) }
+        XCTAssertEqual(times.count, 100)
+        let gaps = zip(times.dropFirst(10), times.dropFirst(11)).map { $1 - $0 }.sorted()
+        XCTAssertGreaterThan(gaps[gaps.count / 2], 0.003, "the median gap is a frame's 5 ms, not 0 inside a burst")
+    }
+
+    /// The receiver closing the connection ends the session: nothing more is sent to it.
+    func testTheSessionEndsWhenTheReceiverHangsUp() throws {
+        let tv = FakeReceiver(modes: ["audio"])
+        let engine = Engine(options: options())
+        let stopped = DispatchSemaphore(value: 0)
+        let reason = OSAllocatedUnfairLock<String?>(initialState: nil)
+        engine.onStopped = { why in
+            reason.withLock { $0 = why }
+            stopped.signal()
+        }
+        try runBlocking { try await engine.start(receiver: tv.receiver) }
+        XCTAssertTrue(tv.waitStart())
+        XCTAssertNotNil(tv.packet())
+        tv.hangUp()
+        XCTAssertEqual(stopped.wait(timeout: .now() + 5), .success, "the sender noticed")
+        XCTAssertTrue(reason.withLock { $0 }?.contains("closed") == true)
+        // Whatever was on its way when it stopped, then nothing for the fake's 3 s.
+        let until = Date().addingTimeInterval(2)
+        while Date() < until, tv.packet() != nil {}
+        XCTAssertNil(tv.packet(), "still sending")
+    }
+
+    /// `--seconds`: the session ends on time without the main queue (the CLI's top-level code holds it).
+    func testTheSessionEndsAfterItsSeconds() throws {
+        let tv = FakeReceiver(modes: ["audio"])
+        let engine = Engine(options: options())
+        let stopped = DispatchSemaphore(value: 0)
+        engine.onStopped = { _ in stopped.signal() }
+        try runBlocking { try await engine.start(receiver: tv.receiver) }
+        XCTAssertTrue(tv.waitStart())
+        let began = Date()
+        engine.stopAfter(seconds: 0.5)
+        XCTAssertEqual(stopped.wait(timeout: .now() + 5), .success)
+        XCTAssertGreaterThan(Date().timeIntervalSince(began), 0.4)
     }
 
     func testAReceiverWithoutSoundOnlyIsRefused() {

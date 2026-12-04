@@ -159,8 +159,8 @@ final class SendSession: @unchecked Sendable {
             videoPort = UInt16(message["video_port"] as? Int ?? 0)
             audioPort = UInt16(message["audio_port"] as? Int ?? 0)
             guard let target else { return }
-            videoSocket = Self.udpSocket(to: target.host, port: videoPort)
-            audioSocket = Self.udpSocket(to: target.host, port: audioPort)
+            videoSocket = Self.udpSocket(to: target.host, port: videoPort, dscp: 40)
+            audioSocket = Self.udpSocket(to: target.host, port: audioPort, dscp: 48)
             set(.streaming)
         case "keyframe":
             wantKeyframe = true
@@ -220,9 +220,11 @@ final class SendSession: @unchecked Sendable {
         seq += 1
     }
 
-    private static func udpSocket(to host: String, port: UInt16) -> Int32 {
+    private static func udpSocket(to host: String, port: UInt16, dscp: Int32) -> Int32 {
         let fd = socket(AF_INET, SOCK_DGRAM, 0)
         guard fd >= 0 else { return -1 }
+        // As the Mac sends: CS5 picture, CS6 sound, and the service type that is the iPhone's Wi-Fi queue for each.
+        NetClass.mark(fd, dscp: dscp)
         // Never block the capture thread: a datagram that cannot go now is dropped, the next one
         // will carry a newer picture anyway.
         let flags = fcntl(fd, F_GETFL, 0)

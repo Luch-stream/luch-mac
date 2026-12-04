@@ -11,6 +11,15 @@ import Network
 
 final class FakeTV {
     var app: String?
+    /// Which app runs: the Default Media Receiver or a mirroring one.
+    var appID = CastV2.defaultMediaReceiver
+    /// What the mirroring receiver takes (Cast codec names) and the limits its ANSWER gives (FakeCastMirror.swift).
+    var mirrorTakes = ["h264", "opus"]
+    var mirrorLimits: [String: Any] = [:]
+    /// The mirroring receiver of the last OFFER.
+    var mirror: FakeMirror?
+    /// What the last LAUNCH asked besides the app.
+    var launchExtra: [String: Any] = [:]
     var volume = 0.3
     var muted = false
     var mediaSession = 0
@@ -51,7 +60,7 @@ final class FakeTV {
 
     func receiverStatus(_ request: Int) -> [String: Any] {
         let apps: [[String: Any]] = app.map { s in
-            [["appId": CastV2.defaultMediaReceiver, "displayName": "Default Media Receiver", "sessionId": s, "transportId": s,
+            [["appId": appID, "displayName": "Default Media Receiver", "sessionId": s, "transportId": s,
               "statusText": "Ready To Cast", "isIdleScreen": false,
               "namespaces": [["name": CastV2.nsMedia], ["name": "urn:x-cast:com.google.cast.debugoverlay"]]]]
         } ?? []
@@ -115,10 +124,20 @@ final class FakeCast: @unchecked Sendable {
         }
     }
 
+    /// The TV's Home button: our app is closed, nothing else runs.
+    func pressHome() {
+        with { t in
+            t.app = nil
+            t.mirror = nil
+            t.push = t.receiverStatus(0)
+        }
+    }
+
     /// Another phone starts its own app: ours is gone.
     func takeOver() {
         with { t in
             t.app = nil
+            t.mirror = nil
             t.mediaSession = 0
             var s = t.receiverStatus(0)
             var status = s["status"] as! [String: Any]
@@ -199,9 +218,13 @@ final class FakeCast: @unchecked Sendable {
             return with { t in
                 switch type {
                 case "GET_STATUS": break
-                case "LAUNCH" where v["appId"] as? String == CastV2.defaultMediaReceiver:
+                case "LAUNCH" where [CastV2.defaultMediaReceiver, CastMirror.mirroringApp, CastMirror.audioApp]
+                    .contains(v["appId"] as? String ?? ""):
                     t.app = UUID().uuidString
+                    t.appID = v["appId"] as! String
+                    t.launchExtra = v.filter { !["type", "appId", "requestId"].contains($0.key) }
                     t.mediaSession = 0
+                    t.mirror = nil
                 case "LAUNCH":
                     return reply(CastV2.nsReceiver, ["type": "LAUNCH_ERROR", "requestId": id, "reason": "NOT_FOUND"])
                 case "STOP":
@@ -210,6 +233,7 @@ final class FakeCast: @unchecked Sendable {
                     }
                     t.app = nil
                     t.mediaSession = 0
+                    t.mirror = nil
                 case "SET_VOLUME":
                     let vol = v["volume"] as? [String: Any] ?? [:]
                     if let l = (vol["level"] as? NSNumber)?.doubleValue { t.volume = min(1, max(0, l)) }
@@ -222,6 +246,15 @@ final class FakeCast: @unchecked Sendable {
         }
         if m.namespace == CastV2.nsMedia, to == app, let a = media(type, id, v) {
             return reply(CastV2.nsMedia, a)
+        }
+        // The mirroring receiver answers an OFFER as Open Screen's does.
+        if m.namespace == CastOffer.namespace, to == app, type == "OFFER" {
+            return with { t in
+                guard t.appID != CastV2.defaultMediaReceiver else { return [] }
+                let made = FakeMirror.answer(v, takes: t.mirrorTakes, limits: t.mirrorLimits)
+                t.mirror = made.mirror
+                return reply(CastOffer.namespace, made.answer)
+            }
         }
         return []
     }

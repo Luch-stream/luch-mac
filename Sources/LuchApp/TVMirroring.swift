@@ -1,0 +1,321 @@
+// This screen on a TV without Luch, from the menu and from luchctl: the way is luchd's mirroring order (Luch, Cast
+// Streaming, Miracast over MS-MICE, AirPlay) or the one picked under "Other ways…". Cast and Miracast get the Mac's
+// own capture and encoders through a MirrorLink (TVMirror); AirPlay is handed to the system's own mirroring
+// (SystemAirPlay.swift). While it starts, the menu says each step; while it runs, the TV's numbers; when the TV ends
+// it, why.
+// SPDX-License-Identifier: GPL-3.0-or-later
+import AppKit
+import CoreGraphics
+import LuchEngine
+import LuchNet
+import LuchProto
+import LuchTV
+import LuchWays
+import SystemConfiguration
+
+/// The TV mirroring session, if any: where it goes and how it is doing. `@unchecked Sendable` as AppDelegate is: its
+/// state is touched on the main thread only, the start's background work comes back there before touching it.
+final class TVMirroring: @unchecked Sendable {
+    private(set) var session: TVMirror?
+    /// The row being shown on (or being started), and the way.
+    private(set) var row: String?
+    private(set) var kind: TVKind?
+    private(set) var name = ""
+    /// The TV's numbers, one line, for the menu.
+    private(set) var line = ""
+    private var timer: Timer?
+    weak var lineItem: NSMenuItem?
+    /// A start in flight is told it was superseded by bumping this.
+    private var generation = 0
+
+    var active: Bool { row != nil }
+
+    /// The playout delay a Cast session starts at, from Settings (Cast Streaming's `targetDelay`).
+    static var castDelayMs: Int {
+        get { (UserDefaults.standard.object(forKey: "castDelayMs") as? NSNumber)?.intValue ?? CastMirror.defaultDelayMs }
+        set { UserDefaults.standard.set(newValue, forKey: "castDelayMs") }
+    }
+
+    static let castDelayChoices = [30, 60, 100, 200, 400]
+
+    /// The way a show to `row` takes: the picked one if it mirrors, else the first of the mirroring order.
+    static func way(_ groups: [[Entry]], row: String, picked: String?) -> Entry? {
+        pickMirror(groups, id: row, forced: picked.flatMap(TVKind.init(rawValue:)))
+            ?? pickMirror(groups, id: row, forced: nil)
+    }
+
+    /// One line of a session's numbers: the TV's delay, the round trip, what had to be sent again or dropped.
+    static func line(_ stats: [String: Any]) -> String {
+        func int(_ k: String) -> Int? { (stats[k] as? NSNumber)?.intValue }
+        var parts: [String] = []
+        if let d = int("delay_ms") {
+            let tv = int("receiver_delay_ms").flatMap { $0 > 0 && $0 != d ? " (TV \($0) ms)" : nil } ?? ""
+            parts.append("delay \(d) ms\(tv)")
+        }
+        if let r = (stats["rtt_ms"] as? NSNumber)?.doubleValue { parts.append(String(format: "rtt %.0f ms", r)) }
+        if let n = int("retransmits"), n > 0 { parts.append("resent \(n)") }
+        if let n = int("dropped"), n > 0 { parts.append("dropped \(n)") }
+        if let mode = stats["mode"] as? String { parts.append(mode) }
+        if let mbps = (stats["mbps"] as? NSNumber)?.doubleValue { parts.append(String(format: "%.1f Mbit/s", mbps)) }
+        return parts.joined(separator: " · ")
+    }
+
+    /// Starts showing this screen on `device` (Cast or Miracast) for row `row`. `step` and `done` are called on the
+    /// main thread: each step's words, then the line for the menu or the failure.
+    func start(row: String, device: Device, display: CGDirectDisplayID?, soundOnly: Bool,
+               step: @escaping @Sendable (String) -> Void, done: @escaping @Sendable (Result<String, Error>) -> Void,
+               ended: @escaping @Sendable (String) -> Void) {
+        stop()
+        generation += 1
+        let mine = generation
+        self.row = row
+        kind = device.kind
+        name = device.name
+        line = ""
+        let audio = soundOnly || Preferences.shared.audio
+        let want = TVMirror.want(display: display ?? CGMainDisplayID(), audio: audio, soundOnly: soundOnly)
+        let delay = CastMirror.startDelay(preferred: Self.castDelayMs)
+        let say = { (s: MirrorStep) in DispatchQueue.main.async { step(s.say(device.name)) } }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            do {
+                let link: MirrorLink
+                switch device.control {
+                case .cast:
+                    link = try CastMirror.start(device, want: want, delayMs: delay, step: say)
+                case .mice:
+                    // The TV is invited, then connects back for RTSP and asks once to allow this Mac.
+                    say(.connecting)
+                    // A TV set to ask for a PIN shows it once invited the secure way: the person types it here.
+                    link = try MiracastLink.open(device, want: want,
+                                                 sourceName: SCDynamicStoreCopyComputerName(nil, nil) as String? ?? "Mac",
+                                                 askPIN: { name in
+                                                     DispatchQueue.main.async { step("Type the PIN \(name) shows") }
+                                                     return DispatchQueue.main.sync { MicePIN.ask(name) }
+                                                 })
+                default:
+                    throw TVError("\(device.name) is not reached that way from this Mac")
+                }
+                let mirror = TVMirror(link: link)
+                mirror.onStopped = { why in
+                    DispatchQueue.main.async {
+                        guard let self, self.generation == mine else { return }
+                        self.finish()
+                        ended(why)
+                    }
+                }
+                try runBlocking { try await mirror.start(display: soundOnly ? nil : display) }
+                DispatchQueue.main.async {
+                    guard let self, self.generation == mine else {
+                        Task { await mirror.stop() }
+                        return
+                    }
+                    self.session = mirror
+                    self.watch()
+                    let what = soundOnly ? "Playing sound on \(device.name)"
+                        : "Mirroring to \(device.name) · \(mirror.codecLabel)"
+                    done(.success("\(what) · \(Ways.name(Way(rawValue: device.kind.way) ?? .cast))"))
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    guard let self, self.generation == mine else { return }
+                    self.finish()
+                    done(.failure(error))
+                }
+            }
+        }
+    }
+
+    /// The numbers once a second, into the menu's line.
+    private func watch() {
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            guard let self, let s = self.session else { return }
+            self.line = Self.line(s.link.stats())
+            self.lineItem?.title = self.line
+        }
+    }
+
+    /// Plays from the next frame on `ms` after capture, on a Cast TV mirrored to now.
+    func setDelay(_ ms: Int) {
+        (session?.link as? CastMirror)?.setDelay(ms)
+    }
+
+    /// Ends it from this side (the TV goes back to what it showed).
+    func stop() {
+        guard active else { return }
+        generation += 1
+        let s = session
+        finish()
+        if let s { DispatchQueue.global(qos: .userInitiated).async { try? runBlocking { await s.stop() } } }
+    }
+
+    private func finish() {
+        timer?.invalidate()
+        timer = nil
+        session = nil
+        row = nil
+        kind = nil
+        line = ""
+    }
+}
+
+extension AppDelegate {
+    /// The way `r`'s screen goes when it is not Luch's own, or nil (a Luch receiver, a browser, a TV that cannot).
+    func tvMirrorWay(_ r: Receiver) -> Entry? {
+        guard r.service != "web" else { return nil }
+        let groups = caster.tvs.groups(luch: Caster.entries(receivers))
+        guard let e = TVMirroring.way(groups, row: r.id, picked: WayPicks.shared[r.id]), e.kind != .luch else { return nil }
+        return e
+    }
+
+    /// Shows this screen (or plays this Mac's sound) on `r` the way `way` goes.
+    func startTVMirror(_ r: Receiver, way: Entry, soundOnly: Bool = false) {
+        guard let device = caster.tvs.device(way.id) else {
+            state = "\(r.name) went away"
+            rebuildMenu()
+            return
+        }
+        if device.kind == .airplay {
+            guard case .airplay(let deviceID) = device.control else { return }
+            state = "Asking macOS to mirror to \(device.name)…"
+            rebuildMenu()
+            SystemAirPlay.mirror(deviceID: deviceID, name: device.name) { [weak self] words in
+                self?.state = words ?? "macOS mirrors to \(device.name) (AirPlay): stop it in Control Center"
+                self?.rebuildMenu()
+            }
+            return
+        }
+        guard soundOnly || screenRecordingAllowed(for: r) else { return }
+        stopMirror()
+        DispatchQueue.global(qos: .userInitiated).async { [together] in together.stop() }
+        state = MirrorStep.launching.say(device.name)
+        rebuildMenu()
+        tvMirroring.start(row: r.id, device: device, display: soundOnly ? nil : displayID(for: r), soundOnly: soundOnly,
+                          step: { [weak self] words in
+                              self?.state = words
+                              self?.rebuildMenu()
+                          },
+                          done: { [weak self] result in
+                              switch result {
+                              case .success(let line): self?.state = line
+                              case .failure(let e):
+                                  ShownFailure.report("tv-mirror", "start failed: \(e.localizedDescription)")
+                                  self?.state = "\(r.name): \(Plain.problem(e.localizedDescription) ?? e.localizedDescription)"
+                              }
+                              self?.rebuildMenu()
+                          },
+                          ended: { [weak self] why in
+                              ShownFailure.stopped("tv-mirror", why)
+                              self?.state = Self.tvEnded(why, name: r.name)
+                              self?.rebuildMenu()
+                          })
+    }
+
+    /// Why a TV's show ended, in words.
+    static func tvEnded(_ why: String, name: String) -> String {
+        switch why {
+        case "receiver": return "Stopped on \(name)"
+        case "replaced": return "\(name) shows something else now"
+        case "gone": return "\(name) went away"
+        default: return "\(name): \(why)"
+        }
+    }
+
+    /// While a TV without Luch is shown on: its numbers and the way to stop it, at the top of the menu.
+    func addTVMirrorStatus(to menu: NSMenu) {
+        guard tvMirroring.session != nil else { return }
+        if !tvMirroring.line.isEmpty {
+            let item = NSMenuItem.label(tvMirroring.line)
+            tvMirroring.lineItem = item
+            menu.addItem(item)
+        }
+        menu.addItem(.run("Stop Mirroring", symbol: "stop.circle") { [weak self] in self?.stopMirror() })
+    }
+
+    /// The top of a TV's menu: show this screen there the way it goes, or why it cannot.
+    func tvMirrorItems(_ r: Receiver) -> [NSMenuItem] {
+        guard let way = tvMirrorWay(r) else {
+            let item = NSMenuItem.run("Mirror Screen", enabled: false, symbol: "rectangle.on.rectangle") {}
+            let kind = TVKind.of(r.id)
+            item.toolTip = Way(rawValue: kind.way).flatMap { Ways.greyed("mirror", way: $0) }
+            return [item]
+        }
+        if tvMirroring.row == r.id {
+            return [.run("Stop Mirroring", symbol: "stop.circle") { [weak self] in self?.stopMirror() }]
+        }
+        let wayName = Ways.name(Way(rawValue: way.kind.way) ?? .cast)
+        var items: [NSMenuItem] = []
+        switch way.kind {
+        case .airplay:
+            let item = NSMenuItem.run("Mirror with AirPlay…", symbol: "rectangle.on.rectangle") { [weak self] in
+                self?.startTVMirror(r, way: way)
+            }
+            item.toolTip = "macOS mirrors this screen itself, as Control Center's Screen Mirroring does"
+            items.append(item)
+        default:
+            let item = NSMenuItem.run("Mirror Screen", symbol: "rectangle.on.rectangle") { [weak self] in
+                self?.startTVMirror(r, way: way)
+            }
+            item.toolTip = "Over \(wayName)"
+            items.append(item)
+            if way.kind.can.contains("audio") {
+                items.append(.run("Sound Only (as a Speaker)", symbol: "hifispeaker") { [weak self] in
+                    self?.startTVMirror(r, way: way, soundOnly: true)
+                })
+            }
+        }
+        return items
+    }
+
+    /// Settings ▸ Cast Mirroring Delay: how long after capture a Chromecast plays a frame. Lower is less latency;
+    /// below what the TV keeps up with it stutters. Applies to a running session from its next frame.
+    func castDelayItem() -> NSMenuItem {
+        let parent = NSMenuItem(title: "Cast Mirroring Delay", action: nil, keyEquivalent: "")
+        let m = NSMenu()
+        let now = TVMirroring.castDelayMs
+        for ms in TVMirroring.castDelayChoices {
+            let title = ms == CastMirror.defaultDelayMs ? "\(ms) ms (default)" : "\(ms) ms"
+            let item = NSMenuItem.run(title) { [weak self] in
+                TVMirroring.castDelayMs = ms
+                self?.tvMirroring.setDelay(ms)
+                self?.rebuildMenu()
+            }
+            if ms == now { item.state = .on }
+            m.addItem(item)
+        }
+        parent.submenu = m
+        parent.toolTip = "How long after capture a Chromecast shows a picture (Cast Streaming's target delay)"
+        return parent
+    }
+}
+
+/// The window for the PIN a Miracast TV shows when it is set to ask for one (MS-MICE's secure way): 8 digits, spaces
+/// and dashes allowed. It stays until they are right or the person cancels.
+enum MicePIN {
+    /// What the window says under its title, before anything was typed and after a wrong-looking PIN.
+    static func words(_ name: String, typed: String?) -> String {
+        typed == nil ? "Type the \(Mice.pinDigits)-digit PIN \(name) shows."
+            : "The PIN is \(Mice.pinDigits) digits, as \(name) shows it."
+    }
+
+    /// Asks on the main thread, as a modal window; the PIN's digits, or nil when cancelled.
+    static func ask(_ name: String) -> String? {
+        let alert = NSAlert()
+        alert.messageText = "Pair with \(name)"
+        alert.informativeText = words(name, typed: nil)
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 220, height: 30))
+        field.placeholderString = "1234 5678"
+        field.font = .monospacedDigitSystemFont(ofSize: 20, weight: .regular)
+        field.alignment = .center
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Pair")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        NSApp.activate(ignoringOtherApps: true)
+        while alert.runModal() == .alertFirstButtonReturn {
+            if let pin = Mice.cleanPin(field.stringValue) { return pin }
+            alert.informativeText = words(name, typed: field.stringValue)
+        }
+        return nil
+    }
+}

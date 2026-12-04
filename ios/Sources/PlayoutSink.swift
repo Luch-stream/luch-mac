@@ -34,7 +34,12 @@ class PlayoutSink: AudioSink, @unchecked Sendable {
     func start() {
         // The engine must be built on the main thread; a background thread kills the process.
         if Thread.isMainThread { setup() } else { DispatchQueue.main.sync { self.setup() } }
-        Thread.detachNewThread { [weak self] in self?.readLoop() }
+        // At user-interactive priority: this thread conceals what is due before the device asks, and woken late it
+        // looks to the playout like a packet the network made late.
+        let reader = Thread { [weak self] in self?.readLoop() }
+        reader.qualityOfService = .userInteractive
+        reader.name = "luch.audio.read"
+        reader.start()
     }
 
     private func setup() {
@@ -90,18 +95,25 @@ class PlayoutSink: AudioSink, @unchecked Sendable {
     private func readLoop() {
         let playout = self.playout
         let tick = { playout.tick(now: Double(DispatchTime.now().uptimeNanoseconds) / 1e9) }
+        // What came while the engine started waited in the socket: taken for lateness, it raised the target, and
+        // the ring was skipped down a few seconds later. Only the config and the newest frame of it are played.
+        for frame in input.backlog() { handle(frame) }
         while lock.withLock({ running }), let frame = input.next(idle: tick, every: playout.config.tickSeconds) {
-            if frame.isConfig {
-                if let opus, opus.configure(head: frame.bytes) { playout.restart() }
-                continue
-            }
-            if let opus, !opus.ready { continue }
-            let now = Double(DispatchTime.now().uptimeNanoseconds) / 1e9
-            // Copies of earlier frames first: one that fills a gap plays before this packet's own frame.
-            for c in frame.copies {
-                playout.pushCopy(seq: c.seq, pts: c.pts, packet: c.bytes, carrier: frame.seq, now: now)
-            }
-            playout.push(seq: frame.seq, pts: frame.pts, packet: frame.bytes, now: now)
+            handle(frame)
         }
+    }
+
+    private func handle(_ frame: AudioFrame) {
+        if frame.isConfig {
+            if let opus, opus.configure(head: frame.bytes) { playout.restart() }
+            return
+        }
+        if let opus, !opus.ready { return }
+        let now = Double(DispatchTime.now().uptimeNanoseconds) / 1e9
+        // Copies of earlier frames first: one that fills a gap plays before this packet's own frame.
+        for c in frame.copies {
+            playout.pushCopy(seq: c.seq, pts: c.pts, packet: c.bytes, carrier: frame.seq, now: now)
+        }
+        playout.push(seq: frame.seq, pts: frame.pts, packet: frame.bytes, now: now)
     }
 }

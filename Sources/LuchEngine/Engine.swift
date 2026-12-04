@@ -121,6 +121,11 @@ public struct MirrorOptions {
     public var warmth: Double = 0
     public var seconds: Double = 0
     public var synthetic = false
+    /// With `synthetic`: a steady sine of this many Hz as the sound (picture and sound both, or sound only), for a
+    /// test that records what the receiver plays; nil sends silence in sound only and no sound with a picture.
+    public var toneHz: Double?
+    /// Copies of earlier frames in each sound packet when the receiver reads them; off to measure without them.
+    public var audioCopies = true
     /// The receiver as a speaker (PROTOCOL.md 4d): the Mac's sound and no picture.
     public var soundOnly = false
     /// Ask the receiver's decoder to run flat out (an experiment of the receiver's; off: it made a MediaTek TV slower).
@@ -229,6 +234,8 @@ public final class Engine: @unchecked Sendable {
     public var terminateOnStop = false
     /// Set by `run()` only: the engine then owns the main run loop and may stop it.
     public var ownsRunLoop = false
+    /// Set by `stop` when `run()` owns the run loop: its loop ends.
+    private var runLoopDone = false
     public private(set) var streaming = false
     public private(set) var lastStats: SessionStats?
     public private(set) var plan: CodecPlan?
@@ -257,6 +264,7 @@ public final class Engine: @unchecked Sendable {
     private var statsTimer: DispatchSourceTimer?
     private var keepaliveTimer: DispatchSourceTimer?
     private var syntheticTimer: DispatchSourceTimer?
+    private var syntheticSound: DispatchSourceTimer?
     private var running = false
     private var stopping = false
 
@@ -515,7 +523,7 @@ public final class Engine: @unchecked Sendable {
 
     /// Copies of earlier frames in each sound packet, for a receiver that reads them (PROTOCOL.md 4, `hw.audio_red`).
     private func redundancy(_ tx: UdpSender, caps: ReceiverCaps) {
-        guard caps.audioRed, let audio else { return }
+        guard caps.audioRed, options.audioCopies, let audio else { return }
         tx.sendCopies(frameMs: audio.frameMs)
         log("audio: copies of earlier frames in each packet (\(AudioRed.distances(frameMs: audio.frameMs)) back)")
     }
@@ -588,16 +596,30 @@ public final class Engine: @unchecked Sendable {
         // write raises SIGPIPE and kills the process instead of returning EPIPE.
         signal(SIGPIPE, SIG_IGN)
         signal(SIGINT, SIG_IGN)
-        let sigint = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
+        // Not on the main queue: the CLI calls this from its top-level code, which holds the main queue while the run
+        // loop runs, so nothing queued there would ever run (neither Ctrl-C nor --seconds stopped the CLI).
+        let sigint = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global())
         sigint.setEventHandler { [weak self] in Task { await self?.stop(reason: "SIGINT") } }
         sigint.resume()
-        if options.seconds > 0 {
-            DispatchQueue.main.asyncAfter(deadline: .now() + options.seconds) { [weak self] in
-                Task { await self?.stop(reason: "timer \(self?.options.seconds ?? 0) s") }
-            }
+        stopAfter(seconds: options.seconds)
+        // A run loop with no source returns at once, and a session may put none on the main one (sound only from the
+        // synthetic tone): the CLI then exited the moment the sound began. A timer that never fires keeps it, and the
+        // loop goes round until `stop` says it is over (CFRunLoopStop ends one round, not `RunLoop.run()`).
+        let keep = Timer(timeInterval: 86_400, repeats: true) { _ in }
+        RunLoop.main.add(keep, forMode: .default)
+        while !runLoopDone {
+            _ = RunLoop.main.run(mode: .default, before: .distantFuture)
         }
-        RunLoop.main.run()
+        keep.invalidate()
         sigint.cancel()
+    }
+
+    /// Stops the session after `seconds` (`--seconds`; 0 never), off the main queue for the same reason as `run`.
+    public func stopAfter(seconds: Double) {
+        guard seconds > 0 else { return }
+        DispatchQueue.global().asyncAfter(deadline: .now() + seconds) { [weak self] in
+            Task { await self?.stop(reason: "timer \(seconds) s") }
+        }
     }
 
     public func stop(reason: String) async {
@@ -619,7 +641,10 @@ public final class Engine: @unchecked Sendable {
         log("done")
         onStopped?(reason)
         if terminateOnStop { exit(0) }
-        if ownsRunLoop { CFRunLoopStop(CFRunLoopGetMain()) }
+        if ownsRunLoop {
+            runLoopDone = true
+            CFRunLoopStop(CFRunLoopGetMain())
+        }
     }
 
     /// A control message to the receiver of the running session: the latency lab's flag, an offset, and pointer, ink
@@ -664,23 +689,8 @@ public final class Engine: @unchecked Sendable {
     }
 
     private func startMedia() async throws {
-        if options.synthetic && options.soundOnly {
-            // Silence at the real pace: the whole path runs and nothing is heard.
-            let ms = options.audioFrameMs
-            let silence = [Float](repeating: 0, count: 48 * ms * 2)
-            let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "luch.synthetic", qos: .userInteractive))
-            timer.schedule(deadline: .now(), repeating: .milliseconds(ms))
-            timer.setEventHandler { [weak self] in
-                guard let self, let audio = self.audio else { return }
-                let pts = CMClockGetTime(CMClockGetHostTimeClock())
-                if self.basePTS == nil { self.basePTS = pts }
-                audio.emit(silence, pts: pts)
-            }
-            timer.resume()
-            syntheticTimer = timer
-            log("source: synthetic silence")
-            return
-        }
+        if options.synthetic, options.soundOnly || options.toneHz != nil { startSyntheticSound() }
+        if options.synthetic && options.soundOnly { return }
         if options.synthetic {
             var index = 0
             let queue = DispatchQueue(label: "luch.synthetic", qos: .userInteractive)
@@ -698,7 +708,7 @@ public final class Engine: @unchecked Sendable {
             }
             timer.resume()
             syntheticTimer = timer
-            log("source: synthetic frames (no screen capture, no audio)")
+            log("source: synthetic frames (no screen capture\(options.toneHz == nil ? ", no audio" : ""))")
             return
         }
 
@@ -765,9 +775,10 @@ public final class Engine: @unchecked Sendable {
         case .reports:
             // Taken by the connector, as they come (Reports.take).
             break
-        case .closed:
-            // As before: a closed channel is not a stop of its own — the missing stats end the session.
-            break
+        case let .closed(why):
+            // The receiver went away (it stopped, quit or lost the network): nothing more reaches it, so the session
+            // ends here, as it would after its `stop`.
+            await stop(reason: "the receiver closed the connection (\(why))")
         }
     }
 
@@ -853,13 +864,66 @@ public final class Engine: @unchecked Sendable {
         statsTimer?.cancel(); statsTimer = nil
         keepaliveTimer?.cancel(); keepaliveTimer = nil
         syntheticTimer?.cancel(); syntheticTimer = nil
+        syntheticSound?.cancel(); syntheticSound = nil
+    }
+
+    /// Silence or a sine at the real pace: the whole path runs without capturing anything. Each tick sends what the
+    /// host clock says is due since the start, so a late timer neither loses samples nor slows the sender's clock,
+    /// and the pts are the samples' own.
+    ///
+    /// One tick per frame (5 ms for PCM, not the Opus frame's 20), on a strict timer: macOS lets an ordinary timer of
+    /// a background process fire up to 9 ms late, which a receiver sees as network jitter. A frame is due at the tick
+    /// nearest its start, so a tick a little early or late still sends exactly one, never none and then two.
+    private func startSyntheticSound() {
+        let ms = audio?.frameMs ?? options.audioFrameMs
+        let hz = options.toneHz ?? 0
+        let rate = 48_000.0
+        let frame = Int64(rate) * Int64(ms) / 1000
+        let timer = DispatchSource.makeTimerSource(flags: .strict,
+                                                   queue: DispatchQueue(label: "luch.synthetic.sound",
+                                                                        qos: .userInteractive))
+        var start: CMTime?
+        var sent: Int64 = 0
+        timer.schedule(deadline: .now(), repeating: .milliseconds(ms), leeway: .nanoseconds(0))
+        timer.setEventHandler { [weak self] in
+            guard let self, let audio = self.audio else { return }
+            let now = CMClockGetTime(CMClockGetHostTimeClock())
+            let first = start ?? now
+            start = first
+            if self.basePTS == nil { self.basePTS = first }
+            let frames = (CMTimeGetSeconds(CMTimeSubtract(now, first)) * rate / Double(frame)).rounded()
+            let due = (Int64(frames) + 1) * frame
+            guard due > sent else { return }
+            let n = Int(due - sent)
+            var samples = [Float](repeating: 0, count: n * 2)
+            if hz > 0 {
+                for i in 0..<n {
+                    // A quarter of full scale: far from clipping, well above Opus's noise.
+                    let v = Float(0.25 * sin(2 * Double.pi * hz * Double(sent + Int64(i)) / rate))
+                    samples[2 * i] = v
+                    samples[2 * i + 1] = v
+                }
+            }
+            audio.emit(samples, pts: CMTimeAdd(first, CMTime(value: sent, timescale: 48_000)))
+            sent = due
+        }
+        timer.resume()
+        syntheticSound = timer
+        log(hz > 0 ? "source: synthetic \(Int(hz)) Hz tone" : "source: synthetic silence")
     }
 
     private func reportStats() async {
         let rtt = await control?.rttMs ?? 0
         guard let tx = videoTx else {
             if options.soundOnly {
-                log(String(format: "stats: sound only, %llu pkt, rtt %.1f ms", audioFrames, rtt))
+                var line = String(format: "stats: sound only, %llu pkt, rtt %.1f ms", audioFrames, rtt)
+                // The receiver's playout (underruns, concealment, latency): what a sound test on two devices reads.
+                if let audio = receiverStats.audio, let data = try? JSONEncoder().encode(audio),
+                   let text = String(data: data, encoding: .utf8)
+                {
+                    line += " audio \(text)"
+                }
+                log(line)
             }
             return
         }

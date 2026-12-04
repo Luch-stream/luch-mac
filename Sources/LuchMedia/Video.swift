@@ -192,7 +192,8 @@ public final class VideoEncoder {
             set(kVTCompressionPropertyKey_AllowOpenGOP, kCFBooleanFalse)
             let level: CFString
             switch profile ?? .high {
-            case .baseline: level = kVTProfileLevel_H264_Baseline_AutoLevel
+            // Constrained Baseline: what Miracast sinks ask for, and Baseline as VideoToolbox encodes it anyway.
+            case .baseline: level = kVTProfileLevel_H264_ConstrainedBaseline_AutoLevel
             case .main: level = kVTProfileLevel_H264_Main_AutoLevel
             case .high: level = kVTProfileLevel_H264_High_AutoLevel
             }
