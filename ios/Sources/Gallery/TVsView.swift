@@ -2,6 +2,7 @@
 // gallery's toolbar like AirPlay's, and the pairing code a TV asks for the first time (PROTOCOL.md 3a).
 // SPDX-License-Identifier: GPL-3.0-or-later
 import LuchNet
+import LuchWays
 import SwiftUI
 
 /// The TVs tab: where photos, videos and the mirrored screen go.
@@ -64,15 +65,36 @@ struct TVRow: View {
     var body: some View {
         Button(action: choose) {
             HStack(spacing: 14) {
-                Image(systemName: "tv")
-                    .font(.title3)
-                    .foregroundStyle(LuchStyle.accent)
-                    .frame(width: 30)
+                // The way it is reached (Luch, the only one this app speaks), in the icon every Luch app uses.
+                Group {
+                    if let icon = Ways.image(Way.luch.icon, size: 24) {
+                        Image(uiImage: icon)
+                    } else {
+                        Image(systemName: "tv").font(.title3)
+                    }
+                }
+                .foregroundStyle(LuchStyle.accent)
+                .frame(width: 30)
+                .accessibilityLabel(Ways.name(.luch, .ru))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(receiver.name)
-                        .foregroundStyle(LuchStyle.primaryText)
-                    Text(paired ? "Сопряжён · \(receiver.address)" : receiver.address)
+                    HStack(spacing: 6) {
+                        Text(receiver.name)
+                            .foregroundStyle(LuchStyle.primaryText)
+                            .lineLimit(1)
+                        ForEach(Ways.badges(.luch), id: \.self) { badge in
+                            if let image = Ways.image(badge.icon, size: 12) {
+                                Image(uiImage: image)
+                                    .foregroundStyle(LuchStyle.secondaryText)
+                                    .accessibilityLabel(Ways.badgeName(badge, .ru))
+                            }
+                        }
+                    }
+                    Text(Ways.line(.luch, .ru))
                         .font(.caption)
+                        .foregroundStyle(LuchStyle.secondaryText)
+                        .lineLimit(2)
+                    Text(paired ? "Сопряжён · \(receiver.address)" : receiver.address)
+                        .font(.caption2)
                         .foregroundStyle(LuchStyle.secondaryText)
                 }
                 Spacer()
