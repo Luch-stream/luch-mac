@@ -48,6 +48,8 @@ public enum MirrorStep: String, Sendable {
     case offering
     /// The TV is being invited (Miracast's SOURCE_READY) or connected to.
     case connecting
+    /// This Mac and the TV are proving who they are (AirPlay's pairing).
+    case pairing
 
     /// The words, with the TV's name.
     public func say(_ tv: String) -> String {
@@ -55,6 +57,7 @@ public enum MirrorStep: String, Sendable {
         case .launching: return "Starting mirroring on \(tv)…"
         case .offering: return "Agreeing on the picture with \(tv)…"
         case .connecting: return "Connecting to \(tv)…"
+        case .pairing: return "Pairing with \(tv)…"
         }
     }
 }

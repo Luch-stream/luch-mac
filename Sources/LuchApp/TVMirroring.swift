@@ -1,8 +1,8 @@
 // This screen on a TV without Luch, from the menu and from luchctl: the way is luchd's mirroring order (Luch, Cast
-// Streaming, Miracast over MS-MICE, AirPlay) or the one picked under "Other ways…". Cast and Miracast get the Mac's
-// own capture and encoders through a MirrorLink (TVMirror); AirPlay is handed to the system's own mirroring
-// (SystemAirPlay.swift). While it starts, the menu says each step; while it runs, the TV's numbers; when the TV ends
-// it, why.
+// Streaming, Miracast over MS-MICE, AirPlay) or the one picked under "Other ways…". Cast, Miracast and AirPlay get the
+// Mac's own capture and encoders through a MirrorLink (TVMirror); an AirPlay TV that needs FairPlay, or one the person
+// sends there, is handed to the system's own mirroring (SystemAirPlay.swift). While it starts, the menu says each step
+// (and asks for an AirPlay code or password); while it runs, the TV's numbers; when the TV ends it, why.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import AppKit
 import CoreGraphics
@@ -38,6 +38,12 @@ final class TVMirroring: @unchecked Sendable {
 
     static let castDelayChoices = [30, 60, 100, 200, 400]
 
+    /// AirPlay mirroring in HEVC when the TV takes it (Settings); H.264 otherwise, which every AirPlay TV decodes.
+    static var airPlayHEVC: Bool {
+        get { UserDefaults.standard.bool(forKey: "airPlayHEVC") }
+        set { UserDefaults.standard.set(newValue, forKey: "airPlayHEVC") }
+    }
+
     /// The way a show to `row` takes: the picked one if it mirrors, else the first of the mirroring order.
     static func way(_ groups: [[Entry]], row: String, picked: String?) -> Entry? {
         pickMirror(groups, id: row, forced: picked.flatMap(TVKind.init(rawValue:)))
@@ -56,13 +62,15 @@ final class TVMirroring: @unchecked Sendable {
         if let n = int("retransmits"), n > 0 { parts.append("resent \(n)") }
         if let n = int("dropped"), n > 0 { parts.append("dropped \(n)") }
         if let mode = stats["mode"] as? String { parts.append(mode) }
+        if let res = stats["res"] as? String, stats["way"] as? String == "airplay-mirror" { parts.append(res) }
+        if let fps = (stats["fps"] as? NSNumber)?.doubleValue, fps > 0 { parts.append(String(format: "%.0f fps", fps)) }
         if let mbps = (stats["mbps"] as? NSNumber)?.doubleValue { parts.append(String(format: "%.1f Mbit/s", mbps)) }
         return parts.joined(separator: " · ")
     }
 
     /// Starts showing this screen on `device` (Cast or Miracast) for row `row`. `step` and `done` are called on the
     /// main thread: each step's words, then the line for the menu or the failure.
-    func start(row: String, device: Device, display: CGDirectDisplayID?, soundOnly: Bool,
+    func start(row: String, device: Device, display: CGDirectDisplayID?, soundOnly: Bool, senderID: String,
                step: @escaping @Sendable (String) -> Void, done: @escaping @Sendable (Result<String, Error>) -> Void,
                ended: @escaping @Sendable (String) -> Void) {
         stop()
@@ -92,6 +100,9 @@ final class TVMirroring: @unchecked Sendable {
                                                      DispatchQueue.main.async { step("Type the PIN \(name) shows") }
                                                      return DispatchQueue.main.sync { MicePIN.ask(name) }
                                                  })
+                case .airplay(let info):
+                    link = try Self.airPlay(device, info: info, want: want, soundOnly: soundOnly, senderID: senderID,
+                                            step: step, say: say)
                 default:
                     throw TVError("\(device.name) is not reached that way from this Mac")
                 }
@@ -113,7 +124,8 @@ final class TVMirroring: @unchecked Sendable {
                     self.watch()
                     let what = soundOnly ? "Playing sound on \(device.name)"
                         : "Mirroring to \(device.name) · \(mirror.codecLabel)"
-                    done(.success("\(what) · \(Ways.name(Way(rawValue: device.kind.way) ?? .cast))"))
+                    let way = device.kind == .airplay ? "Luch (AirPlay)" : Ways.name(Way(rawValue: device.kind.way) ?? .cast)
+                    done(.success("\(what) · \(way)"))
                 }
             } catch {
                 DispatchQueue.main.async {
@@ -123,6 +135,27 @@ final class TVMirroring: @unchecked Sendable {
                 }
             }
         }
+    }
+
+    /// Luch's own AirPlay sender: the link (asking for a code or password on the main thread when the TV wants one),
+    /// then the screen, or the sound alone.
+    static func airPlay(_ device: Device, info: AirPlayInfo, want: MirrorWant, soundOnly: Bool, senderID: String,
+                        step: @escaping @Sendable (String) -> Void,
+                        say: @escaping (MirrorStep) -> Void) throws -> MirrorLink {
+        say(.pairing)
+        let ourName = SCDynamicStoreCopyComputerName(nil, nil) as String? ?? "Mac"
+        let target = AirPlayTarget(device, info: info, senderID: senderID, ourName: ourName)
+        let link = try airPlayLink(target, id: device.id, pairings: AirPlayPairings()) { password in
+            DispatchQueue.main.async {
+                step(password ? "Type the AirPlay password of \(device.name)" : "Type the code \(device.name) shows")
+            }
+            return DispatchQueue.main.sync { AirPlayCode.ask(device.name, password: password) }
+        }
+        if soundOnly { return try AirPlaySpeaker.start(link) }
+        let hevc = airPlayHEVC && want.codecs.contains(MirrorCodec.hevc)
+        let options = AirPlayMirror.Options(hevc: hevc, size: (want.width, want.height), audio: want.audio,
+                                            fps: want.fps).withEnvironment()
+        return try AirPlayMirror.start(link, options: options, step: say)
     }
 
     /// The numbers once a second, into the menu's line.
@@ -168,18 +201,33 @@ extension AppDelegate {
         return e
     }
 
+    /// The AirPlay speaker way of `r` (a HomePod, an AirPlay 2 speaker: sound and nothing to show), or nil.
+    func tvSpeakerWay(_ r: Receiver) -> Entry? {
+        guard r.service != "web" else { return nil }
+        let groups = caster.tvs.groups(luch: Caster.entries(receivers))
+        return groups.first { g in g.contains { $0.id == r.id } }?
+            .first { $0.kind == .airplay && $0.can.contains("audio") && !$0.can.contains("mirror") }
+    }
+
+    /// What an AirPlay way's device announced, or nil for any other way.
+    func airPlayInfo(_ way: Entry) -> AirPlayInfo? {
+        guard way.kind == .airplay, case .airplay(let info)? = caster.tvs.device(way.id)?.control else { return nil }
+        return info
+    }
+
     /// Shows this screen (or plays this Mac's sound) on `r` the way `way` goes.
-    func startTVMirror(_ r: Receiver, way: Entry, soundOnly: Bool = false) {
+    /// `system`: an AirPlay TV mirrored by macOS's own AirPlay (always for one that needs FairPlay).
+    func startTVMirror(_ r: Receiver, way: Entry, soundOnly: Bool = false, system: Bool = false) {
         guard let device = caster.tvs.device(way.id) else {
             state = "\(r.name) went away"
             rebuildMenu()
             return
         }
-        if device.kind == .airplay {
-            guard case .airplay(let deviceID) = device.control else { return }
+        if case .airplay(let info) = device.control, !soundOnly, system || !info.mirrors {
+            stopMirror()
             state = "Asking macOS to mirror to \(device.name)…"
             rebuildMenu()
-            SystemAirPlay.mirror(deviceID: deviceID, name: device.name) { [weak self] words in
+            SystemAirPlay.mirror(deviceID: info.deviceID, name: device.name) { [weak self] words in
                 self?.state = words ?? "macOS mirrors to \(device.name) (AirPlay): stop it in Control Center"
                 self?.rebuildMenu()
             }
@@ -191,6 +239,7 @@ extension AppDelegate {
         state = MirrorStep.launching.say(device.name)
         rebuildMenu()
         tvMirroring.start(row: r.id, device: device, display: soundOnly ? nil : displayID(for: r), soundOnly: soundOnly,
+                          senderID: senderIdentity().id,
                           step: { [weak self] words in
                               self?.state = words
                               self?.rebuildMenu()
@@ -234,6 +283,16 @@ extension AppDelegate {
 
     /// The top of a TV's menu: show this screen there the way it goes, or why it cannot.
     func tvMirrorItems(_ r: Receiver) -> [NSMenuItem] {
+        if tvMirrorWay(r) == nil, let speaker = tvSpeakerWay(r) {
+            if tvMirroring.row == r.id {
+                return [.run("Stop Playing Sound", symbol: "stop.circle") { [weak self] in self?.stopMirror() }]
+            }
+            let item = NSMenuItem.run("Sound Only (as a Speaker)", symbol: "hifispeaker") { [weak self] in
+                self?.startTVMirror(r, way: speaker, soundOnly: true)
+            }
+            item.toolTip = "This Mac's sound on \(r.name), over Luch's own AirPlay"
+            return [item]
+        }
         guard let way = tvMirrorWay(r) else {
             let item = NSMenuItem.run("Mirror Screen", enabled: false, symbol: "rectangle.on.rectangle") {}
             let kind = TVKind.of(r.id)
@@ -247,11 +306,26 @@ extension AppDelegate {
         var items: [NSMenuItem] = []
         switch way.kind {
         case .airplay:
-            let item = NSMenuItem.run("Mirror with AirPlay…", symbol: "rectangle.on.rectangle") { [weak self] in
-                self?.startTVMirror(r, way: way)
+            let info = airPlayInfo(way)
+            if info?.mirrors == true {
+                let item = NSMenuItem.run("Mirror with Luch (AirPlay)", symbol: "rectangle.on.rectangle") { [weak self] in
+                    self?.startTVMirror(r, way: way)
+                }
+                item.toolTip = "Luch's own AirPlay sender: this screen and its sound, the numbers in this menu"
+                items.append(item)
             }
-            item.toolTip = "macOS mirrors this screen itself, as Control Center's Screen Mirroring does"
-            items.append(item)
+            let system = NSMenuItem.run("Mirror with macOS…", symbol: "airplayvideo") { [weak self] in
+                self?.startTVMirror(r, way: way, system: true)
+            }
+            system.toolTip = info?.mirrors == true
+                ? "macOS mirrors this screen itself, as Control Center's Screen Mirroring does"
+                : "Only macOS can mirror here: \(AirPlayDNS.fairPlayWords)"
+            items.append(system)
+            if info?.sound == true {
+                items.append(.run("Sound Only (as a Speaker)", symbol: "hifispeaker") { [weak self] in
+                    self?.startTVMirror(r, way: way, soundOnly: true)
+                })
+            }
         default:
             let item = NSMenuItem.run("Mirror Screen", symbol: "rectangle.on.rectangle") { [weak self] in
                 self?.startTVMirror(r, way: way)
@@ -265,6 +339,17 @@ extension AppDelegate {
             }
         }
         return items
+    }
+
+    /// Settings ▸ AirPlay Mirroring in HEVC: off by default, as some AirPlay TVs say they take HEVC and show it badly.
+    func airPlayHEVCItem() -> NSMenuItem {
+        let item = NSMenuItem.run("AirPlay Mirroring in HEVC") { [weak self] in
+            TVMirroring.airPlayHEVC.toggle()
+            self?.rebuildMenu()
+        }
+        item.state = TVMirroring.airPlayHEVC ? .on : .off
+        item.toolTip = "HEVC to an AirPlay TV that takes it (less data, more decoding); H.264 otherwise"
+        return item
     }
 
     /// Settings ▸ Cast Mirroring Delay: how long after capture a Chromecast plays a frame. Lower is less latency;
@@ -315,6 +400,39 @@ enum MicePIN {
         while alert.runModal() == .alertFirstButtonReturn {
             if let pin = Mice.cleanPin(field.stringValue) { return pin }
             alert.informativeText = words(name, typed: field.stringValue)
+        }
+        return nil
+    }
+}
+
+/// The window for the code an AirPlay TV shows (4 digits) or its AirPlay password. The pairing made with it is kept,
+/// so it is asked once per TV.
+enum AirPlayCode {
+    static func words(_ name: String, password: Bool) -> String {
+        password ? "\(name) asks for its AirPlay password (set in its AirPlay settings)."
+            : "Type the code \(name) shows on its screen. Luch remembers this pairing."
+    }
+
+    /// Asks on the main thread, as a modal window; what was typed, or nil when cancelled.
+    static func ask(_ name: String, password: Bool) -> String? {
+        let alert = NSAlert()
+        alert.messageText = password ? "AirPlay password for \(name)" : "Pair with \(name)"
+        alert.informativeText = words(name, password: password)
+        let field: NSTextField = password ? NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
+            : NSTextField(frame: NSRect(x: 0, y: 0, width: 220, height: 30))
+        if !password {
+            field.placeholderString = "1234"
+            field.font = .monospacedDigitSystemFont(ofSize: 20, weight: .regular)
+            field.alignment = .center
+        }
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Pair")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        NSApp.activate(ignoringOtherApps: true)
+        while alert.runModal() == .alertFirstButtonReturn {
+            let typed = field.stringValue.trimmingCharacters(in: .whitespaces)
+            if !typed.isEmpty { return typed }
         }
         return nil
     }

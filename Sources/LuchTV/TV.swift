@@ -35,7 +35,8 @@ public enum TVKind: String, CaseIterable, Comparable, Sendable {
         case .luch: return ["mirror", "media", "photo", "doc", "apps", "volume", "subs", "rate", "audio"]
         case .cast: return ["mirror", "media", "photo", "volume", "subs", "rate", "audio"]
         case .dlna: return ["media", "photo", "volume", "subs"]
-        case .miracast, .airplay: return ["mirror"]
+        case .miracast: return ["mirror"]
+        case .airplay: return ["mirror", "media", "photo", "audio", "volume"]
         }
     }
 
@@ -85,8 +86,8 @@ public struct Device: Equatable, Sendable {
         case cast
         /// A Miracast sink on the network (MS-MICE): invited on this TCP port (7250).
         case mice
-        /// An AirPlay receiver with a screen: its `deviceid` (the system's mirroring finds it by that).
-        case airplay(deviceID: String)
+        /// An AirPlay device: what it announced (AirPlayDNS).
+        case airplay(AirPlayInfo)
 
         public static func == (a: Control, b: Control) -> Bool {
             switch (a, b) {
@@ -97,6 +98,12 @@ public struct Device: Equatable, Sendable {
             default: return false
             }
         }
+    }
+
+    /// What it does here: its kind's, or less for an AirPlay device (a speaker, a screen that needs FairPlay).
+    public var can: [String] {
+        if case .airplay(let info) = control { return info.can }
+        return kind.can
     }
 
     public init(id: String, kind: TVKind, name: String, model: String, address: String, port: UInt16, control: Control,
@@ -122,18 +129,22 @@ public struct Entry: Equatable {
     public var model: String
     public var address: String
     public var port: UInt16
+    /// What this way does for this TV (its kind's, unless the device says less).
+    public var can: [String]
 
-    public init(kind: TVKind, id: String, name: String, model: String, address: String, port: UInt16) {
+    public init(kind: TVKind, id: String, name: String, model: String, address: String, port: UInt16,
+                can: [String]? = nil) {
         self.kind = kind
         self.id = id
         self.name = name
         self.model = model
         self.address = address
         self.port = port
+        self.can = can ?? kind.can
     }
 
     public init(_ d: Device) {
-        self.init(kind: d.kind, id: d.id, name: d.name, model: d.model, address: d.address, port: d.port)
+        self.init(kind: d.kind, id: d.id, name: d.name, model: d.model, address: d.address, port: d.port, can: d.can)
     }
 }
 
@@ -164,8 +175,9 @@ public func pick(_ groups: [[Entry]], id: String, forced: TVKind?) -> Entry? {
 /// Nil when it has none (a DLNA renderer) or not the one forced.
 public func pickMirror(_ groups: [[Entry]], id: String, forced: TVKind?) -> Entry? {
     guard let g = groups.first(where: { $0.contains { $0.id == id } }) else { return nil }
-    if let forced { return g.first { $0.kind == forced && TVKind.mirrorOrder.contains(forced) } }
-    return TVKind.mirrorOrder.lazy.compactMap { k in g.first { $0.kind == k } }.first
+    let mirrors = { (e: Entry) in e.can.contains("mirror") }
+    if let forced { return g.first { $0.kind == forced && TVKind.mirrorOrder.contains(forced) && mirrors($0) } }
+    return TVKind.mirrorOrder.lazy.compactMap { k in g.first { $0.kind == k && mirrors($0) } }.first
 }
 
 // MARK: - what to play
@@ -426,7 +438,12 @@ public func play(_ d: Device, _ m: Media, onState: StateSink? = nil) throws -> T
     switch d.control {
     case .dlna: return try DLNA.play(d, m, onState: onState)
     case .cast: return try CastV2.play(d, m, onState: onState)
-    case .mice, .airplay: throw TVError("\(d.name) shows this screen only: it plays no videos or photos from here")
+    case .airplay(let info):
+        guard info.media || (m.photo && info.mirrors) else {
+            throw TVError("\(d.name) \(info.screen ? "shows this screen only" : "plays sound only"): it plays no videos or photos from here")
+        }
+        return try AirPlayPlay.play(d, m, info: info, onState: onState)
+    case .mice: throw TVError("\(d.name) shows this screen only: it plays no videos or photos from here")
     }
 }
 

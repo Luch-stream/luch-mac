@@ -184,20 +184,35 @@ final class CastMirrorTests: XCTestCase {
         XCTAssertTrue(TVKind.cast.can.contains("mirror"))
     }
 
-    func testAirPlayScreensAreRowsAndSpeakersAreNot() {
+    func testAirPlayScreensAndSpeakersAreRows() {
         let tv = AirPlayDNS.device(address: "192.168.1.21", port: 7000,
                                    txt: ["deviceid": "A2:8C:C9:00:40:60", "features": "0x4A7FDFD5,0x3C155FDE", "model": "AppleTV14,1"],
                                    instance: "Bedroom TV")
         XCTAssertEqual(tv?.id, "airplay:a28cc9004060")
         XCTAssertEqual(tv?.kind, .airplay)
-        XCTAssertEqual(tv?.control, .airplay(deviceID: "A2:8C:C9:00:40:60"))
+        guard case .airplay(let info)? = tv?.control else { return XCTFail("not an AirPlay control") }
+        XCTAssertEqual(info.deviceID, "A2:8C:C9:00:40:60")
+        XCTAssertTrue(info.mirrors)
+        XCTAssertEqual(tv?.can, ["mirror", "media", "photo", "audio", "volume"])
         XCTAssertEqual(tv?.name, "Bedroom TV")
-        XCTAssertNil(AirPlayDNS.device(address: "192.168.1.30", port: 7000,
-                                       txt: ["deviceid": "AA:BB:CC:DD:EE:FF", "features": "0x4A7FDFD5,0x3C155FDE", "model": "AudioAccessory5,1"],
-                                       instance: "Kitchen"), "a HomePod")
+        // A HomePod announces the screen bit; its model says it has none: sound only.
+        let pod = AirPlayDNS.device(address: "192.168.1.30", port: 7000,
+                                    txt: ["deviceid": "AA:BB:CC:DD:EE:FF", "features": "0x4A7FDFD5,0x3C155FDE", "model": "AudioAccessory5,1"],
+                                    instance: "Kitchen")
+        XCTAssertEqual(pod?.can, ["audio", "volume"])
+        XCTAssertNil(pickMirror([[Entry(pod!)]], id: pod!.id, forced: nil), "a speaker never mirrors")
+        // A speaker that pairs only the old way (AirPlay 1, no HomeKit pairing): nothing Luch sends it.
         XCTAssertNil(AirPlayDNS.device(address: "192.168.1.31", port: 7000,
                                        txt: ["deviceid": "AA:BB:CC:DD:EE:00", "features": "0x400", "model": "Speaker1,1"],
-                                       instance: "Speaker"), "no screen bit")
+                                       instance: "Speaker"), "no screen bit, no HomeKit pairing")
+        // A screen that pairs only the old way: mirrored by macOS, with the reason.
+        let old = AirPlayDNS.device(address: "192.168.1.32", port: 7000,
+                                    txt: ["deviceid": "AA:BB:CC:DD:EE:01", "features": "0x5A7FFFF7", "model": "AppleTV3,2"],
+                                    instance: "Old TV")
+        guard case .airplay(let oldInfo)? = old?.control else { return XCTFail("not an AirPlay control") }
+        XCTAssertTrue(oldInfo.fairPlayOnly)
+        XCTAssertEqual(AirPlayDNS.noScreen(oldInfo), AirPlayDNS.fairPlayWords)
+        XCTAssertEqual(old?.can, ["mirror"])
         XCTAssertEqual(AirPlayDNS.features("0x4A7FCFD5,0x38174FDE"), 0x38174FDE_4A7FCFD5)
         XCTAssertEqual(AirPlayDNS.features("0x80"), 0x80)
     }
