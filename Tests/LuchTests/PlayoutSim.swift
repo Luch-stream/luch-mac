@@ -84,7 +84,7 @@ protocol SimReceiver: AnyObject {
     func render(frames: Int) -> [Float]
     /// Frames waiting to be played: the delay a packet arriving now has before the ear.
     var queued: Int { get }
-    /// The network thread looking in between packets.
+    /// The network thread looking in when nothing has come for a millisecond.
     func tick(now: Double)
 }
 
@@ -306,6 +306,9 @@ enum Sim {
                 if !p.config, at > 1 { latencies.append(Double(receiver.queued) / rate * 1000) }
                 receiver.receive(p, now: at)
                 i += 1
+                // As the sinks' network thread does: it looks in when nothing has come for a tick (the socket's
+                // receive timeout), never between the packets of a burst.
+                look = max(look, at + 0.001)
             }
             let block = receiver.render(frames: s.deviceFrames)
             for f in 0..<s.deviceFrames { out.append(block[2 * f]) }
@@ -487,7 +490,7 @@ final class PlayoutReceiver: SimReceiver {
         return out
     }
 
-    var queued: Int { playout.ring.available }
+    var queued: Int { playout.delayFrames }
 
     func tick(now: Double) { playout.tick(now: now) }
 }

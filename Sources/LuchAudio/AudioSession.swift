@@ -175,10 +175,10 @@ public final class AudioSession: AudioSink, @unchecked Sendable {
         }
         if n % 2000 == 0 {
             let s = playout.stats()
-            log(String(format: "viewer: %d %@ packets, %.1f/%.1f ms (p50/p99), target %.1f ms, plc %d, " +
-                       "underruns %d, late %d, dropped %d, repeated %d, resyncs %d, repaired %d",
-                       n, pcm ? "PCM" : "opus", s.audioMsP50, s.audioMsP99, s.targetMs, s.plc, s.underruns,
-                       s.late, s.dropped, s.repeated, s.resyncs, s.repaired))
+            log(String(format: "viewer: %d %@ packets, %.1f/%.1f ms (p50/p99), target %.1f ms, plc %d (stretched %d), " +
+                       "accelerated %d, underruns %d, late %d, dropped %d, repeated %d, resyncs %d, repaired %d",
+                       n, pcm ? "PCM" : "opus", s.audioMsP50, s.audioMsP99, s.targetMs, s.plc, s.stretched,
+                       s.accelerated, s.underruns, s.late, s.dropped, s.repeated, s.resyncs, s.repaired))
         }
     }
 

@@ -1,5 +1,5 @@
-// Opus for the playout (LuchPlayout): decodes into stereo, drops the head's pre-skip once, and makes up a lost packet
-// with libopus's own concealment. The iOS app compiles this same file (ios/project.yml), with libopus from its
+// Opus for the playout (LuchPlayout): decodes into stereo, drops the head's pre-skip once, and keeps the decoder in
+// step over a packet that never came (the playout makes up its sound). The iOS app compiles this same file (ios/project.yml), with libopus from its
 // bridging header instead of the COpus module.
 // SPDX-License-Identifier: GPL-3.0-or-later
 #if canImport(COpus)
@@ -13,6 +13,8 @@ public final class OpusCodec: PlayoutCodec {
     private var channels = 2
     private var skip = 0
     private var pcm = [Float](repeating: 0, count: 5760 * 2)
+    /// The last packet decoded, given again for one that never came.
+    private var last: [UInt8] = []
 
     public init() {}
 
@@ -39,20 +41,19 @@ public final class OpusCodec: PlayoutCodec {
 
     public func decode(_ packet: [UInt8], into out: inout [Float]) -> Int {
         guard let decoder else { return 0 }
+        last = packet
         let n = Int(opus_decode_float(decoder, packet, Int32(packet.count), &pcm, 5760, 0))
         return deliver(n, into: &out)
     }
 
-    public func conceal(frames: Int, into out: inout [Float]) -> Int {
-        guard let decoder else {
-            if out.count < frames * 2 { out = [Float](repeating: 0, count: frames * 2) }
-            for i in 0..<(frames * 2) { out[i] = 0 }
-            return frames
-        }
-        // Opus conceals in whole 2.5 ms steps.
-        let asked = max(120, min(5760, (frames + 119) / 120 * 120))
-        let n = Int(opus_decode_float(decoder, nil, 0, &pcm, Int32(asked), 0))
-        return deliver(n, into: &out)
+    /// The decoder is given the last packet again, its output unused: that keeps its state (band energies predicted
+    /// from frame to frame, the overlap, the pitch filter) in step with the encoder's, and the packets after the gap
+    /// decode as if none was missing. libopus's own concealment (a decode without data) was clean for one loss on a
+    /// steady tone, but a second within two packets of it fell to noise, and the packets after came back 10 dB down
+    /// for tens of ms (luch-recv's playout.rs, docs/audio.md).
+    public func lost() {
+        guard let decoder, !last.isEmpty else { return }
+        _ = opus_decode_float(decoder, last, Int32(last.count), &pcm, 5760, 0)
     }
 
     /// The decoder's `n` frames, less what is left of the pre-skip, as interleaved stereo at the start of `out`.

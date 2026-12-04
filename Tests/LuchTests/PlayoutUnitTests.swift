@@ -41,7 +41,9 @@ final class PlayoutUnitTests: XCTestCase {
         XCTAssertEqual(codec.preSkip, 120)
     }
 
-    func testOpusPreSkipIsDroppedOnceAndConcealmentKeepsTheFrameLength() throws {
+    /// A packet that never came is told to the decoder, which is given the last packet again, unheard: the one after
+    /// the gap decodes at its own length, carrying the tone on.
+    func testOpusPreSkipIsDroppedOnceAndALossKeepsTheDecoderInStep() throws {
         let sender = try XCTUnwrap(OpusAudio())
         var packets: [[UInt8]] = []
         sender.onPacket = { data, _ in packets.append([UInt8](data)) }
@@ -54,59 +56,73 @@ final class PlayoutUnitTests: XCTestCase {
         var out: [Float] = []
         XCTAssertEqual(codec.decode(packets[0], into: &out), 240 - Int(sender.preSkip))
         XCTAssertEqual(codec.decode(packets[1], into: &out), 240)
-        XCTAssertEqual(codec.conceal(frames: 240, into: &out), 240)
-        XCTAssertGreaterThan(out[0..<480].map(abs).max() ?? 0, 0.1, "PLC carries the tone on")
+        codec.lost()
+        XCTAssertEqual(codec.decode(packets[3], into: &out), 240)
+        XCTAssertGreaterThan(out[0..<480].map(abs).max() ?? 0, 0.1, "the tone goes on after the gap")
     }
 
-    /// A lost PCM frame of a tone is made up from its period: no dip, no phase jump where it ends.
-    func testPcmConcealmentCarriesAToneOn() {
-        let codec = PcmCodec()
+    /// A tone of `hz` in 5 ms PCM packets through the playout (a 128-frame device, the network looking in every ms),
+    /// packets `lost` never coming, those in `late` coming `lateMs` late: the left channel of what was played.
+    private func playTone(hz: Double, lost: Set<Int> = [], late: Set<Int> = [], lateMs: Double = 0) -> [Float] {
+        let playout = Playout(codec: PcmCodec())
+        playout.deviceFrames = 128
         func frame(_ k: Int) -> [UInt8] {
             (0..<240).flatMap { i -> [UInt8] in
-                let v = Int16(16384 * sin(2 * Double.pi * 997 * Double(k * 240 + i) / 48_000))
+                let v = Int16(16384 * sin(2 * Double.pi * hz * Double(k * 240 + i) / 48_000))
                 let u = UInt16(bitPattern: v)
                 return [UInt8(u & 0xff), UInt8(u >> 8), UInt8(u & 0xff), UInt8(u >> 8)]
             }
         }
-        var out: [Float] = []
-        var left: [Float] = []
-        for k in 0..<40 {
-            let n = k == 20 ? codec.conceal(frames: 240, into: &out) : codec.decode(frame(k), into: &out)
-            left += stride(from: 0, to: n * 2, by: 2).map { out[$0] }
+        var arrivals: [(at: Double, k: Int)] = (0..<600).filter { !lost.contains($0) }.map {
+            (Double($0) * 0.005 + 0.001 + (late.contains($0) ? lateMs / 1000 : 0), $0)
         }
-        let r = Sim.analyse(Array(left[960...]))
-        XCTAssertEqual(r.discontinuities, 0)
-        XCTAssertLessThan(r.thdnDb, -30)
+        arrivals.sort { $0.at < $1.at }
+        var out = [Float](repeating: 0, count: 256)
+        var played: [Float] = []
+        var rendered = 0.0
+        var next = 0
+        for ms in 0..<3000 {
+            let now = Double(ms) / 1000
+            while next < arrivals.count, arrivals[next].at <= now {
+                let k = arrivals[next].k
+                playout.push(seq: UInt32(k), pts: UInt32(k * 5000), packet: frame(k), now: arrivals[next].at)
+                next += 1
+            }
+            playout.tick(now: now)
+            while rendered + 128.0 / 48_000 <= now {
+                out.withUnsafeMutableBufferPointer { playout.render(frames: 128, into: $0.baseAddress!) }
+                played += stride(from: 0, to: 256, by: 2).map { out[$0] }
+                rendered += 128.0 / 48_000
+            }
+        }
+        return played
     }
 
-    /// Notes whose period is no whole number of samples: the concealment matches at a fraction of a sample, so the
-    /// tone goes on without a phase step where the made-up frame starts or ends (a whole-sample lag misses by up to
-    /// half a sample: 0.065 rad at 1 kHz). What Linux's sound path test found (luch-linux 7b6bd8c).
-    func testPcmConcealmentMatchesAtAFractionOfASample() {
-        var worst = 0.0
+    /// A lost frame of a tone, with the next one here, is concealed for its length from the tone's own period, and
+    /// skipped: no dip, no phase jump, no click. Notes whose period is no whole number of samples too: the lag is
+    /// found to a twentieth of a sample (a whole-sample lag misses by up to half a sample: 0.065 rad at 1 kHz).
+    func testALostFrameIsConcealedFromTheTonesPeriod() {
         for hz in [261.63, 440, 523.25, 997, 1234.5, 1760, 2093] {
-            let codec = PcmCodec()
-            func frame(_ k: Int) -> [UInt8] {
-                (0..<240).flatMap { i -> [UInt8] in
-                    let v = Int16(16384 * sin(2 * Double.pi * hz * Double(k * 240 + i) / 48_000))
-                    let u = UInt16(bitPattern: v)
-                    return [UInt8(u & 0xff), UInt8(u >> 8), UInt8(u & 0xff), UInt8(u >> 8)]
-                }
-            }
-            var out: [Float] = []
-            var left: [Float] = []
-            for k in 0..<40 {
-                let n = k == 20 ? codec.conceal(frames: 240, into: &out) : codec.decode(frame(k), into: &out)
-                left += stride(from: 0, to: n * 2, by: 2).map { out[$0] }
-            }
-            // Against the tone itself: how far the made-up frame and the one after it are from it.
-            let truth = (0..<left.count).map { Float(0.5 * sin(2 * Double.pi * hz * Double($0) / 48_000)) }
-            let error = (4800..<5280).map { Double(abs(left[$0] - truth[$0])) }.max() ?? 1
-            worst = max(worst, error)
-            XCTAssertEqual(Sim.analyse(Array(left[960...]), tone: hz).discontinuities, 0, "\(hz) Hz")
+            let played = playTone(hz: hz, lost: [200, 300, 301])
+            let r = Sim.analyse(Array(played[48_000..<(played.count - 9600)]), tone: hz)
+            XCTAssertEqual(r.discontinuities, 0, "\(hz) Hz: \(r.events)")
+            XCTAssertEqual(r.clicks.count, 0, "\(hz) Hz: \(r.clicks)")
+            XCTAssertEqual(r.gaps.count, 0, "\(hz) Hz")
+            XCTAssertLessThan(r.thdnDb, -30, "\(hz) Hz")
         }
-        note("concealment: worst error against the tone \(String(format: "%.4f", worst)) of 0.5")
-        XCTAssertLessThan(worst, 0.01, "within 1 % of full scale, in the made-up frame and the next")
+    }
+
+    /// Nothing at all for 30 ms (a stall: the packets of it come together at its end): the sound is stretched a
+    /// period at a time meanwhile, what comes is played, and what that added is caught up by leaving out periods.
+    /// No click, no gap; a stretch or a period left out moves the tone's phase over a cross-fade, not at once.
+    func testAStallIsStretchedOverAndCaughtUp() {
+        for hz in [440, 997, 1234.5] {
+            let stall = Set(300..<306)
+            let played = playTone(hz: hz, late: stall, lateMs: 30)
+            let r = Sim.analyse(Array(played[48_000..<(played.count - 9600)]), tone: hz)
+            XCTAssertEqual(r.clicks.count, 0, "\(hz) Hz: \(r.clicks)")
+            XCTAssertEqual(r.gaps.count, 0, "\(hz) Hz")
+        }
     }
 
     /// luch-latency's click and gap detector (Sim.clicksAndGaps): silence cut in at once is a gap with clicks at its

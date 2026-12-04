@@ -155,7 +155,10 @@ final class AudioRedTests: XCTestCase {
     }
 
     /// The playout: a lost frame whose copy comes in a later packet is played from it, not concealed; a frame whose
-    /// copy came first is no repair and is not played twice.
+    /// copy came first is no repair and is not played twice. A loss is known by a copy that comes before its frame:
+    /// the first one is concealed, and from then on the target waits for the nearest copy (10 ms), which the sound
+    /// reaches by a stretch while the next loss is waited for. (Before December 2026 a gap in the numbers raised the
+    /// target at once, sound put in, and the first loss was played from its copy too.)
     func testACopyFillsALostFrameBeforeItIsConcealed() {
         func tone(_ k: Int) -> [UInt8] {
             (0..<240).flatMap { i -> [UInt8] in
@@ -165,6 +168,7 @@ final class AudioRedTests: XCTestCase {
         }
         let playout = Playout(codec: PcmCodec())
         playout.deviceFrames = 128
+        if ProcessInfo.processInfo.environment["LUCH_SIM_TRACE"] != nil { playout.trace = { note($0) } }
         // Each packet as the sender makes it: the copies of n−2 and n−4 with it (pushed first, as the sinks do).
         func send(_ k: Int, now: Double) {
             for back in [2, 4] where k >= back {
@@ -195,13 +199,16 @@ final class AudioRedTests: XCTestCase {
             }
         }
         let s = playout.stats()
-        XCTAssertEqual(s.plc, 0, "nothing concealed")
-        XCTAssertEqual(s.repaired, 3, "50, 100 and 101 from copies; 203's copy came first, it was not lost")
+        XCTAssertEqual(s.plc - s.stretched, 1, "50 concealed, before copies were waited for")
+        XCTAssertEqual(s.stretched, 1, "100 waited for over a stretch, as the target had grown by the copies' wait")
+        XCTAssertEqual(s.repaired, 2, "100 and 101 from copies; 203's copy came first, it was not lost")
         XCTAssertEqual(s.late, 0)
         XCTAssertEqual(s.underruns, 0)
-        // The first loss raises the target by the copies' wait, made up at once (one step in the tone, as without
-        // copies); every loss after it is played from its copy without a mark.
-        XCTAssertLessThanOrEqual(Sim.analyse(Array(played[9600..<14400])).discontinuities, 1)
-        XCTAssertEqual(Sim.analyse(Array(played[14400..<(played.count - 4800)])).discontinuities, 0)
+        // Neither the concealment nor the stretch is heard as a click or a gap.
+        let r = Sim.analyse(Array(played[9600..<(played.count - 4800)]))
+        XCTAssertEqual(r.clicks.count, 0, "\(r.clicks)")
+        XCTAssertEqual(r.gaps.count, 0)
+        // After the stretch every loss is played from its copy without a mark.
+        XCTAssertEqual(Sim.analyse(Array(played[28_800..<(played.count - 4800)])).discontinuities, 0)
     }
 }
