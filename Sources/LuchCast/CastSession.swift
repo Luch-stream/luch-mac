@@ -2,7 +2,6 @@
 // session's: the same hello, then media, photos, documents, YouTube, volume and sleep, and the receiver's reports.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
-import LuchEngine
 import LuchNet
 import LuchProto
 
@@ -32,17 +31,17 @@ public final class CastSession: @unchecked Sendable {
 
     /// The receiver's volume as it last said ({"level":N,"muted":B}); nil when it keeps its volume to itself.
     public var currentVolume: VolumePayload? {
-        locked(lock) { volumeNow }
+        lock.withLock { volumeNow }
     }
 
     /// What this session shows on the receiver now: "media", "photo", "doc" or "app"; nil when nothing.
     public var showing: String? {
-        locked(lock) { shown }
+        lock.withLock { shown }
     }
 
     /// The document's page (from 0) and page count; (0, 0) without one.
     public var pages: (page: Int, pages: Int) {
-        locked(lock) { docPages }
+        lock.withLock { docPages }
     }
 
     public var isOpen: Bool {
@@ -50,7 +49,7 @@ public final class CastSession: @unchecked Sendable {
     }
     /// The channel closed or this sender stopped what it showed: the session is over. Read without an `await`, for the
     /// menu and the local API; `isOpen` asks the channel itself.
-    public var isOver: Bool { locked(lock) { over } }
+    public var isOver: Bool { lock.withLock { over } }
     /// TLS (v1), not the plain port of an older receiver.
     public var isEncrypted: Bool { ctl.secure }
 
@@ -62,10 +61,15 @@ public final class CastSession: @unchecked Sendable {
 
     public static func open(_ r: Receiver) async throws -> CastSession {
         let me = senderIdentity()
+        return try await open(r, id: me.id, name: me.name, app: Proto.app)
+    }
+
+    /// `id` and `name` say who this sender is in the hello (a phone gives its own, not this Mac's).
+    public static func open(_ r: Receiver, id: String, name: String, app: String,
+                            connector: Connector = .shared) async throws -> CastSession {
         // TLS and pairing when the receiver offers them; fails with "asks for pairing" while a code waits.
-        let c = try await Connector.shared.open(r, hello: HelloPayload(app: Proto.app, id: me.id, name: me.name,
-                                                                      v: Int(Proto.version),
-                                                                      want: ["media", "photo", "reports"]))
+        let c = try await connector.open(r, hello: HelloPayload(app: app, id: id, name: name, v: Int(Proto.version),
+                                                                want: ["media", "photo", "reports"]))
         guard case let .welcome(welcome) = c.welcome else { throw CastError.bad("\(r.name): not a welcome") }
         let s = CastSession(receiver: r, ctl: c.channel, welcome: welcome)
         s.volumeNow = welcome.volume
@@ -96,7 +100,7 @@ public final class CastSession: @unchecked Sendable {
         if m.type != MessageType.stop.rawValue { onMessage?(m) }
         switch m {
         case let .mediaState(state):
-            let ignore = locked(lock) { () -> Bool in
+            let ignore = lock.withLock { () -> Bool in
                 if !stopped { lastState = state }
                 if !stopped, state.state == "stopped", shown == "media" { shown = nil }
                 return stopped
@@ -106,14 +110,14 @@ public final class CastSession: @unchecked Sendable {
                 onShowing?()
             }
         case .mediaReady:
-            locked(lock) { stopped = false }
+            lock.withLock { stopped = false }
         case let .docReady(ready):
-            locked(lock) { docPages = (0, ready.pages ?? 0) }
+            lock.withLock { docPages = (0, ready.pages ?? 0) }
         case let .docPage(page):
-            locked(lock) { docPages.page = page.page ?? 0 }
+            lock.withLock { docPages.page = page.page ?? 0 }
             onShowing?()
         case let .volume(volume):
-            locked(lock) { volumeNow = volume }
+            lock.withLock { volumeNow = volume }
             onShowing?()
         case let .stop(stop):
             ended(stop.reason ?? "receiver")
@@ -123,7 +127,7 @@ public final class CastSession: @unchecked Sendable {
     }
 
     private func ended(_ reason: String) {
-        let (had, was) = locked(lock) { () -> (Bool, String?) in
+        let (had, was) = lock.withLock { () -> (Bool, String?) in
             over = true
             let had = lastState != nil
             let was = shown
@@ -138,20 +142,31 @@ public final class CastSession: @unchecked Sendable {
     }
 
     public var state: MediaStatePayload? {
-        locked(lock) { lastState }
+        lock.withLock { lastState }
     }
 
     /// Sends what `items` make, and waits for the receiver to take it. Returns "media", "photo", "doc" or "app".
     public func cast(_ items: [String], options: CastOptions, server: FileServer) async throws -> String {
         var items = items
+        #if os(macOS)
         for (i, s) in items.enumerated() where Cast.kind(s) == .document && Cast.ext(s) != "pdf" {
             let out = FileManager.default.temporaryDirectory.appendingPathComponent("luch-doc", isDirectory: true)
             items[i] = try Cast.toPDF(try Cast.fileURL(s), outDir: out).path
         }
+        #endif
         let msg = try Cast.build(items, o: options, server: server, client: receiver.address, me: ctl.localAddress)
+        return try await show(msg)
+    }
+
+    /// This side's address as the receiver sees it: what links to this sender's file server carry.
+    public var localAddress: String { ctl.localAddress }
+
+    /// Sends a `photo`, `media`, `doc` or `open_app` made by the caller (its links already shared), and waits for the
+    /// receiver to take it. Returns "media", "photo", "doc" or "app".
+    public func show(_ msg: Message) async throws -> String {
         let t = msg.type
         await ctl.drain()
-        locked(lock) { stopped = false }
+        lock.withLock { stopped = false }
         await ctl.send(msg)
         guard let r = await ctl.waitFor(["media_ready", "photo_ready", "doc_ready", "app_opened", "error"],
                                         timeout: 10) else {
@@ -164,7 +179,7 @@ public final class CastSession: @unchecked Sendable {
             throw CastError.bad(code + (e.detail.map { ": \($0)" } ?? ""))
         }
         let kind = t == MessageType.openApp.rawValue ? "app" : t
-        locked(lock) { shown = kind }
+        lock.withLock { shown = kind }
         onShowing?()
         return kind
     }
@@ -181,7 +196,7 @@ public final class CastSession: @unchecked Sendable {
     }
 
     public func stop() async {
-        locked(lock) { stopped = true }
+        lock.withLock { stopped = true }
         await ctl.send(.stop(StopPayload()))
         ended("sender")
     }
@@ -226,7 +241,7 @@ public final class CastSession: @unchecked Sendable {
 
     /// "next", "prev" or a page from 1; returns "page/pages".
     public func page(_ what: String) async throws -> String {
-        let (page, pages) = locked(lock) { docPages }
+        let (page, pages) = lock.withLock { docPages }
         guard pages > 0 else { throw CastError.bad("no document on that receiver") }
         let to: Int
         switch what {

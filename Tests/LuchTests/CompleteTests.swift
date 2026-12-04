@@ -40,4 +40,9 @@ final class CompleteTests: XCTestCase {
     func testAGroupMembersRole() throws {
         XCTAssertEqual(try complete("group", "watch", "Kitchen="), ["Kitchen=video", "Kitchen=audio", "Kitchen=both"])
     }
+
+    func testTheSoundFormat() throws {
+        XCTAssertTrue(try complete("audio", "").contains("format"))
+        XCTAssertEqual(try complete("audio", "format", ""), ["auto", "opus", "pcm", "default"])
+    }
 }

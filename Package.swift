@@ -18,7 +18,16 @@ let package = Package(
         // The iOS app (ios/project.yml) links these two.
         .library(name: "LuchProto", targets: ["LuchProto"]),
         .library(name: "LuchReceive", targets: ["LuchReceive"]),
+        // The iOS gallery sends photos and videos with these: the control channel and pairing, the file server, and
+        // what to show when.
+        .library(name: "LuchNet", targets: ["LuchNet"]),
+        .library(name: "LuchCast", targets: ["LuchCast"]),
+        .library(name: "LuchGallery", targets: ["LuchGallery"]),
         .library(name: "LuchAudio", targets: ["LuchAudio"]),
+        // The receivers' sound between network and device, for the Mac and the iOS app alike.
+        .library(name: "LuchPlayout", targets: ["LuchPlayout"]),
+        // The ways to a TV, their words and icons (luch-linux assets/transports): the Mac menu and the iOS app.
+        .library(name: "LuchWays", targets: ["LuchWays"]),
         // Automatic crash and error reports (AutoReports.swift); it builds for iOS too.
         .library(name: "LuchCrash", targets: ["LuchCrash"]),
         // Loaded into the system perl, not linked into anything (NowPlaying.swift says why).
@@ -27,6 +36,7 @@ let package = Package(
     targets: [
         .systemLibrary(name: "COpus", path: "Sources/COpus", pkgConfig: "opus", providers: [.brew(["opus"])]),
         .target(name: "LuchProto", path: "Sources/LuchProto"),
+        .target(name: "LuchWays", path: "Sources/LuchWays"),
         .target(name: "LuchNet", dependencies: ["LuchProto"], path: "Sources/LuchNet"),
         .target(name: "CVirtualDisplay", path: "Sources/CVirtualDisplay",
                 linkerSettings: [.linkedFramework("CoreGraphics"), .linkedFramework("Foundation")]),
@@ -36,7 +46,9 @@ let package = Package(
         .target(name: "LuchLocal", dependencies: ["LuchProto"], path: "Sources/LuchLocal"),
         // Finding receivers past mDNS and waking them (PROTOCOL.md 1, luchd's find/ and wake.rs).
         .target(name: "LuchFind", dependencies: ["LuchProto", "LuchNet"], path: "Sources/LuchFind"),
-        .target(name: "LuchCast", dependencies: ["LuchProto", "LuchNet", "LuchEngine"], path: "Sources/LuchCast"),
+        .target(name: "LuchCast", dependencies: ["LuchProto", "LuchNet"], path: "Sources/LuchCast"),
+        // A phone's photos and videos on a TV (the iOS gallery): what goes when, in which format, and following the TV.
+        .target(name: "LuchGallery", dependencies: ["LuchProto"], path: "Sources/LuchGallery"),
         .target(name: "LuchTV", dependencies: ["LuchProto", "LuchNet", "LuchCast"], path: "Sources/LuchTV"),
         .target(name: "LuchWeb", dependencies: ["LuchProto", "LuchNet", "LuchTV"], path: "Sources/LuchWeb"),
         // Crashes and failures to the developers' GlitchTip on their own: the signal handler is C (luch_crash.c).
@@ -52,9 +64,13 @@ let package = Package(
                 linkerSettings: [.linkedFramework("PDFKit"), .linkedFramework("AppKit")]),
         // The Mac (and the iOS app) as a receiver: announce, control channel, VideoToolbox decode.
         .target(name: "LuchReceive", dependencies: ["LuchProto"], path: "Sources/LuchReceive", swiftSettings: receiver),
-        // Opus playback for the receiver: in-band FEC, packet-loss concealment, AVAudioEngine.
-        .target(name: "LuchAudio", dependencies: ["LuchProto", "LuchReceive", "COpus"], path: "Sources/LuchAudio",
+        // The receiver's playout: lock-free ring, target from arrival, clock drift, concealment, fades (Playout.swift).
+        .target(name: "CLuchAtomics", path: "Sources/CLuchAtomics"),
+        .target(name: "LuchPlayout", dependencies: ["CLuchAtomics"], path: "Sources/LuchPlayout",
                 swiftSettings: receiver),
+        // Sound for the Mac receiver: Opus or PCM through LuchPlayout into an AVAudioSourceNode.
+        .target(name: "LuchAudio", dependencies: ["LuchProto", "LuchReceive", "LuchPlayout", "COpus"],
+                path: "Sources/LuchAudio", swiftSettings: receiver),
         // The receiver's window on the Mac, for LuchViewer.app and "Receive on This Mac" in Luch.app.
         .target(name: "LuchReceiveUI", dependencies: ["LuchProto", "LuchReceive", "LuchAudio"],
                 path: "Sources/LuchReceiveUI", swiftSettings: receiver),
@@ -63,7 +79,7 @@ let package = Package(
         .executableTarget(name: "LuchApp",
                           dependencies: ["LuchProto", "LuchNet", "LuchMedia", "LuchEngine", "LuchLocal", "LuchCast",
                                          "LuchPresent", "LuchFind", "LuchTV", "LuchWeb", "LuchReport", "LuchReceiveUI",
-                                         "LuchCrash", "LuchUpdate"],
+                                         "LuchCrash", "LuchUpdate", "LuchWays"],
                           path: "Sources/LuchApp"),
         .executableTarget(name: "luchctl", dependencies: ["LuchLocal"], path: "Sources/luchctl"),
         // The receiver alone, as its own app (Tools/make-viewer.sh).
@@ -72,7 +88,8 @@ let package = Package(
         .testTarget(name: "LuchTests",
                     dependencies: ["LuchProto", "LuchNet", "LuchMedia", "LuchEngine", "LuchCast", "LuchLocal",
                                    "LuchPresent", "LuchFind", "LuchTV", "LuchWeb", "LuchReport", "LuchReceive",
-                                   "LuchCrash", "LuchCrashProbe", "LuchUpdate", "LuchApp"],
+                                   "LuchCrash", "LuchCrashProbe", "LuchUpdate", "LuchApp", "LuchPlayout", "LuchAudio",
+                                   "COpus", "LuchWays", "LuchGallery"],
                     path: "Tests/LuchTests"),
     ]
 )

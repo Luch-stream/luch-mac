@@ -22,7 +22,7 @@ struct ContentView: View {
             // Two pages the user swipes between; the dots below show where they are, and the
             // page content (card, hints, buttons) is rebuilt as the page changes.
             if viewer.phase == .waiting {
-                HomeView(viewer: viewer, pageIndex: pageIndex, onSettings: presentSettings)
+                MainView(viewer: viewer)
             } else {
                 receiving
             }
@@ -47,6 +47,9 @@ struct ContentView: View {
             SettingsView()
         }
         .preferredColorScheme(.dark)
+        // The status bar and the home indicator go only while a picture is received full screen.
+        .statusBarHidden(viewer.phase == .streaming)
+        .persistentSystemOverlays(viewer.phase == .streaming ? .hidden : .automatic)
         .task {
             // A `-luchUI` launch shows the screen directly and never starts the receiver.
             if let state = UIDebugLaunch.state {
@@ -58,6 +61,8 @@ struct ContentView: View {
                 }
                 return
             }
+            // Screenshots with a test receiver on this Mac: this device is not announced on the network.
+            if GalleryDebug.fakeTV != nil { return }
             viewer.start()
         }
     }
@@ -66,7 +71,7 @@ struct ContentView: View {
     private var receiving: some View {
             switch viewer.phase {
             case .waiting:
-                HomeView(viewer: viewer, pageIndex: pageIndex, onSettings: presentSettings)
+                MainView(viewer: viewer)
                     .transition(.opacity)
             case .streaming:
                 StreamView(

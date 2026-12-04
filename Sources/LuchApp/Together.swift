@@ -323,10 +323,31 @@ final class Together: @unchecked Sendable {
     }
 
     private func setAudio(_ request: [String: Any]) throws -> [String: Any] {
+        if let text = request["format"] as? String { return try setSoundFormat(text, receiver: request["id"] as? String) }
         let text = request["mode"] as? String ?? ""
         guard let mode = AudioMode(rawValue: text) else { throw Failure("audio must be auto|on|off|sync, not \(text)") }
         store.setAudioMode(mode, for: try find(request["id"] as? String).id)
         return ["ok": true]
+    }
+
+    /// `audio format`: a receiver's own sound format ("default" gives it back to the default), or the default when
+    /// no receiver is named. A session to that receiver starts again in the new format.
+    private func setSoundFormat(_ text: String, receiver key: String?) throws -> [String: Any] {
+        guard let key, !key.isEmpty else {
+            guard let format = SoundFormat(rawValue: text) else {
+                throw Failure("format must be auto|opus|pcm, not \(text)")
+            }
+            store.defaultSoundFormat = format
+            onMain { if let m = hooks.mirroring() { hooks.restart(m.id) } else { hooks.changed() } }
+            return ["ok": true, "format": format.rawValue]
+        }
+        guard text == "default" || SoundFormat(rawValue: text) != nil else {
+            throw Failure("format must be auto|opus|pcm|default, not \(text)")
+        }
+        let id = try find(key).id
+        store.setSoundFormat(SoundFormat(rawValue: text), for: id)
+        onMain { if let m = hooks.mirroring(), m.id == id { hooks.restart(id) } else { hooks.changed() } }
+        return ["ok": true, "format": store.effectiveSoundFormat(id).rawValue]
     }
 
     /// On: the page's address (to open full screen on this Mac), and the receiver draws its own pattern over the
@@ -558,6 +579,28 @@ final class Together: @unchecked Sendable {
         }
         sound.submenu = soundMenu
         m.addItem(sound)
+        m.addItem(soundFormatItem(r))
+    }
+
+    /// "Sound Format": this receiver's own, or the default (Settings, Sound Format). Starts its session again.
+    private func soundFormatItem(_ r: Receiver) -> NSMenuItem {
+        let own = store.soundFormat(r.id)
+        let parent = NSMenuItem(title: "Sound Format: \(store.effectiveSoundFormat(r.id).rawValue)", action: nil,
+                                keyEquivalent: "")
+        let sub = NSMenu()
+        let choices: [(String, SoundFormat?)] = [("Default (\(store.defaultSoundFormat.rawValue))", nil)]
+            + SoundFormat.allCases.map { ($0.label, $0) }
+        for (title, format) in choices {
+            let item = NSMenuItem.run(title) { [weak self] in
+                guard let self else { return }
+                self.store.setSoundFormat(format, for: r.id)
+                if let m = self.hooks.mirroring(), m.id == r.id { self.hooks.restart(r.id) } else { self.hooks.changed() }
+            }
+            if format == own { item.state = .on }
+            sub.addItem(item)
+        }
+        parent.submenu = sub
+        return parent
     }
 
     /// "Timing" and a slider of ±300 ms: this receiver's sound and picture (this Mac's sound) later (right) or sooner,

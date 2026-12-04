@@ -13,6 +13,9 @@ public enum CastItem: Equatable {
     case relay(url: String, headers: [String: String], through: String? = nil)
     /// A folder at the origin: our link's path after the token is fetched from under `base` (a DASH manifest's pieces).
     case relayFolder(base: String, headers: [String: String], through: String? = nil)
+    /// A file made only when the receiver first asks for it, by `FileServer.provide` (a phone's photo still in iCloud,
+    /// a HEIC turned into JPEG): a list of 200 photos goes at once, and each is fetched when the TV turns to it.
+    case provided(key: String)
 }
 
 public final class FileServer {
@@ -36,6 +39,9 @@ public final class FileServer {
     public static let dlnaPhoto = "DLNA.ORG_OP=00;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=00D00000000000000000000000000000"
 
     public private(set) var port: UInt16 = 0
+    /// Makes the file of a `.provided` item, on the thread serving the request (it may wait for a download); nil when
+    /// it cannot be had. Set once before anything is shared.
+    public var provide: (@Sendable (String) -> URL?)?
     private var listenFD: Int32 = -1
     private var shared: [String: Entry] = [:]
     private let lock = NSLock()
@@ -270,6 +276,12 @@ public final class FileServer {
                 keep = FileServer.respond(fd, 200, headers: [("Content-Type", "text/vtt; charset=utf-8")] + extra,
                                           body: req.head ? Data() : Data(FileServer.srtToVTT(text).utf8))
             case .file(let url): keep = FileServer.sendFile(fd, url: url, mime: entry.mime, req: req, extra: extra)
+            case .provided(let key):
+                if let url = provide?(key) {
+                    keep = FileServer.sendFile(fd, url: url, mime: entry.mime, req: req, extra: extra)
+                } else {
+                    keep = FileServer.respond(fd, 503, headers: extra)
+                }
             case .relay(let url, let headers, let through):
                 keep = relay(fd, url: url, headers: headers, through: through, req: req, client: entry.client, extra: extra)
             case .relayFolder(let base, let headers, let through):

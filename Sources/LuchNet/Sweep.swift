@@ -107,8 +107,10 @@ public func arpEntries(_ table: String) -> [ArpEntry] {
     }
 }
 
-/// The system's neighbour table, as `arp -an` prints it ("" when it cannot be read).
+/// The system's neighbour table, as `arp -an` prints it ("" when it cannot be read, and always on iOS, which runs no
+/// other programs).
 public func arpTable() -> String {
+    #if os(macOS)
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/usr/sbin/arp")
     p.arguments = ["-an"]
@@ -119,4 +121,7 @@ public func arpTable() -> String {
     let data = out.fileHandleForReading.readDataToEndOfFile()
     p.waitUntilExit()
     return String(decoding: data, as: UTF8.self)
+    #else
+    return ""
+    #endif
 }

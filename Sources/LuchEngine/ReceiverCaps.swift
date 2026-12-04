@@ -25,6 +25,8 @@ public struct ReceiverCaps {
     public var modes: [String]
     public var decoders: [String]
     public var audio: [String]
+    /// It reads copies of earlier frames in each sound packet (`hw.audio_red`, PROTOCOL.md 4).
+    public var audioRed = false
     public var video: [String: VideoCapability]
     public var benchRes: String?
     public var prefer: String?
@@ -65,6 +67,7 @@ public struct ReceiverCaps {
         decoders = w.decoders ?? []
         let hw = w.hw
         audio = hw?.audio ?? []
+        audioRed = hw?.extra["audio_red"]?.decode(Bool.self) ?? false
         benchRes = w.bench?.res
         prefer = w.bench?.prefer
         let display = hw?.display
@@ -144,7 +147,9 @@ public struct ReceiverCaps {
     public var hasPCM: Bool { audio.contains("audio/pcm") }
     /// The sound this receiver gets: the first of its own list (best first) the Mac can send, Opus or raw PCM (a
     /// receiver with no Opus decoder, as the iOS app); nil for none.
-    public var audioCodec: String? { audio.first { $0 == "audio/opus" || $0 == "audio/pcm" } }
+    public var audioCodec: String? { audioCodec(.auto) }
+    /// The sound this receiver gets with the person's choice: the chosen format when it plays it, else its own best.
+    public func audioCodec(_ choice: SoundFormat) -> String? { choice.pick(audio) }
 
     /// Short human-readable table for logs and `luch caps`.
     public func describe() -> String {

@@ -42,6 +42,14 @@ OVERRIDES = {
     ("stats", "dropped"): "Int",
     ("stats", "shown_seq"): "Int",
     ("stats", "video_hold_ms"): "Int",
+    # How far the sound trails the picture; `audio_latency_ms` beside it is arrival to ear (PROTOCOL.md 3).
+    ("stats", "audio_after_video_ms"): "Int",
+    # The sound's own numbers, the same names on every receiver plus each one's own (PROTOCOL.md 4, sound stats).
+    ("stats", "audio"): "Object",
+    # How far into the photo up the TV looks: fractions and a factor (PROTOCOL.md 4a).
+    ("photo_view", "zoom"): "Double",
+    ("photo_view", "cx"): "Double",
+    ("photo_view", "cy"): "Double",
     ("reports", "frames_in"): "Int",
     ("reports", "rendered"): "Int",
     ("reports", "last_time"): "Int",

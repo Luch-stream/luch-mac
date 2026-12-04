@@ -24,7 +24,7 @@ final class FakeSyncReceiver {
     private var control: Int32 = -1
     private var senderAudio: sockaddr_in?
 
-    init(name: String, needMs: Double, route: String = "builtin", sync: Bool = true) {
+    init(name: String, needMs: Double, route: String = "builtin", sync: Bool = true, audio: [String] = ["audio/opus"]) {
         self.name = name
         self.needMs = needMs
         self.route = route
@@ -41,7 +41,7 @@ final class FakeSyncReceiver {
             Thread.detachNewThread { [weak self] in while self?.readMedia(s) ?? false {} }
         }
         var welcome: [String: Any] = ["t": "welcome", "v": 0, "name": name, "modes": ["mirror", "audio"],
-                                      "decoders": ["video/avc"], "hw": ["audio": ["audio/opus"]]]
+                                      "decoders": ["video/avc"], "hw": ["audio": audio]]
         if sync { welcome["sync"] = ["v": 1, "clock": true, "probe": false, "mic": false] }
         Thread.detachNewThread { [weak self, listener] in
             let c = accept(listener, nil, nil)
@@ -249,6 +249,46 @@ final class GroupTests: XCTestCase {
 
         try? runBlocking { await g.stop(reason: "test") }
         XCTAssertTrue(eventually { !kitchen.received("stop").isEmpty })
+    }
+
+    /// One format for every speaker: PCM when the first one's person chose it and all play it; Opus once a member
+    /// plays only Opus; a speaker of sound only that plays none of it is refused.
+    func testAGroupsSoundGoesInOneFormatEveryMemberPlays() throws {
+        store.setSoundFormat(.pcm, for: "kitchen")
+        let both = ["audio/opus", "audio/pcm"]
+        let kitchen = FakeSyncReceiver(name: "Kitchen", needMs: 50, audio: both)
+        let den = FakeSyncReceiver(name: "Den", needMs: 50, audio: ["audio/pcm"])
+        let g = GroupSession(members: [GroupMember(kitchen.receiver, role: .audio), GroupMember(den.receiver, role: .audio)],
+                             mode: .watching, soundOnly: true, options: options(), store: store)
+        try runBlocking { try await g.start() }
+        for tv in [kitchen, den] {
+            let block = tv.received("start").first?["audio"] as? [String: Any]
+            XCTAssertEqual(block?["codec"] as? String, "audio/pcm", tv.name)
+            XCTAssertEqual(block?["frame_ms"] as? Int, 5)
+            XCTAssertTrue(eventually { tv.media(kind: 2).count > 3 })
+            let first = tv.media(kind: 2)[0]
+            XCTAssertEqual(first[1] & PacketFlags.config.rawValue, 0, "no OpusHead before PCM")
+            XCTAssertEqual(first.count, Proto.headerSize + 960)
+        }
+        try? runBlocking { await g.stop(reason: "test") }
+
+        let a = FakeSyncReceiver(name: "Kitchen", needMs: 50, audio: both)
+        let b = FakeSyncReceiver(name: "Den", needMs: 50, audio: ["audio/opus"])
+        let opus = GroupSession(members: [GroupMember(a.receiver, role: .audio), GroupMember(b.receiver, role: .audio)],
+                                mode: .watching, soundOnly: true, options: options(), store: store)
+        try runBlocking { try await opus.start() }
+        for tv in [a, b] {
+            XCTAssertEqual((tv.received("start").first?["audio"] as? [String: Any])?["codec"] as? String, "audio/opus")
+        }
+        try? runBlocking { await opus.stop(reason: "test") }
+
+        let c = FakeSyncReceiver(name: "Kitchen", needMs: 50, audio: ["audio/opus"])
+        let d = FakeSyncReceiver(name: "Den", needMs: 50, audio: ["audio/pcm"])
+        let none = GroupSession(members: [GroupMember(c.receiver, role: .audio), GroupMember(d.receiver, role: .audio)],
+                                mode: .watching, soundOnly: true, options: options(), store: store)
+        XCTAssertThrowsError(try runBlocking { try await none.start() }) { error in
+            XCTAssertTrue("\(error.localizedDescription)".contains("Den"), "\(error)")
+        }
     }
 
     func testThePictureGoesOnlyToWhoShowsItAndTheSoundWaitsForIt() throws {

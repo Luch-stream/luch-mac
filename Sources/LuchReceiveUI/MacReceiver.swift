@@ -66,6 +66,26 @@ public final class MacReceiver {
         }
     }
 
+    /// The sound this Mac plays, best first, as its welcome lists it (`hw.audio`): Opus, then raw PCM; PCM first when
+    /// its person prefers it (no compression: more bits on the network, no encode or decode delay).
+    public nonisolated static func audioCodecs(preferPCM: Bool) -> [String] {
+        preferPCM ? [PcmFrames.codec, "audio/opus"] : ["audio/opus", PcmFrames.codec]
+    }
+
+    /// "Prefer PCM Sound": senders that follow the receiver's order send raw PCM. Taken at once while no sender is
+    /// shown (this Mac announces itself again), else from the next time it is turned on.
+    public var preferPCM: Bool {
+        get { defaults.bool(forKey: "receive.preferPCM") }
+        set {
+            defaults.set(newValue, forKey: "receive.preferPCM")
+            if isOn && sender == nil {
+                stop()
+                try? start()
+            }
+            onChange?()
+        }
+    }
+
     /// Announces this Mac and waits for a sender.
     public func start() throws {
         guard !isOn else { return }
@@ -78,7 +98,8 @@ public final class MacReceiver {
         }
         // The window drives the sender too (PROTOCOL.md 4i): its keyboard, its mouse, a tablet's pen, gamepads.
         let receiver = Receiver(
-            name: name, sink: sink, trust: trust ?? .askOnly(prompt),
+            name: name, sink: sink, audioCodecs: Self.audioCodecs(preferPCM: preferPCM),
+            trust: trust ?? .askOnly(prompt),
             inputDevices: ["keyboard", "mouse", "gamepad"])
         receiver.input.onStatus = { @Sendable [weak self] status in
             Task { @MainActor in self?.control(status) }
@@ -92,7 +113,9 @@ public final class MacReceiver {
             gamepads = pads
         }
         // Called on the receiver's threads: nonisolated closures, which hop to the main actor themselves.
-        receiver.makeAudio = { @Sendable input in AudioSession(input: input) }
+        receiver.makeAudio = { @Sendable [weak receiver] input in
+            AudioSession(input: input, codec: receiver?.audioCodec)
+        }
         receiver.onPaired = { @Sendable sender in log("receive: paired with \(sender)") }
         receiver.onStats = { @Sendable [weak self] stats in
             let line = String(

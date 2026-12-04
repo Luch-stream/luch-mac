@@ -432,11 +432,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         }
         for receiver in receivers {
             let item = NSMenuItem(title: receiver.name, action: nil, keyEquivalent: "")
-            let luch = TVKind.of(receiver.id) == .luch
-            item.submenu = receiver.service == "web" ? webBrowserMenu(receiver) : luch ? receiverMenu(receiver) : tvMenu(receiver)
+            // The menu follows the way in use: a Luch receiver's, or a TV's without Luch when that way is taken.
+            let way = wayRow(receiver)
+            let sub = receiver.service == "web" ? webBrowserMenu(receiver)
+                : way.way == .luch ? receiverMenu(receiver) : tvMenu(receiver)
+            decorate(item, for: receiver, menu: sub, row: way)
+            item.submenu = sub
             if caster.existing(receiver.id)?.showing != nil || currentReceiverID == receiver.id
                 || caster.tvs.session(receiver.id) != nil { item.state = .on }
-            item.image = NSImage(systemSymbolName: receiver.service == "web" ? "globe" : "tv", accessibilityDescription: nil)
             menu.addItem(item)
         }
         finding.addMenu(to: menu, online: receivers)
@@ -569,6 +572,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         ]
         settings.addItem(choices("Sound Frame Size", frames, chosen: String(Preferences.shared.audioFrameMs),
                                  #selector(setAudioFrameMs(_:))))
+        // The default for every receiver without its own choice (its own is under the receiver, Sound Format).
+        settings.addItem(choices("Sound Format", SoundFormat.allCases.map { ($0.rawValue, $0.label) },
+                                 chosen: SyncStore.shared.defaultSoundFormat.rawValue, #selector(setSoundFormat(_:))))
         if let engine, engine.options.audio || engine.options.soundOnly {
             let tone = NSMenuItem.run("Play a Test Tone", symbol: "speaker.wave.2") { engine.soundTest() }
             tone.toolTip = "A short beep through the TV, to hear how late the sound is"
@@ -708,6 +714,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         options.bitrate = Preferences.shared.bitrate
         options.audioBitrate = Preferences.shared.audioBitrate
         options.audioMode = SyncStore.shared.audioMode(receiver.id)
+        options.soundFormat = SyncStore.shared.effectiveSoundFormat(receiver.id)
         options.audio = Preferences.shared.audio && options.audioMode != .off
         options.display = Preferences.shared.display
         options.codec = codecOverride ?? (CodecChoice(rawValue: Preferences.shared.codec) ?? .auto)
@@ -865,6 +872,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         // The menu's choice wins over `luchctl --frame-ms` from here on, as the codec menu does for --codec.
         frameMsOverride = nil
         Preferences.shared.audioFrameMs = ms
+        restartIfStreaming()
+    }
+
+    @objc private func setSoundFormat(_ sender: NSMenuItem) {
+        guard let format = (sender.representedObject as? String).flatMap(SoundFormat.init(rawValue:)) else { return }
+        log("app: menu sound format -> \(format.rawValue)")
+        SyncStore.shared.defaultSoundFormat = format
         restartIfStreaming()
     }
 
@@ -1071,7 +1085,8 @@ extension AppDelegate {
     func send(_ request: [String: Any], to r: Receiver) {
         // A retry after pairing sends the same request again: it is handed over (a dictionary is not Sendable).
         let asked = Handoff<[String: Any]>()
-        asked.set(request)
+        // A way picked by hand in "Other ways…" goes with every cast to this row.
+        asked.set(WayPicks.shared.apply(request, row: r.id))
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self, let request = asked.value else { return }
             let response = self.caster.run(request, on: r)

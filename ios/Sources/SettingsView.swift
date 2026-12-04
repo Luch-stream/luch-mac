@@ -6,6 +6,9 @@ import UIKit
 
 struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
+    /// A tab of its own (MainView), not a sheet: no Done button.
+    var inTab = false
+    @State private var keepsVideo = BackgroundKeeper.keepsVideo
 
     var body: some View {
         NavigationStack {
@@ -15,15 +18,18 @@ struct SettingsView: View {
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 16) {
                     codecCard
+                    galleryCard
                     infoCard
                     hintCard
                     Spacer(minLength: 0)
+                    if !inTab {
                     HStack {
                         Spacer()
                         PrimaryActionButton(title: "Готово", systemImage: "checkmark") {
                             dismiss()
                         }
                         Spacer()
+                    }
                     }
                     }
                     .padding(20)
@@ -67,6 +73,20 @@ struct SettingsView: View {
             .onChange(of: audio) { _, new in CodecSettings.audio = new }
 
             Text("Auto — порядок, который даёт железо. Выбор уходит приёмнику в welcome и меняет предпочтение отправителя.")
+                .font(.caption)
+                .foregroundStyle(LuchStyle.secondaryText)
+        }
+        .padding(16)
+        .glassSurface(cornerRadius: 20)
+    }
+
+    private var galleryCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle("Видео на ТВ, когда Luch в фоне", isOn: $keepsVideo)
+                .onChange(of: keepsVideo) { _, new in BackgroundKeeper.keepsVideo = new }
+                .font(.subheadline)
+            Text("Телевизор берёт видео с телефона всё время, пока его показывает. Чтобы iOS не остановила Luch, когда вы "
+                 + "переключаетесь на другое приложение или блокируете экран, Luch держит беззвучный звуковой сеанс.")
                 .font(.caption)
                 .foregroundStyle(LuchStyle.secondaryText)
         }

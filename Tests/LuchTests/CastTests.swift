@@ -68,6 +68,36 @@ final class CastTests: XCTestCase {
         XCTAssertEqual(get(url).0, 404)
     }
 
+    /// A photo still in iCloud is made when the TV first asks for it, then served with Range like any file; one that
+    /// cannot be had is a 503, not a hang.
+    func testProvidedItemsAreMadeOnTheFirstRequest() throws {
+        let s = try server()
+        let data = Data((0..<50_000).map { UInt8($0 % 251) })
+        let made = NSLock()
+        nonisolated(unsafe) var asked: [String] = []
+        let file = temp("IMG_0001.jpg", data)
+        s.provide = { key in
+            made.withLock { asked.append(key) }
+            return key == "ok" ? file : nil
+        }
+        let t = s.share(.provided(key: "ok"), client: "127.0.0.1", mime: "image/jpeg")
+        let url = s.url(host: "127.0.0.1", token: t, name: "IMG_0001.jpg")
+        XCTAssertEqual(made.withLock { asked }, [], "nothing is made before the TV asks")
+        let whole = get(url)
+        XCTAssertEqual(whole.0, 200)
+        XCTAssertEqual(whole.1["content-type"], "image/jpeg")
+        XCTAssertEqual(whole.2, data)
+        let tail = get(url, range: "bytes=-100")
+        XCTAssertEqual(tail.0, 206)
+        XCTAssertEqual(tail.1["content-range"], "bytes 49900-49999/50000")
+        XCTAssertEqual(tail.2, data.suffix(100))
+        let gone = s.share(.provided(key: "gone"), client: "127.0.0.1", mime: "image/jpeg")
+        XCTAssertEqual(get(s.url(host: "127.0.0.1", token: gone, name: "x.jpg")).0, 503)
+        let other = s.share(.provided(key: "ok"), client: "192.168.1.30", mime: "image/jpeg")
+        XCTAssertEqual(get(s.url(host: "127.0.0.1", token: other, name: "x.jpg")).0, 403)
+        XCTAssertEqual(made.withLock { asked }, ["ok", "ok", "gone"], "another receiver's request makes nothing")
+    }
+
     func testRelayRewritesPlaylistsToPointBackHere() throws {
         let origin = try server()
         let dir = temp("index.m3u8", Data("#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:4,\nseg0.ts\n".utf8))

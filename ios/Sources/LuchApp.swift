@@ -21,9 +21,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
         let root = RootController(rootView: AnyView(
-            ContentView()
-                .persistentSystemOverlays(.hidden)
-                .statusBarHidden()))
+            ContentView()))
         PointerLock.shared.root = root
         let w = UIWindow(windowScene: scene)
         w.rootViewController = root

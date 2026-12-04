@@ -124,6 +124,10 @@ public final class GroupSession: @unchecked Sendable {
     private var stopping = false
 
     private var plan: CodecPlan?
+    /// The one format the group's sound goes in (SoundFormat.agree), nil for none: every speaker gets the same packets.
+    private var sound: String?
+    /// Every member with sound reads copies of earlier frames (`hw.audio_red`): agreed on as the format is.
+    private var redundant = false
     private var encoder: VideoEncoder?
     private var audio: OpusAudio?
     private var capture: ScreenCapture?
@@ -392,8 +396,8 @@ public final class GroupSession: @unchecked Sendable {
         guard let caps = ReceiverCaps(welcome: c.welcome) else { throw EngineError.noWelcome }
         p.caps = caps
         guard caps.canSync else { throw EngineError.refused("\(r.name) cannot play in step yet: update it") }
-        if p.role.audio && (soundOnly || k > 0) && !caps.hasOpus {
-            throw EngineError.refused("\(r.name) cannot play this Mac's sound (no Opus)")
+        if p.role.audio && (soundOnly || k > 0) && caps.audioCodec == nil {
+            throw EngineError.refused("\(r.name) cannot play this Mac's sound (no Opus or PCM)")
         }
         if soundOnly && !caps.modes.contains("audio") {
             throw EngineError.refused("\(r.name) cannot play sound only yet: update it")
@@ -412,8 +416,36 @@ public final class GroupSession: @unchecked Sendable {
         return plan
     }
 
+    /// The group's sound format: the person's choice for the first member with sound, when every member with sound
+    /// plays it; else the first of that member's own order they all play. A speaker that plays none of it is
+    /// refused in a group of sound only, else it shows the picture without sound (said in the log).
+    private func agreeSound() throws {
+        let speakers = parts.filter { $0.role.audio }
+        guard let first = speakers.first else { return }
+        let choice = store.effectiveSoundFormat(first.receiver.id)
+        sound = choice.agree(speakers.map { $0.caps?.audio ?? [] })
+        redundant = Self.copiesAgreed(speakers.map(\.caps), sound: sound)
+        if redundant { log("group: every member reads copies of earlier frames: each sound packet carries them") }
+        if let chosen = choice.codec, let sound, chosen != sound {
+            log("group: not every member plays \(chosen): the sound goes in \(sound)")
+        }
+        for p in speakers where !(p.caps?.audio ?? []).contains(sound ?? "") {
+            if soundOnly { throw EngineError.refused("\(p.receiver.name) cannot play this group's sound (\(sound ?? "none"))") }
+            log("group: \(p.receiver.name) plays no \(sound ?? "sound"): no sound for it")
+        }
+    }
+
+    /// Copies of earlier frames go in the group's sound packets when every member that plays its format reads them
+    /// (`hw.audio_red`): the members get the same packets, as they get the same format.
+    static func copiesAgreed(_ members: [ReceiverCaps?], sound: String?) -> Bool {
+        guard let sound else { return false }
+        let playing = members.filter { $0?.audio.contains(sound) == true }
+        return !playing.isEmpty && playing.allSatisfy { $0?.audioRed == true }
+    }
+
     private func startAll() async throws {
         plan = planVideo()
+        try agreeSound()
         for (k, p) in parts.enumerated() { try await start(p, k) }
         base = CMClockGetTime(CMClockGetHostTimeClock())
         started = Date()
@@ -431,8 +463,10 @@ public final class GroupSession: @unchecked Sendable {
         }
         // The first member's sound is its own choice (luchd: the mirroring target's); the others' plays as it comes.
         let audioMode = k == 0 && !soundOnly ? store.audioMode(p.receiver.id) : .on
-        let wantsSound = soundOnly || (options.audio && caps.hasOpus)
-        let audioBlock = wantsSound ? audioMode.startBlock(limits: caps.limits, frameMs: options.audioFrameMs) : nil
+        let wantsSound = (soundOnly || options.audio) && sound.map(caps.audio.contains) == true
+        let frameMs = sound == OpusAudio.pcmCodec ? min(options.audioFrameMs, 5) : options.audioFrameMs
+        let audioBlock = wantsSound
+            ? audioMode.startBlock(limits: caps.limits, frameMs: frameMs, codec: sound ?? OpusAudio.opusCodec) : nil
         if p.role.audio, let audioBlock { start.audio = audioBlock }
         start.group = StartGroup(id: id, timeline: Int(timeline), role: p.role.rawValue, mode: mode.wire,
                                         tolerance_ms: Self.toleranceMs, offset_ms: p.offset.ms)
@@ -450,6 +484,8 @@ public final class GroupSession: @unchecked Sendable {
             p.audio = UdpSender.open(kind: .audio, ip: r.address, port: port, interfaceIndex: r.interfaceIndex,
                                      dscp: 48, seal: seal)
             if p.audio == nil { throw EngineError.socket }
+            // A member that joins later gets copies only when the group has them and it reads them.
+            if redundant, caps.audioRed { p.audio?.sendCopies(frameMs: frameMs) }
         }
         log("group: \(r.name) ready (\(p.role.rawValue))")
     }
@@ -502,6 +538,9 @@ public final class GroupSession: @unchecked Sendable {
         }
         do {
             try await connect(p, k)
+            if soundOnly, let sound, p.caps?.audio.contains(sound) == false {
+                throw EngineError.refused("\(r.name) cannot play this group's sound (\(sound))")
+            }
             if member.role.video, let plan, p.caps?.canDecode(plan.codec) == false {
                 throw EngineError.refused("\(r.name) cannot decode \(plan.codec == .hevc ? "HEVC" : "H.264"), " +
                                           "the picture of this group")
@@ -626,7 +665,8 @@ public final class GroupSession: @unchecked Sendable {
             }
         }
         if !live(\.audio).isEmpty {
-            guard let audio = OpusAudio(bitrate: options.audioBps, frameMs: options.audioFrameMs) else {
+            guard let audio = OpusAudio(bitrate: options.audioBps, frameMs: options.audioFrameMs,
+                                        pcm: sound == OpusAudio.pcmCodec) else {
                 throw EngineError.socket
             }
             self.audio = audio
@@ -636,7 +676,9 @@ public final class GroupSession: @unchecked Sendable {
                 let head = self.needHead.take()
                 let bytes = [UInt8](data)
                 for tx in self.audioSenders(head: head) {
-                    if head { tx.send(frame: [UInt8](audio.head), flags: .config, ptsUS: self.relativeUS(pts), hostLat: 0) }
+                    if head && audio.needsHead {
+                        tx.send(frame: [UInt8](audio.head), flags: .config, ptsUS: self.relativeUS(pts), hostLat: 0)
+                    }
                     tx.send(frame: bytes, flags: [], ptsUS: self.relativeUS(pts), hostLat: self.hostLatency(pts))
                 }
             }
