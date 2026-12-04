@@ -93,7 +93,7 @@ let package = Package(
                     dependencies: ["LuchProto", "LuchNet", "LuchMedia", "LuchEngine", "LuchCast", "LuchLocal",
                                    "LuchPresent", "LuchFind", "LuchTV", "LuchWeb", "LuchReport", "LuchReceive",
                                    "LuchCrash", "LuchCrashProbe", "LuchUpdate", "LuchApp", "LuchPlayout", "LuchAudio",
-                                   "COpus", "LuchWays", "LuchGallery"],
+                                   "COpus", "LuchWays", "LuchGallery", "LuchReceiveUI"],
                     path: "Tests/LuchTests"),
     ]
 )

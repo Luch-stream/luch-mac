@@ -13,7 +13,7 @@ public final class PanelPrompt: ReceiverPrompt, @unchecked Sendable {
     {
         let panel = PairPanelBox()
         DispatchQueue.main.async {
-            MainActor.assumeIsolated { panel.show(question, answer: answer) }
+            MainActor.assumeIsolated { PairPanels.show(panel, question, answer: answer) }
         }
         return {
             DispatchQueue.main.async {
@@ -28,6 +28,35 @@ public final class PanelPrompt: ReceiverPrompt, @unchecked Sendable {
     }
 }
 
+/// The question panels up now: at most one, kept here (not by whoever asked) until it is off the screen. A new
+/// question takes the one before down, closed without an answer; a panel nobody took down goes by itself after
+/// `longest`, as no question here waits that long (PROTOCOL.md 3a: a minute for Allow, two for the code).
+@MainActor
+enum PairPanels {
+    static let longest: TimeInterval = 180
+    private(set) static var up: PairPanelBox?
+
+    static func show(_ box: PairPanelBox, _ question: PromptQuestion,
+                     answer: @escaping @Sendable (PromptAnswer) -> Void)
+    {
+        if let old = up, old !== box { old.dismiss() }
+        guard box.show(question, answer: answer) else { return }
+        up = box
+        DispatchQueue.main.asyncAfter(deadline: .now() + longest) { [weak box] in
+            MainActor.assumeIsolated { box?.dismiss() }
+        }
+    }
+
+    /// `box` is off the screen: it is let go, though not before AppKit is done with its window (this may be called
+    /// from inside the window's own close).
+    static func taken(_ box: PairPanelBox) {
+        guard up === box else { return }
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated { if up === box { up = nil } }
+        }
+    }
+}
+
 /// One question's panel; made and closed on the main thread.
 final class PairPanelBox: NSObject, NSWindowDelegate, @unchecked Sendable {
     private var window: NSPanel?
@@ -35,9 +64,10 @@ final class PairPanelBox: NSObject, NSWindowDelegate, @unchecked Sendable {
     /// Taken down before it was put up: it is never shown.
     private var closed = false
 
+    /// Puts the panel up; false when it was taken down already.
     @MainActor
-    func show(_ question: PromptQuestion, answer: @escaping @Sendable (PromptAnswer) -> Void) {
-        guard !closed else { return }
+    func show(_ question: PromptQuestion, answer: @escaping @Sendable (PromptAnswer) -> Void) -> Bool {
+        guard !closed else { return false }
         self.answer = answer
         let title: String
         let detail: String
@@ -108,6 +138,8 @@ final class PairPanelBox: NSObject, NSWindowDelegate, @unchecked Sendable {
         panel.setContentSize(stack.fittingSize)
         panel.level = .floating
         panel.isReleasedWhenClosed = false
+        // Taken down at once, with no fade: nothing of it is left to finish later.
+        panel.animationBehavior = .none
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.delegate = self
@@ -115,7 +147,11 @@ final class PairPanelBox: NSObject, NSWindowDelegate, @unchecked Sendable {
         window = panel
         panel.orderFrontRegardless()
         NSApp.requestUserAttention(.informationalRequest)
+        return true
     }
+
+    /// Visible, for tests.
+    @MainActor var isUp: Bool { window?.isVisible ?? false }
 
     @MainActor @objc private func pressed(_ sender: NSButton) {
         finish(sender.tag == 1 ? .allow : .deny)
@@ -133,6 +169,12 @@ final class PairPanelBox: NSObject, NSWindowDelegate, @unchecked Sendable {
         close()
     }
 
+    /// Takes it down, telling whoever asked that it was closed without an answer (another question took its place,
+    /// or nobody took it down in time).
+    @MainActor func dismiss() {
+        finish(.dismissed)
+    }
+
     /// Takes it down without an answer (the receiver is done with the question).
     @MainActor func close() {
         closed = true
@@ -141,5 +183,6 @@ final class PairPanelBox: NSObject, NSWindowDelegate, @unchecked Sendable {
         window = nil
         w?.delegate = nil
         w?.orderOut(nil)
+        PairPanels.taken(self)
     }
 }

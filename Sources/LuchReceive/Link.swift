@@ -111,6 +111,8 @@ enum Arrival: @unchecked Sendable {
     case timeout
     /// The sender left, or sent a line too long.
     case gone
+    /// The same sender asked again on another connection: the question up for this one is over.
+    case replaced
 }
 
 final class Inbox: @unchecked Sendable {

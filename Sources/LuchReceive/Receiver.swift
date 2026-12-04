@@ -200,6 +200,9 @@ final class ControlServer: @unchecked Sendable {
     private var session: VideoSession?
     private var audio: AudioSink?
     private var current: Control?
+    /// The pairing asked about here now: the sender's key and its connection's inbox, so that the same sender asking
+    /// again (its app restarted, its connection lost) takes the question over instead of being told to wait.
+    private var pairingUp: (fp: String, inbox: Inbox)?
     private var statsThread: Thread?
     private var idleSeconds = 0
     private var lastMessageAt = Date()
@@ -381,6 +384,12 @@ final class ControlServer: @unchecked Sendable {
             sec_protocol_options_set_verify_block(sec, { _, _, complete in complete(true) }, queue)
             let tcp = NWProtocolTCP.Options()
             tcp.noDelay = true
+            // A sender that vanished without a word (its Wi-Fi gone, its phone asleep) is noticed in half a minute,
+            // not when a question here times out: its pairing code does not stay up for it.
+            tcp.enableKeepalive = true
+            tcp.keepaliveIdle = 10
+            tcp.keepaliveInterval = 5
+            tcp.keepaliveCount = 3
             let params = NWParameters(tls: tls, tcp: tcp)
             params.allowLocalEndpointReuse = true
             // IPv4, as the plain port and the media: the media is taken only from the control connection's family.
@@ -468,6 +477,8 @@ final class ControlServer: @unchecked Sendable {
                 }
             case .answer(let answer):
                 if !answered(answer, control) { break loop }
+            case .replaced:
+                break  // only a pairing waits for it; this connection is past that
             case .message(let object):
                 if !handle(object, control, inbox) { break loop }
             }
@@ -757,8 +768,20 @@ final class ControlServer: @unchecked Sendable {
         let ip = control.address
         let sender = control.senderName ?? ip
         let gate = trust.gate
-        let now = Gate.now()
-        switch gate.check(fp: fp, address: ip, now: now, repair: repair) {
+        var now = Gate.now()
+        var verdict = gate.check(fp: fp, address: ip, now: now, repair: repair)
+        if verdict == .busy, let old = state.withLock({ pairingUp }), old.fp == fp {
+            // This sender's own question is up from an earlier connection: that one ends, this one asks.
+            log("viewer: pairing from \(sender) \(ip): asked again, the earlier question goes")
+            old.inbox.post(.replaced)
+            let until = Date().addingTimeInterval(3)
+            while verdict == .busy, Date() < until {
+                usleep(20_000)
+                now = Gate.now()
+                verdict = gate.check(fp: fp, address: ip, now: now, repair: repair)
+            }
+        }
+        switch verdict {
         case .paired:
             return true
         case .banned:
@@ -772,10 +795,12 @@ final class ControlServer: @unchecked Sendable {
         case .prompt:
             break
         }
+        state.withLock { pairingUp = (fp, inbox) }
         let ended = Flag()
-        let endPrompt = {
+        let endPrompt = { [weak self] in
             if !ended.isSet {
                 ended.set()
+                self?.state.withLock { if self?.pairingUp?.inbox === inbox { self?.pairingUp = nil } }
                 gate.promptEnded()
             }
         }
@@ -861,7 +886,7 @@ final class ControlServer: @unchecked Sendable {
             case .message(let m):
                 if m["t"] as? String == "ping" { control.send(["t": "pong", "n": m["n"] ?? 0]) }
                 if m["t"] as? String == "bye" { return nil }
-            case .timeout, .gone:
+            case .timeout, .gone, .replaced:
                 return nil
             }
         }
@@ -949,6 +974,9 @@ final class ControlServer: @unchecked Sendable {
             case .timeout:
                 return .timeout
             case .gone:
+                return .gone
+            case .replaced:
+                log("viewer: pairing: the sender asked again on another connection")
                 return .gone
             }
         }

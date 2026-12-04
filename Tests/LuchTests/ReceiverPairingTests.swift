@@ -198,6 +198,66 @@ final class ReceiverPairingTests: XCTestCase {
         }
     }
 
+    /// Waits up to five seconds for `cond`.
+    func eventually(_ cond: () -> Bool) -> Bool {
+        let until = Date().addingTimeInterval(5)
+        while Date() < until {
+            if cond() { return true }
+            usleep(20_000)
+        }
+        return cond()
+    }
+
+    /// The code is up and the person on the sender gives up (closes the code window there): the code here goes at
+    /// once, not when it times out two minutes later.
+    func testTheCodeGoesWhenTheSenderGivesUp() throws {
+        XCTAssertThrowsError(try offMain { try runBlocking { try await self.connector.open(self.target, hello: self.hello) } })
+        XCTAssertNotNil(prompt.code())
+        XCTAssertEqual(prompt.takenDown, 0)
+        try offMain { try runBlocking { await self.connector.cancelPairing(self.rx.id) } }
+        XCTAssertTrue(eventually { self.prompt.takenDown == 1 }, "the code is taken down here")
+        XCTAssertEqual(waitFor("failed"), "failed")
+        XCTAssertTrue(rx.paired.isEmpty)
+        // And the next try asks again at once, not told to wait for a question that is over.
+        XCTAssertThrowsError(try offMain { try runBlocking { try await self.connector.open(self.target, hello: self.hello) } }) { e in
+            guard case ConnectError.pairingNeeded = e else { return XCTFail("\(e)") }
+        }
+        XCTAssertEqual(prompt.questions.count, 2)
+    }
+
+    /// The same sender asks again while its code is up (its app restarted and forgot it was pairing): its earlier
+    /// question goes and the new one is asked, one question up at a time, and the new code pairs.
+    func testTheSameSenderAskingAgainReplacesItsQuestion() throws {
+        XCTAssertThrowsError(try offMain { try runBlocking { try await self.connector.open(self.target, hello: self.hello) } })
+        let first = try XCTUnwrap(prompt.code())
+        // Another connector with the same key: what the restarted app is.
+        let again = Connector(dir: connector.dir, certificate: { self.me })
+        XCTAssertThrowsError(try offMain { try runBlocking { try await again.open(self.target, hello: self.hello) } }) { e in
+            guard case ConnectError.pairingNeeded = e else { return XCTFail("not asked again: \(e)") }
+        }
+        XCTAssertTrue(eventually { self.prompt.questions.count == 2 })
+        XCTAssertGreaterThanOrEqual(prompt.takenDown, 1, "the first code was taken down")
+        let second = try XCTUnwrap(prompt.code())
+        XCTAssertEqual(try offMain { try runBlocking { try await again.pair(self.rx.id, code: second) } }, "Test Mac")
+        XCTAssertEqual(rx.paired.map(\.fp), [PairCheck.hex(me.fp)])
+        _ = first
+    }
+
+    /// Another sender, while a code is up for the first, is still told to wait: it does not take the question over.
+    func testAnotherSenderDoesNotReplaceTheQuestionUp() throws {
+        XCTAssertThrowsError(try offMain { try runBlocking { try await self.connector.open(self.target, hello: self.hello) } })
+        XCTAssertNotNil(prompt.code())
+        let otherDir = try tempDir()
+        let other = try SenderCertificate.load(dir: otherDir)
+        let stranger = Connector(dir: otherDir, certificate: { other })
+        let theirs = HelloPayload(app: "test", id: "mac-2", name: "Other", v: 0, want: ["mirror"])
+        XCTAssertThrowsError(try offMain { try runBlocking { try await stranger.open(self.target, hello: theirs) } }) { e in
+            if case ConnectError.pairingNeeded = e { XCTFail("asked about while another question is up") }
+        }
+        XCTAssertEqual(prompt.questions.count, 1)
+        XCTAssertEqual(prompt.takenDown, 0)
+    }
+
     // MARK: - sealed media
 
     /// Paired, the Mac's sender mirrors to the Mac's receiver over TLS: the key comes in `ready`, the sender seals

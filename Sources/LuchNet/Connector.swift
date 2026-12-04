@@ -57,6 +57,8 @@ public final class Connector: @unchecked Sendable {
     nonisolated(unsafe) private var states: [String: [String: Any]] = [:]
     /// Receivers waiting for their code, by id.
     nonisolated(unsafe) private var waiting: [String: CodeSlot] = [:]
+    /// The connection each of those pairings holds, by id, so that the person here can end it.
+    nonisolated(unsafe) private var pairingChannels: [String: AsyncControlChannel] = [:]
 
     /// Pairing with a receiver moved on (id, state as in `pairing`): "allow", "code", "paired" or "failed". Called on
     /// any thread; the app shows the code window from it, as GNOME does from luchd's PairChanged.
@@ -148,7 +150,10 @@ public final class Connector: @unchecked Sendable {
             guard let me, let theirs else { throw ConnectError.failed("pairing asked for without TLS") }
             let slot = CodeSlot()
             let state = Self.state(first, name: r.name)
-            withLock { waiting[r.id] = slot }
+            withLock {
+                waiting[r.id] = slot
+                pairingChannels[r.id] = ctl
+            }
             changed(r.id, state)
             Task { [self] in
                 await pairing(r, ctl, first: first, me: me.fp, theirs: theirs, slot: slot)
@@ -191,6 +196,15 @@ public final class Connector: @unchecked Sendable {
         }
     }
 
+    /// The person here gave up pairing with `id` (closed the code window): the receiver is told at once, so its code
+    /// does not stay up on its screen until it times out. Nothing when no pairing with it is going on.
+    public func cancelPairing(_ id: String) async {
+        let (slot, ctl) = withLock { (waiting[id], pairingChannels[id]) }
+        guard let slot else { return }
+        await slot.cancel()
+        await ctl?.bye()
+    }
+
     /// The receivers this Mac is paired with: {id, name, fp, paired (unix time)}, by name.
     public func paired() -> [[String: Any]] {
         Pins.all(dir: dir).map { id, v in v.merging(["id": id]) { $1 } }
@@ -218,7 +232,10 @@ public final class Connector: @unchecked Sendable {
         let name = r.name
         let result = await pairingSteps(r, ctl, msg: first, me: me, theirs: theirs, slot: slot, name: name,
                                         deadline: Date().addingTimeInterval(130))
-        withLock { waiting[r.id] = nil }
+        withLock {
+            waiting[r.id] = nil
+            pairingChannels[r.id] = nil
+        }
         switch result {
         case let .success(name):
             do {
@@ -267,6 +284,10 @@ public final class Connector: @unchecked Sendable {
                     return .failure(PairFailure(Pairing.explain(.refused(refusal.reason ?? "refused",
                                                                      refusal.retry_s ?? 0), tv: name)))
                 }
+                if await slot.isCancelled {
+                    await ctl.closeChannel("pairing cancelled")
+                    return .failure(PairFailure("pairing with \(name) cancelled"))
+                }
                 if await ctl.isClosed {
                     return .failure(PairFailure(Pairing.explain(.refused("refused", 0), tv: name)))
                 }
@@ -312,8 +333,14 @@ struct PairFailure: Error, CustomStringConvertible, Sendable {
 actor CodeSlot {
     private var typed: [UInt8]?
     private var result: Result<String, PairFailure>?
+    private(set) var isCancelled = false
 
     var code: [UInt8]? { typed }
+
+    /// The person here gave up: no code is coming.
+    func cancel() {
+        isCancelled = true
+    }
 
     /// Hands the code over and waits for the outcome; nil when none came in time.
     func enter(_ code: [UInt8], wait: TimeInterval) async -> Result<String, PairFailure>? {
