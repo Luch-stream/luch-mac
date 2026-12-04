@@ -109,6 +109,39 @@ final class PlayoutUnitTests: XCTestCase {
         XCTAssertLessThan(worst, 0.01, "within 1 % of full scale, in the made-up frame and the next")
     }
 
+    /// luch-latency's click and gap detector (Sim.clicksAndGaps): silence cut in at once is a gap with clicks at its
+    /// edges; the same faded out and in over 5 ms is a soft gap with none, and a fade of 1 ms none either. A phase
+    /// jump of 0.3 rad at once is a click, the same jump over a cross-fade of 5 ms is not.
+    func testACutIsAClickAndAFadeIsASoftGap() {
+        let w = 2 * Double.pi * 997 / 48_000
+        func sine(_ n: Int, jump: (Int) -> Double = { _ in 0 }) -> [Float] {
+            (0..<n).map { Float(0.5 * sin(w * Double($0) + jump($0))) }
+        }
+        var cut = sine(48_000 * 4)
+        for i in 96_010..<96_970 { cut[i] = 0 }
+        var r = Sim.analyse(cut)
+        XCTAssertEqual(r.clicks.count, 2)
+        XCTAssertEqual(r.gaps.count, 1)
+        XCTAssertEqual(r.softGaps, 0)
+        for fade in [240, 48] {
+            var x = sine(48_000 * 4)
+            let (a, b) = (96_010, 96_010 + 2 * fade + 480)
+            for i in 0..<(b - a) {
+                let g = i < fade ? 1 - Double(i) / Double(fade)
+                    : i >= b - a - fade ? Double(i - (b - a - fade)) / Double(fade) : 0
+                x[a + i] *= Float(g)
+            }
+            r = Sim.analyse(x)
+            XCTAssertEqual(r.clicks.count, 0, "\(fade)")
+            XCTAssertEqual(r.gaps.count, 1, "\(fade)")
+            XCTAssertEqual(r.softGaps, 1, "\(fade)")
+        }
+        r = Sim.analyse(sine(48_000 * 3) { $0 < 96_013 ? 0 : 0.3 })
+        XCTAssertEqual(r.clicks.count, 1, "a phase jump at once")
+        r = Sim.analyse(sine(48_000 * 3) { 0.3 * min(1, max(0, Double($0 - 96_013) / 240)) })
+        XCTAssertEqual(r.clicks.count, 0, "the same jump over a cross-fade")
+    }
+
     /// The audio thread: an empty ring ramps down from the last sample (no step) and the sound fades back in.
     func testAnEmptyRingFadesInsteadOfClicking() {
         let playout = Playout(codec: PcmCodec())

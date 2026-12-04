@@ -1,7 +1,8 @@
 // A network and an audio device in simulated time, for the playout's tests: a sender playing a 997 Hz tone on a clock
 // of its own, packets delayed (Pareto), lost, held in bursts and overtaken, and a device pulling fixed cycles off the
 // receiver. All offline: nothing is played on this Mac. The detector is the one the research asks for: 1 ms blocks,
-// a phase jump over 0.05 rad or a dip over 1 dB is a discontinuity; THD+N over the whole run.
+// a phase jump over 0.05 rad or a dip over 1 dB is a discontinuity; THD+N over the whole run. Beside it, luch-latency's
+// (tone.rs): a click is a step off the tone's own course, a gap the tone 20 dB down, soft when no click is at its edges.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import COpus
 import CoreMedia
@@ -62,6 +63,9 @@ struct Scenario {
     /// Stalls of a Wi-Fi link, as a Mac's showed them: until `until` seconds in, every 5 to 20 s nothing gets through
     /// for 80 to 250 ms (seeded), and what was held back comes at its end in a burst, in order, 50 µs apart.
     var stalls: (until: Double, seed: UInt64)?
+    /// A Mac's Wi-Fi as real runs showed it (seeded; nil: none): nothing through for 40 to 80 ms every 0.3 to 1.2 s,
+    /// for 150 to 250 ms every 10 to 20 s, what was held back coming at the end in a burst (luch-recv's `Net::wifi`).
+    var wifi: UInt64?
 }
 
 struct Packet {
@@ -88,8 +92,26 @@ extension SimReceiver {
     func tick(now: Double) {}
 }
 
+/// A click: a sample the tone's own course does not lead to, where (seconds into what was analysed) and how big a
+/// step (dB of the tone).
+struct Click {
+    var at: Double
+    var db: Double
+}
+
+/// A gap: the tone 20 dB or more down, from `at` for `ms`; soft when no click is at its edges.
+struct Gap {
+    var at: Double
+    var ms: Double
+    var soft: Bool
+}
+
 struct SimResult {
     var discontinuities = 0
+    var clicks: [Click] = []
+    var gaps: [Gap] = []
+    /// The biggest step off the tone's course, dB of the tone.
+    var worstStepDb = -200.0
     /// Where each discontinuity starts, in 1 ms blocks from the start, and what it is: the phase jump (rad) and the
     /// level against the median (dB) of its first block.
     var events: [(block: Int, jump: Double, db: Double)] = []
@@ -100,9 +122,12 @@ struct SimResult {
     var latencyLastMs = 0.0
     var stats: Playout.Stats?
 
+    var softGaps: Int { gaps.filter(\.soft).count }
+
     var line: String {
-        String(format: "disc %4d  THD+N %6.1f dB  latency p50 %6.1f p99 %6.1f max %6.1f end %6.1f ms",
-               discontinuities, thdnDb, latencyP50Ms, latencyP99Ms, latencyMaxMs, latencyLastMs)
+        String(format: "disc %4d  clicks %3d  gaps %3d (%3d soft, %5.0f ms)  THD+N %6.1f dB  latency p50 %6.1f p99 " +
+               "%6.1f max %6.1f end %6.1f ms", discontinuities, clicks.count, gaps.count, softGaps,
+               gaps.map(\.ms).reduce(0, +), thdnDb, latencyP50Ms, latencyP99Ms, latencyMaxMs, latencyLastMs)
     }
 }
 
@@ -172,11 +197,31 @@ enum Sim {
         }
     }
 
+    /// `Scenario.wifi`'s stalls over `seconds`, seconds.
+    static func wifi(seconds: Double, seed: UInt64) -> [(from: Double, to: Double)] {
+        var rng = SimRandom(state: seed)
+        var out: [(from: Double, to: Double)] = []
+        var t = 0.0, long = 10 * rng.uniform()
+        while t < seconds {
+            let length: Double
+            if t >= long {
+                long = t + 10 + 10 * rng.uniform()
+                length = 0.15 + 0.1 * rng.uniform()
+            } else {
+                length = 0.04 + 0.04 * rng.uniform()
+            }
+            if t > 0 { out.append((t, t + length)) }
+            t += length + 0.3 + 0.9 * rng.uniform()
+        }
+        return out
+    }
+
     /// The network: when each packet arrives (nil: lost).
     static func network(_ packets: [Packet], _ s: Scenario) -> [(Packet, Double)] {
         var rng = SimRandom(state: s.seed)
         var arrivals: [(Packet, Double)] = []
-        let stalls = s.stalls.map { Self.stalls(until: $0.until, seed: $0.seed) } ?? []
+        let stalls = ((s.stalls.map { Self.stalls(until: $0.until, seed: $0.seed) } ?? [])
+            + (s.wifi.map { Self.wifi(seconds: s.seconds, seed: $0) } ?? [])).sorted { $0.from < $1.from }
         var burst = 0
         for p in packets {
             if !p.config, rng.uniform() < s.loss { continue }
@@ -267,6 +312,10 @@ enum Sim {
             watch?(tick)
             tick += cycle
         }
+        // `LUCH_SIM_DUMP=file`: what was played, raw 32-bit floats, left channel (the last run's, when several).
+        if let path = ProcessInfo.processInfo.environment["LUCH_SIM_DUMP"] {
+            out.withUnsafeBytes { try? Data($0).write(to: URL(fileURLWithPath: path)) }
+        }
         // The first second (the start) and the last 0.6 s (the run's end, sound still in flight) are not judged.
         var r = out.count > Int(rate * 2) ? analyse(Array(out[Int(rate)..<(out.count - Int(rate * 0.6))])) : SimResult()
         let sorted = latencies.sorted()
@@ -332,7 +381,58 @@ enum Sim {
         r.discontinuities = events
         r.events = where_
         r.thdnDb = 10 * log10(max(1e-20, residual) / max(1e-20, total))
+        (r.clicks, r.gaps, r.worstStepDb) = clicksAndGaps(x, tone: tone, level: reference)
         return r
+    }
+
+    /// luch-latency's clicks and gaps (tone.rs, Linux e7fec23d). What is heard as a click is a step: a sample that the
+    /// tone's own course does not lead to. A sine of the tone's frequency, whatever its level or phase, has x[n+1] =
+    /// 2 cos ω x[n] − x[n−1]; what is left is the step. A fade of 5 ms leaves −59 dB of the tone, one of 1 ms −45 dB,
+    /// a phase jumping 0.05 rad at once up to −26 dB, a sample cut at once −18 dB: above −30 dB is a click (those within
+    /// 10 ms of each other one). A gap is 1 ms blocks whose RMS is 20 dB or more under the tone's (an underrun's fade,
+    /// its silence and the fade back); it is soft when no click is within 5 ms of either edge. `level`: the tone's
+    /// amplitude.
+    static func clicksAndGaps(_ x: [Float], tone: Double = Sim.tone, level: Double)
+        -> (clicks: [Click], gaps: [Gap], worstStepDb: Double) {
+        let c = 2 * cos(2 * Double.pi * tone / rate)
+        var clicks: [Click] = []
+        var worst = 0.0
+        var last: Int?
+        let near = Int(rate) / 100
+        if x.count > 2 {
+            for n in 1..<(x.count - 1) {
+                let e = abs(Double(x[n + 1]) - c * Double(x[n]) + Double(x[n - 1])) / level
+                worst = max(worst, e)
+                guard e > 0.03 else { continue }
+                if let l = last, n - l < near, !clicks.isEmpty {
+                    clicks[clicks.count - 1].db = max(clicks[clicks.count - 1].db, 20 * log10(e))
+                } else {
+                    clicks.append(Click(at: Double(n) / rate, db: 20 * log10(e)))
+                }
+                last = n
+            }
+        }
+        var gaps: [Gap] = []
+        let block = Int(rate) / 1000
+        let quiet = level / 2.0.squareRoot() * 0.1
+        var from: Int?
+        var b = 0
+        while b + block <= x.count {
+            var sum = 0.0
+            for i in b..<(b + block) { sum += Double(x[i]) * Double(x[i]) }
+            let low = (sum / Double(block)).squareRoot() < quiet
+            if low, from == nil { from = b }
+            if !low, let f = from {
+                gaps.append(Gap(at: Double(f) / rate, ms: Double(b - f) * 1000 / rate, soft: true))
+                from = nil
+            }
+            b += block
+        }
+        for i in gaps.indices {
+            let end = gaps[i].at + gaps[i].ms / 1000
+            gaps[i].soft = !clicks.contains { abs($0.at - gaps[i].at) < 0.005 || abs($0.at - end) < 0.005 }
+        }
+        return (clicks, gaps, 20 * log10(max(1e-9, worst)))
     }
 
     private static func solve3(_ a: [[Double]], _ b: [Double]) -> [Double] {
