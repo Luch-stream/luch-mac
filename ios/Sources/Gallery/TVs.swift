@@ -25,7 +25,15 @@ final class TVs {
     private(set) var chosenID: String? = UserDefaults.standard.string(forKey: "gallery.tv")
     private(set) var session: CastSession?
     private(set) var connecting = false
-    var pairing: Pairing?
+    /// The TV asking for its code now; the code sheet is up while it is set. Set to nil (the sheet closed) while that
+    /// pairing still goes on, the TV is told at once and takes its code down.
+    var pairing: Pairing? {
+        didSet {
+            if let old = oldValue, pairing?.id != old.id {
+                Task { await Connector.shared.cancelPairing(old.id) }
+            }
+        }
+    }
     /// The last thing that went wrong, in words, for a banner.
     var problem: String?
 
@@ -151,17 +159,19 @@ final class TVs {
     }()
 }
 
-/// Debug-only: `-luchFakeTV 127.0.0.1:47999` puts one receiver on loopback in the list (a test receiver on this Mac,
+/// Debug-only: `-luchFakeTV 127.0.0.1:47999` (or `127.0.0.1:47999:47998` with a TLS port, to pair) puts one receiver on loopback in the list (a test receiver on this Mac,
 /// for the simulator), and the app then neither announces itself nor looks for others.
 enum GalleryDebug {
     static let fakeTV: Receiver? = {
         #if DEBUG
         let args = ProcessInfo.processInfo.arguments
         guard let i = args.firstIndex(of: "-luchFakeTV"), i + 1 < args.count else { return nil }
+        // host:port, or host:port:tls for a test receiver that pairs (its TLS port).
         let parts = args[i + 1].split(separator: ":")
-        guard parts.count == 2, let port = UInt16(parts[1]) else { return nil }
+        guard parts.count == 2 || parts.count == 3, let port = UInt16(parts[1]) else { return nil }
+        let tls = parts.count == 3 ? UInt16(parts[2]) ?? 0 : 0
         return Receiver(id: "fake-tv", name: "Living room TV", model: "Luch", address: String(parts[0]),
-                        interfaceName: "lo0", interfaceIndex: 0, port: port, service: "Living room TV")
+                        interfaceName: "lo0", interfaceIndex: 0, port: port, service: "Living room TV", tlsPort: tls)
         #else
         return nil
         #endif
