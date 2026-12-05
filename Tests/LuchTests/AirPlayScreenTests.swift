@@ -211,6 +211,25 @@ final class AirPlayScreenTests: XCTestCase {
         XCTAssertTrue((9000...10100).contains(peak ?? 0), "peak \(peak ?? 0)")
     }
 
+    /// A speaker's realtime stream numbers its nonces by packet, not by the 16-bit sequence number that comes round
+    /// after 65536 packets under the same key; the nonce rides in the packet's tail and the packet opens with it.
+    func testRealtimeSoundNoncesArePacketCounters() throws {
+        let key = [UInt8](repeating: 7, count: 32)
+        var sent: [[UInt8]] = []
+        let out = AirPlaySoundOut(kind: .realtime(delayMs: 200), key: key, clock: AirPlayRTP.Clock(), resample: false,
+                                  ssrc: 9, send: { sent.append($0) }, sendSync: { _ in })
+        out.take([UInt8](repeating: 1, count: 3 * AirPlayRTP.payload), us: hostMicros() + 2_000_000)
+        XCTAssertEqual(sent.count, 3)
+        let seq0 = AirPlayRTP.u16(sent[0], 2)
+        for (n, p) in sent.enumerated() {
+            XCTAssertEqual(Array(p.suffix(8)), HAP.le(UInt64(n)))
+            XCTAssertEqual(AirPlayRTP.u16(p, 2), seq0 &+ UInt16(n))
+            XCTAssertEqual(try AirPlayRTP.open(p, key: key), [UInt8](repeating: 1, count: AirPlayRTP.payload))
+        }
+        XCTAssertEqual(out.answer([0x80, 0xd5, 0, 1] + AirPlayRTP.be16(seq0 &+ 1) + [0, 1]).first.map { Array($0.suffix(8)) },
+                       HAP.le(1), "a resent packet is the same bytes")
+    }
+
     static let alacFrame = 
         "200012000002c1a8000001a881fffba901fff5a981ffefaa01ffe9aa81ffe3ab01ffddab81ffd7ac01ffd1ac81ffcbad01ff" +
         "c5ad81ffbfae01ffb9ae81ffb3af01ffadaf81ffa7b001ffa1b081ff9bb101ff95b181ff8fb201ff89b281ff83b301ff7db3" +

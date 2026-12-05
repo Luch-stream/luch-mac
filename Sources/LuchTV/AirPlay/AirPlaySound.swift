@@ -5,8 +5,9 @@
 // - a mirroring session's sound (screen.rs `SoundOut`, tvpipe §8): SSRC 0, sequence numbers from 1, RTP times from
 //   352, the nonce a packet counter, syncs with flags 4 naming the newest frame less the lead;
 // - a realtime stream to a speaker (session.rs `Media`, type 96): a random SSRC, sequence and RTP start, the first
-//   packet marked, the nonce the sequence number (a resent packet is the same bytes), syncs with flags 7 naming when
-//   the newest frame plays: when it was heard plus the delay.
+//   packet marked, the nonce a packet counter as well (the 16-bit sequence number would come round to a nonce already
+//   used under the same key after 65536 packets; the nonce travels in the packet's tail, and a resent packet is the
+//   same bytes), syncs with flags 7 naming when the newest frame plays: when it was heard plus the delay.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import AVFAudio
 import Foundation
@@ -147,7 +148,7 @@ final class AirPlaySoundOut {
             case .realtime:
                 let h = AirPlayRTP.header(first: mark, seq: seq, time: time, ssrc: ssrc)
                 mark = false
-                p = AirPlayRTP.sealed(h, chunk, key: key, n: UInt64(seq))
+                p = AirPlayRTP.sealed(h, chunk, key: key, n: packets)
             }
             send(p)
             kept.append((seq, p))
