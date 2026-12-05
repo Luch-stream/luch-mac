@@ -154,3 +154,23 @@ enum AirPlayRTP {
         }
     }
 }
+
+/// Answers the device's timing requests while a session is set up (an LG TV answers no `SETUP` until its clock is
+/// answered); `stop()` once the session's own thread reads them.
+final class AirPlayEarlyClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var running = true
+
+    init(_ timing: UDPSocket, _ clock: AirPlayRTP.Clock) {
+        Thread.detachNewThread { [self] in
+            while lock.withLock({ running }) {
+                guard let (req, from) = timing.recvFrom(timeout: 0.1) else { continue }
+                if let reply = AirPlayRTP.timingReply(req, received: clock.now(), now: clock.now()) {
+                    timing.send(reply, to: from)
+                }
+            }
+        }
+    }
+
+    func stop() { lock.withLock { running = false } }
+}

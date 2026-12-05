@@ -162,6 +162,22 @@ final class AirPlaySessionTests: XCTestCase {
         }
     }
 
+    func testATVThatAsksTheTimeDuringTheSetupGetsIt() throws {
+        let tv = try FakeAppleTV(.init(clockFirst: true))
+        defer { tv.stop() }
+        let m = try AirPlayMirror.start(try AirPlayLink.open(tv.target(), pairing: nil),
+                                        options: .init(latency: "normal", audio: true))
+        m.stop()
+    }
+
+    func testASpeakerThatAsksTheTimeDuringTheSetupGetsIt() throws {
+        let sp = try FakeAppleTV(.init(tv: false, clockFirst: true))
+        defer { sp.stop() }
+        let s = try AirPlaySpeaker.start(try AirPlayLink.open(sp.target(name: "Kitchen"), pairing: nil), delayMs: 300,
+                                         resample: false)
+        s.stop()
+    }
+
     func testSpeakerPlaysTheSoundAlone() throws {
         let sp = try FakeAppleTV(.init(tv: false))
         defer { sp.stop() }

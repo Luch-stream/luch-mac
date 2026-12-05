@@ -33,7 +33,7 @@ public final class AirPlaySpeaker: MirrorLink, @unchecked Sendable {
     private let timing: UDPSocket
     private let theirControl: SockAddr
     private var events: AirPlayEvents?
-    private let clock = AirPlayRTP.Clock()
+    private let clock: AirPlayRTP.Clock
     private let lock = NSLock()
     private var end: ((String) -> Void)?
     private var ended: (reason: String, detail: String)?
@@ -61,6 +61,10 @@ public final class AirPlaySpeaker: MirrorLink, @unchecked Sendable {
         guard AirPlayDNS.has(link.features, AirPlayDNS.audio) else { throw AirPlayFail.other("it plays no sound sent to it") }
         let local = c.local.host
         timing = try UDPSocket(host: local, tos: 48 << 2, interface: t.interface)
+        clock = AirPlayRTP.Clock()
+        // An LG TV asks our time during the setup and answers no SETUP until it has it.
+        let early = AirPlayEarlyClock(timing, clock)
+        defer { early.stop() }
         control = try UDPSocket(host: local, tos: 48 << 2, interface: t.interface)
         data = try UDPSocket(host: local, tos: 48 << 2, interface: t.interface)
         let shk = HAP.random(32)

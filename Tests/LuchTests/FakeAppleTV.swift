@@ -24,6 +24,8 @@ final class FakeAppleTV: @unchecked Sendable {
         /// A TV (screen, links, photos, sound) or a speaker (sound only).
         var tv = true
         var mediaFirst = false
+        /// An LG TV: answers the sound's SETUP only once its timing request is answered.
+        var clockFirst = false
         /// Drop this sound packet (by its index) once and ask for it again.
         var lose: Int? = 5
         /// Takes `PUT /photo` (feature 1).
@@ -257,6 +259,11 @@ final class FakeAppleTV: @unchecked Sendable {
                         ?? PL.int(PL.dict(PL.dict(st?["streamConnections"])?["streamConnectionTypeRTCP"])?["streamConnectionKeyPort"])
                         ?? 0)
                     log.with { $0.setupStream = p }
+                    if cfg.clockFirst {
+                        let ask = try! UDPSocket(host: "127.0.0.1")
+                        ask.send([0x80, 0xd2] + [UInt8](repeating: 0, count: 30), to: SockAddr(host: "127.0.0.1", port: theirTiming))
+                        if ask.recvFrom(timeout: 2) == nil { return (500, [], nil) }
+                    }
                     var answer: [String: Any] = [:]
                     if let tp = PL.int(p["timingPort"]) {
                         for k in ["deviceID", "sessionUUID", "timingProtocol", "isScreenMirroringSession"] {

@@ -77,7 +77,7 @@ public final class AirPlayMirror: MirrorLink, @unchecked Sendable {
     private let control: UDPSocket?
     private let soundData: UDPSocket?
     private let theirControl: SockAddr?
-    private let clock = AirPlayRTP.Clock()
+    private let clock: AirPlayRTP.Clock
     private let soundFormat: AirPlayScreen.Sound?
     private let soundKey: [UInt8]
 
@@ -153,6 +153,10 @@ public final class AirPlayMirror: MirrorLink, @unchecked Sendable {
         let local = c.local.host
         let timing = try UDPSocket(host: local, tos: 48 << 2, interface: t.interface)
         let timingPort = timing.local?.port ?? 0
+        let clock = AirPlayRTP.Clock()
+        // An LG TV asks our time during the setup and answers no SETUP until it has it.
+        let early = AirPlayEarlyClock(timing, clock)
+        defer { early.stop() }
         let (audioID, videoID) = (Self.randomID(), Self.randomID())
         let audioURI = "rtsp://\(c.peer.host):\(c.peer.port)/\(audioID)"
         let videoURI = "rtsp://\(c.peer.host):\(c.peer.port)/\(videoID)"
@@ -300,6 +304,7 @@ public final class AirPlayMirror: MirrorLink, @unchecked Sendable {
         self.events = events
         self.data = data
         self.timing = timing
+        self.clock = clock
         self.control = soundData == nil ? nil : control
         self.soundData = soundData
         self.theirControl = theirControl
