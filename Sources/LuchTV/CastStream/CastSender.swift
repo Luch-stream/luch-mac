@@ -188,6 +188,13 @@ public final class CastSender: @unchecked Sendable {
         // Rounded: a sound frame's time in whole µs still lands on its exact sample.
         let ticks = UInt32(truncatingIfNeeded: (UInt64(at) &* UInt64(config.clock) &+ 500_000) / 1_000_000)
         var ts = rtpBase &+ ticks
+        // Sound in step with the last frame counts its samples from that frame: rounded from the start, a time in
+        // whole µs lands a sample early or late when the start sits half a sample off the grid (AAC's 1024 became
+        // 1023 or 1025, a click on the TV).
+        if !config.video, let last = lastRTP, at > last.at, at - last.at < 1_000_000 {
+            let step = ((at - last.at) * UInt64(config.clock) + 500_000) / 1_000_000
+            ts = last.ts &+ UInt32(step)
+        }
         if let last = lastRTP, Int32(bitPattern: ts &- last.ts) <= 0 { ts = last.ts &+ 1 }
         // Too much in flight: the receiver could not play it in time anyway.
         let gap = inFlight.last.map { at > $0.at ? at - $0.at : 0 } ?? 0

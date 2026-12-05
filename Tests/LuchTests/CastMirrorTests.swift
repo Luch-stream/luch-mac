@@ -65,7 +65,8 @@ final class CastMirrorTests: XCTestCase {
         XCTAssertEqual(frames[5].referenced, 4)
         XCTAssertEqual(frames[20].referenced, 20, "a key frame names itself")
         XCTAssertTrue(frames.allSatisfy { $0.payloadType == 96 })
-        XCTAssertEqual(frames[1].rtpTimestamp &- frames[0].rtpTimestamp, 1500)
+        // A picture's time is rounded from the start, so a frame 16 667 µs on is 1500 ticks of 90 kHz, or 1501.
+        XCTAssertTrue((1500...1501).contains(frames[1].rtpTimestamp &- frames[0].rtpTimestamp))
         let sound = mirror.frames(video: false)
         XCTAssertTrue(sound.allSatisfy { $0.key && $0.payloadType == 127 })
         XCTAssertEqual(sound[1].rtpTimestamp &- sound[0].rtpTimestamp, 240)
@@ -119,7 +120,12 @@ final class CastMirrorTests: XCTestCase {
         XCTAssertEqual(link.sound, .pcm(frameMs: 5), "it takes PCM and encodes AAC itself")
         let mirror = try XCTUnwrap(fake.with { $0.mirror })
         let t0 = hostMicros()
-        for k in 0..<100 { link.audio(Data(count: 240 * 4), ptsUS: t0 + UInt64(k) * 5000) }
+        // In real time, as capture gives it: all at once, half a second is more than the 100 ms the sender keeps in
+        // flight, and what the fake TV has not acknowledged yet is dropped.
+        for k in 0..<100 {
+            link.audio(Data(count: 240 * 4), ptsUS: t0 + UInt64(k) * 5000)
+            usleep(5000)
+        }
         until(5, "AAC frames") { mirror.frames(video: false).count >= 20 }
         let aac = mirror.frames(video: false)
         XCTAssertTrue(aac.allSatisfy { Array($0.data.prefix(2)) == [0xff, 0xf1] }, "each an ADTS frame")
