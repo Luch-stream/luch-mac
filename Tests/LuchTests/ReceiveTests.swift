@@ -81,7 +81,7 @@ final class ReceiveTests: XCTestCase {
     func testTheWelcomeSaysWhatThisMacDecodes() {
         let w = ReceiveCaps.welcome(name: "Test Mac", id: "x", accepting: true)
         XCTAssertEqual(w["t"] as? String, "welcome")
-        XCTAssertEqual(w["modes"] as? [String], ["mirror"])
+        XCTAssertEqual(w["modes"] as? [String], ["mirror", "audio"], "the screen, and its sound alone as a speaker")
         let hw = w["hw"] as? [String: Any]
         XCTAssertNotNil((hw?["video"] as? [String: Any])?["video/avc"], "every Mac decodes H.264")
         XCTAssertEqual(hw?["audio"] as? [String], ["audio/opus"])

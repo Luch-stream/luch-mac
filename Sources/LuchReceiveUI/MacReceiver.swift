@@ -246,8 +246,10 @@ public final class MacReceiver {
         }
         window?.title = title
         if let sender {
-            log("receive: showing \(sender)")
-            if bringToFront {
+            let soundOnly = receiver?.soundOnly ?? false
+            log("receive: \(soundOnly ? "playing the sound of" : "showing") \(sender)")
+            if soundOnly { window?.title = "Luch — the sound of \(sender)" }
+            if bringToFront && !soundOnly {
                 showWindow()
                 NSApp.requestUserAttention(.informationalRequest)
             }

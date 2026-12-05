@@ -68,6 +68,16 @@ public enum ReceiveCaps {
     /// What this screen is for a sender (PROTOCOL.md `hw.display`): an iPad a `tablet` and an iPhone a `phone`, with
     /// their pixels per point, so a second screen made for them is drawn at that density (an iPad's at 2, as
     /// Sidecar's); a Mac a `desktop`.
+    /// What a sender may start here: the screen, and on a Mac its sound alone too (the Mac as a speaker, no window
+    /// over its screen). An iPad would only show a black screen for it.
+    static var acceptedModes: [String] {
+        #if os(macOS)
+            return ["mirror", "audio"]
+        #else
+            return ["mirror"]
+        #endif
+    }
+
     public static func displayKind() -> (type: String, density: Double) {
         func read() -> (String, Double) {
             #if canImport(UIKit)
@@ -190,7 +200,7 @@ public enum ReceiveCaps {
             "name": name,
             "model": model(),
             "max": maxSize,
-            "modes": accepting ? ["mirror"] : [],
+            "modes": accepting ? acceptedModes : [],
             "decoders": decoders,
             // `audio_red`: copies of earlier frames in sound packets are read (AudioInput, PROTOCOL.md 4).
             "hw": ["video": video, "audio": audioCodecs, "audio_red": true, "display": display],

@@ -43,6 +43,8 @@ public final class Receiver: @unchecked Sendable {
 
     /// Called when a session starts or ends, for the window title and the menu.
     public var onSession: ((String?) -> Void)?
+    /// The session that started is sound only (`start` with mode "audio"): nothing will be shown.
+    public private(set) var soundOnly = false
     public var onStats: ((VideoSession.Stats) -> Void)?
     public var onError: ((String) -> Void)?
     /// A sender paired with this receiver (its name).
@@ -109,7 +111,10 @@ public final class Receiver: @unchecked Sendable {
         server.requestKeyframe()
     }
 
-    func sessionStarted(_ sender: String) { onSession?(sender) }
+    func sessionStarted(_ sender: String, soundOnly: Bool) {
+        self.soundOnly = soundOnly
+        onSession?(sender)
+    }
     func sessionEnded() { onSession?(nil) }
     func failed(_ message: String) { onError?(message) }
 }
@@ -563,7 +568,8 @@ final class ControlServer: @unchecked Sendable {
                     }
                 }
                 startStats()
-                owner?.sessionStarted(senderName(from: control))
+                owner?.sessionStarted(
+                    senderName(from: control), soundOnly: message["mode"] as? String == "audio")
                 log("viewer: start \(width)x\(height)@\(fps) \(codecText)\(seal == nil ? "" : ", sealed")")
             } catch {
                 control.send(["t": "error", "code": "start_failed", "detail": "\(error)"])
