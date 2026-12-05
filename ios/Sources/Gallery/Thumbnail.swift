@@ -10,6 +10,8 @@ final class Thumbs {
     let manager = PHCachingImageManager()
     private var cachedSize: CGSize = .zero
     private var cached: Range<Int> = 0..<0
+    /// The album `cached` counts in: another one (a smaller one) starts afresh, or its far indexes would be out of it.
+    private weak var cachedFetch: PHFetchResult<PHAsset>?
 
     private init() {
         manager.allowsCachingHighQualityImages = false
@@ -18,10 +20,11 @@ final class Thumbs {
     /// The grid shows `index` of `fetch`: the next screens' worth are made now, the far ones dropped.
     func around(_ index: Int, of fetch: PHFetchResult<PHAsset>, size: CGSize) {
         let want = max(0, index - 30)..<min(fetch.count, index + 90)
-        guard size != cachedSize || !(cached.contains(index) && cached.upperBound - index > 40) else { return }
+        let same = size == cachedSize && fetch === cachedFetch
+        guard !same || !(cached.contains(index) && cached.upperBound - index > 40) else { return }
         let options = Self.gridOptions
-        if size != cachedSize { manager.stopCachingImagesForAllAssets() }
-        let old = size == cachedSize ? cached : 0..<0
+        if !same { manager.stopCachingImagesForAllAssets() }
+        let old = same ? cached : 0..<0
         let added = IndexSet(integersIn: want).subtracting(IndexSet(integersIn: old))
         let removed = IndexSet(integersIn: old).subtracting(IndexSet(integersIn: want))
         if !removed.isEmpty {
@@ -34,6 +37,7 @@ final class Thumbs {
         }
         cached = want
         cachedSize = size
+        cachedFetch = fetch
     }
 
     static let gridOptions: PHImageRequestOptions = {
