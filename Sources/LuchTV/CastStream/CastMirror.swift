@@ -30,6 +30,18 @@ public final class CastMirror: MirrorLink, @unchecked Sendable {
         return min(max(ms, 1), CastOffer.maxDelayMs)
     }
 
+    /// The sound's codecs offered, best first: Opus, then AAC. `LUCH_CAST_SOUND` (`aac` or `opus`) offers one alone,
+    /// to try the other on a TV that takes both.
+    static func soundOffer(audio: Bool, aac: Bool,
+                           environment: [String: String] = ProcessInfo.processInfo.environment) -> [String] {
+        guard audio else { return [] }
+        switch environment["LUCH_CAST_SOUND"] {
+        case "aac" where aac: return [CastOffer.aac]
+        case "opus": return [CastOffer.opus]
+        default: return aac ? [CastOffer.opus, CastOffer.aac] : [CastOffer.opus]
+        }
+    }
+
     public let device: Device
     public let picture: MirrorPicture?
     public let sound: MirrorSound?
@@ -80,8 +92,7 @@ public final class CastMirror: MirrorLink, @unchecked Sendable {
         appSession = l.appSession
         transport = l.transport
         var streams: [CastOffer.Stream] = []
-        let mimes = want.codecs.filter { CastOffer.codecName($0) != nil }
-            + (want.audio ? [CastOffer.opus] : []) + (want.audio && aac ? [CastOffer.aac] : [])
+        let mimes = want.codecs.filter { CastOffer.codecName($0) != nil } + Self.soundOffer(audio: want.audio, aac: aac)
         for mime in mimes {
             // 31 bits, as Chrome's: some receivers read SSRCs as signed.
             streams.append(CastOffer.Stream(index: streams.count, mime: mime, ssrc: Self.random32() >> 1,

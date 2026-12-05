@@ -9,6 +9,16 @@ import XCTest
 @testable import LuchTV
 
 final class CastMirrorTests: XCTestCase {
+    func testTheSoundOfferedIsOpusThenAACOrOneAloneWhenAsked() {
+        let (o, a) = (CastOffer.opus, CastOffer.aac)
+        XCTAssertEqual(CastMirror.soundOffer(audio: true, aac: true, environment: [:]), [o, a])
+        XCTAssertEqual(CastMirror.soundOffer(audio: true, aac: false, environment: [:]), [o])
+        XCTAssertEqual(CastMirror.soundOffer(audio: true, aac: true, environment: ["LUCH_CAST_SOUND": "aac"]), [a])
+        XCTAssertEqual(CastMirror.soundOffer(audio: true, aac: false, environment: ["LUCH_CAST_SOUND": "aac"]), [o])
+        XCTAssertEqual(CastMirror.soundOffer(audio: true, aac: true, environment: ["LUCH_CAST_SOUND": "opus"]), [o])
+        XCTAssertEqual(CastMirror.soundOffer(audio: false, aac: true, environment: ["LUCH_CAST_SOUND": "aac"]), [])
+    }
+
     func device(_ port: UInt16) -> Device {
         CastDNS.device(address: "127.0.0.1", port: port,
                        txt: ["id": "1c4f3a2b9d8e7f60a1b2c3d4e5f60718", "md": "Chromecast", "fn": "Living room TV", "ca": "4101"])!
