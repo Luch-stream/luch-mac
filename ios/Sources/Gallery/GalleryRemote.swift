@@ -40,6 +40,12 @@ final class GalleryRemote {
     private var client: String?
     private var zoomOut: Message?
     private var zoomSending = false
+    /// Bumped by each `start`: a turn that was waiting (connecting, making a link, sending) when the list changed
+    /// gives up instead of reading the new list with the old list's positions or marking the new show.
+    private var generation = 0
+
+    /// A turn of a list that is no longer up.
+    private struct Superseded: Error {}
 
     /// At most this many items around the tapped one go into the pager (and the TV's lists come from them).
     static let window = 1000
@@ -53,8 +59,13 @@ final class GalleryRemote {
     }
 
     var isShowing: Bool { show.step != nil }
-    var current: PHAsset? { assets.indices.contains(position) ? assets[position] : nil }
-    var upOnTV: PHAsset? { show.step.flatMap { assets.indices.contains($0.up) ? assets[$0.up] : nil } }
+    var current: PHAsset? { asset(position) }
+    var upOnTV: PHAsset? { show.step.flatMap { asset($0.up) } }
+
+    private func asset(_ i: Int) -> PHAsset? { assets.indices.contains(i) ? assets[i] : nil }
+
+    /// What went to the TV for item `i`, if it is in the list.
+    private func sentForm(_ i: Int) -> SentForm? { asset(i).flatMap { forms[$0.localIdentifier] } }
 
     // MARK: - starting and turning
 
@@ -70,6 +81,7 @@ final class GalleryRemote {
     func start(_ list: [PHAsset], at index: Int) {
         guard !list.isEmpty else { return }
         if isShowing, let c = client { AssetServer.shared.forget(client: c) }
+        generation += 1
         assets = list
         video = list.map { $0.mediaType == .video }
         forms = [:]
@@ -101,8 +113,11 @@ final class GalleryRemote {
     func previous() { turn(to: position - 1) }
 
     private func go(_ p: Int) async {
+        let gen = generation
         do {
             let session = try await tvs.connect()
+            try still(gen)
+            guard assets.indices.contains(p) else { return }
             let r = ReceiverAbilities(session.welcome)
             try AssetServer.shared.start()
             client = session.receiver.address
@@ -111,42 +126,57 @@ final class GalleryRemote {
                 return
             case let .index(i):
                 await session.send(.photoIndex(PhotoIndexPayload(index: i)))
+                try still(gen)
                 show.turned(i)
-                form = forms[assets[p].localIdentifier]
+                form = sentForm(p)
                 prefetchAround(p, r)
             case let .send(step):
-                try await send(step, session, r)
+                try await send(step, session, r, gen)
             }
             problem = nil
             BackgroundKeeper.shared.showing(video: show.step?.video)
+        } catch is Superseded {
+            // `start` put up another list meanwhile; its own turn is next.
         } catch ConnectError.pairingNeeded {
-            retryAfterPairing = p
+            if gen == generation { retryAfterPairing = p }
         } catch {
-            problem = error.localizedDescription
+            if gen == generation { problem = error.localizedDescription }
         }
     }
 
-    private func send(_ step: ShowStep, _ session: CastSession, _ r: ReceiverAbilities) async throws {
+    /// Throws when `start` changed the list since generation `gen`.
+    private func still(_ gen: Int) throws {
+        guard gen == generation else { throw Superseded() }
+    }
+
+    private func send(_ step: ShowStep, _ session: CastSession, _ r: ReceiverAbilities, _ gen: Int) async throws {
         let host = session.localAddress
         let client = session.receiver.address
+        // The step is of this list (made from it just now); the awaits below may see another.
+        guard let up = asset(step.up) else { throw Superseded() }
         if step.video {
             guard r.playsMedia else { throw AssetError.unavailable("\(session.receiver.name) не показывает видео") }
-            let (payload, f) = try await AssetServer.shared.video(assets[step.up], for: r, client: client, host: host)
+            let (payload, f) = try await AssetServer.shared.video(up, for: r, client: client, host: host)
+            try still(gen)
             _ = try await session.show(.media(payload))
+            try still(gen)
             form = f
         } else {
             guard r.showsPhotos else { throw AssetError.unavailable("\(session.receiver.name) не показывает фото") }
             var items: [PhotoItem] = []
             for p in step.positions {
-                let (item, f) = AssetServer.shared.photoItem(assets[p], for: r, client: client, host: host)
+                guard let a = asset(p) else { throw Superseded() }
+                let (item, f) = AssetServer.shared.photoItem(a, for: r, client: client, host: host)
                 items.append(item)
-                forms[assets[p].localIdentifier] = f
+                forms[a.localIdentifier] = f
             }
             // The photo up goes first: downloaded from iCloud (or made JPEG) before the TV asks, so the TV never
             // waits on a link that is still being made.
-            try await AssetServer.shared.prefetch(assets[step.up], for: r)
+            try await AssetServer.shared.prefetch(up, for: r)
+            try still(gen)
             _ = try await session.show(.photo(PhotoPayload(index: step.index, items: items)))
-            form = forms[assets[step.up].localIdentifier]
+            try still(gen)
+            form = forms[up.localIdentifier]
             prefetchAround(step.up, r)
         }
         show.sent(step)
@@ -155,7 +185,8 @@ final class GalleryRemote {
 
     /// The next two photos and the previous one, made while the TV shows this one.
     private func prefetchAround(_ p: Int, _ r: ReceiverAbilities) {
-        let near = [p + 1, p + 2, p - 1].filter { assets.indices.contains($0) && !video[$0] }.map { assets[$0] }
+        let near = [p + 1, p + 2, p - 1].filter { assets.indices.contains($0) && video.indices.contains($0) && !video[$0] }
+            .map { assets[$0] }
         Task.detached(priority: .utility) {
             for a in near { try? await AssetServer.shared.prefetch(a, for: r) }
         }
@@ -173,7 +204,7 @@ final class GalleryRemote {
             if let to = follow.follow(tvTurns: show.tvTurns, upAt: show.step?.up, at: position, dragging: dragging) {
                 position = to
             }
-            if let up = show.step?.up { form = forms[assets[up].localIdentifier] }
+            if let up = show.step?.up { form = sentForm(up) }
         }
         if show.step == nil {
             // Back on the TV, or the video's end. A slideshow goes on after a video; otherwise the show is over.
