@@ -8,6 +8,7 @@ import AppKit
 import LuchEngine
 import LuchProto
 import LuchUpdate
+import LuchWays
 import ServiceManagement
 
 enum FirstLaunch {
@@ -98,14 +99,13 @@ enum FirstLaunch {
         guard Bundle.main.bundleURL.pathExtension == "app" else { return }
         let alert = NSAlert()
         alert.messageText = "Luch is in the menu bar"
-        var words = "Click the ray at the top of the screen, then pick your TV. The TV shows up there once Luch is "
+        var words = "Click the lit screen at the top of the screen, then pick your TV. The TV shows up there once Luch is "
             + "open on it, on the same Wi-Fi."
         if #available(macOS 15, *) {
             words += "\n\nmacOS now asks to let Luch find devices on your local network: click Allow."
         }
         alert.informativeText = words
-        if let ray = NSImage(systemSymbolName: "dot.radiowaves.left.and.right", accessibilityDescription: "Luch")?
-            .withSymbolConfiguration(.init(pointSize: 48, weight: .regular)) {
+        if let ray = Ways.image(Way.luch.icon, size: 48) {
             alert.icon = ray
         }
         alert.addButton(withTitle: "OK")

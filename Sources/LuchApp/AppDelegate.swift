@@ -11,6 +11,7 @@ import LuchNet
 import LuchProto
 import LuchReceiveUI
 import LuchTV
+import LuchWays
 import LuchWeb
 import ServiceManagement
 import SystemConfiguration
@@ -160,8 +161,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
 
         NSApp.setActivationPolicy(.accessory)
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        statusItem.button?.image = NSImage(systemSymbolName: "dot.radiowaves.left.and.right",
-                                           accessibilityDescription: "Luch")
+        // Luch's own mark, the screen lit by its beams; a template image, so it takes the menu bar's colour.
+        statusItem.button?.image = Ways.image(Way.luch.icon, size: 18)
+        statusItem.button?.image?.accessibilityDescription = "Luch"
         statusItem.button?.toolTip = "Luch"
         statusItem.menu = menu
         menu.delegate = self
