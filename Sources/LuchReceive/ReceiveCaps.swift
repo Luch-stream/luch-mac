@@ -65,6 +65,27 @@ public enum ReceiveCaps {
         return DispatchQueue.main.sync { read() }
     }
 
+    /// What this screen is for a sender (PROTOCOL.md `hw.display`): an iPad a `tablet` and an iPhone a `phone`, with
+    /// their pixels per point, so a second screen made for them is drawn at that density (an iPad's at 2, as
+    /// Sidecar's); a Mac a `desktop`.
+    public static func displayKind() -> (type: String, density: Double) {
+        func read() -> (String, Double) {
+            #if canImport(UIKit)
+                let type =
+                    UIDevice.current.userInterfaceIdiom == .pad
+                    ? "tablet"
+                    : UIDevice.current.userInterfaceIdiom == .phone ? "phone" : "desktop"
+                return (type, Double(UIScreen.main.scale))
+            #elseif canImport(AppKit)
+                return ("desktop", Double((NSScreen.main ?? NSScreen.screens.first)?.backingScaleFactor ?? 1))
+            #else
+                return ("desktop", 1)
+            #endif
+        }
+        if Thread.isMainThread { return read() }
+        return DispatchQueue.main.sync { read() }
+    }
+
     /// The video codecs VideoToolbox decodes in hardware here, in the order Android lists them: H.264, HEVC, AV1.
     public static func videoDecoders() -> [String] {
         var list: [String] = []
@@ -125,8 +146,10 @@ public enum ReceiveCaps {
         }
 
         let current = "\(screen.width)x\(screen.height)@\(screen.refresh)"
+        let kind = displayKind()
         let display: [String: Any] = [
-            "type": "desktop",
+            "type": kind.type,
+            "density": kind.density,
             "current": current,
             "rotation": 0,
             "refresh": screen.refresh,
