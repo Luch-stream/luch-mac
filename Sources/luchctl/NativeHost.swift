@@ -15,7 +15,7 @@ enum NativeHost {
     /// The ids Chromium browsers give the extension: a copy loaded unpacked has the one the `key` in its manifest.json
     /// fixes; one from the Chrome Web Store has the store's. The same list as luch-linux's luchctl/src/native.rs
     /// CHROME_IDS and luch-win's browser.rs (luch-linux browser-extension/store/README.md, "Extension ids").
-    static let chromeIDs = ["enoggfebgncdlpimolmheljkneecempd"]
+    static let chromeIDs = ["enoggfebgncdlpimolmheljkneecempd", "ekjbcgaelnobmdedabnbedpflgphhdfk"]
     static let firefoxID = "luch@toxblh.github.io"
 
     /// The version of the Luch.app this luchctl is in (Contents/MacOS/luchctl next to Contents/Info.plist).
