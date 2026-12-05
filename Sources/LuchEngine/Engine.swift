@@ -434,7 +434,11 @@ public final class Engine: @unchecked Sendable {
                 throw EngineError.noVirtualScreen
             }
             virtualScreen = v
-            if options.ultra != nil {
+            if options.ultra == nil {
+                // Shown, and at its own mode: macOS may bring back the one this serial last had (an iPad's at 1x),
+                // and a mode changed under a running capture would put the picture in a corner.
+                _ = v.waitUntilShown(timeout: 4)
+            } else {
                 // This Mac's screen shows a copy of the TV's: macOS draws the desktop once, at the TV's mode.
                 guard v.waitUntilShown(timeout: 60), ownScreen != v.displayID,
                       let m = DisplayMirror(ownScreen, of: v.displayID) else {

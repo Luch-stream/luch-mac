@@ -11,6 +11,9 @@ public final class VirtualScreen {
     /// The pixels macOS draws, what is captured and sent: the TV's own.
     public let pixelWidth: Int
     public let pixelHeight: Int
+    /// The desktop's size in points: half the pixels when Retina-like.
+    public let pointsWide: Int
+    public let pointsHigh: Int
     private let display: CGVirtualDisplay
 
     /// What a TV of `width` x `height` pixels gets: from 2560 px on its long side it is Retina-like (hiDPI), the
@@ -51,6 +54,8 @@ public final class VirtualScreen {
         displayID = v.displayID
         pixelWidth = width
         pixelHeight = height
+        pointsWide = l.pointsWide
+        pointsHigh = l.pointsHigh
         log("virtual screen: \(displayID), \(l.pointsWide)x\(l.pointsHigh) points, \(width)x\(height) pixels @\(fps)")
     }
 
@@ -60,7 +65,11 @@ public final class VirtualScreen {
         let until = Date().addingTimeInterval(timeout)
         while Date() < until {
             if let m = CGDisplayCopyDisplayMode(displayID) {
-                if m.pixelWidth != pixelWidth {
+                if (m.width != pointsWide || m.pixelWidth != pixelWidth) && CGDisplayIsInMirrorSet(displayID) == 0 {
+                    // macOS brings back the mode this serial last had (an iPad's at 1x, everything half its size):
+                    // ours is put back, Retina-like where it was made so.
+                    useOwnMode(instead: m)
+                } else if m.pixelWidth != pixelWidth {
                     log("virtual screen: \(displayID) shows at \(m.pixelWidth)x\(m.pixelHeight), not \(pixelWidth)x\(pixelHeight)")
                 }
                 return true
@@ -68,6 +77,21 @@ public final class VirtualScreen {
             Thread.sleep(forTimeInterval: 0.1) // the session starts off the main thread, which has no run loop to turn
         }
         return false
+    }
+
+    private func useOwnMode(instead m: CGDisplayMode) {
+        let all = [kCGDisplayShowDuplicateLowResolutionModes: true] as CFDictionary
+        let modes = (CGDisplayCopyAllDisplayModes(displayID, all) as? [CGDisplayMode]) ?? []
+        guard let own = modes.first(where: { $0.width == pointsWide && $0.height == pointsHigh && $0.pixelWidth == pixelWidth }) else {
+            log("virtual screen: \(displayID) shows at \(m.width)x\(m.height) points, and has no mode of \(pointsWide)x\(pointsHigh)")
+            return
+        }
+        var c: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&c) == .success else { return }
+        CGConfigureDisplayWithDisplayMode(c, displayID, own, nil)
+        let r = CGCompleteDisplayConfiguration(c, .forSession)
+        log("virtual screen: \(displayID) showed at \(m.width)x\(m.height) points; \(pointsWide)x\(pointsHigh) put back"
+            + (r == .success ? "" : " failed (\(r.rawValue))"))
     }
 
     /// A stable serial for a receiver id.
