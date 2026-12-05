@@ -37,7 +37,11 @@ private final class GalleryReceiver: @unchecked Sendable {
             var buffer = Data()
             while true {
                 let more = input.availableData
-                if more.isEmpty { return }
+                if more.isEmpty {
+                    // The reader closes it: closed under a read, availableData throws (EBADF) and ends the tests.
+                    lock.withLock { if client == c { close(c); client = -1 } }
+                    return
+                }
                 buffer.append(more)
                 while let nl = buffer.firstIndex(of: 10) {
                     let one = buffer[buffer.startIndex..<nl]
@@ -71,10 +75,7 @@ private final class GalleryReceiver: @unchecked Sendable {
 
     /// The app killed (reinstalled, swiped away): the system closes its connection, nothing said before.
     func die() {
-        lock.withLock {
-            if client >= 0 { shutdown(client, SHUT_RDWR); close(client) }
-            client = -1
-        }
+        lock.withLock { if client >= 0 { shutdown(client, SHUT_RDWR) } } // the reader sees the end and closes it
     }
 
     func heard(_ t: String) -> [[String: Any]] {
