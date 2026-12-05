@@ -48,7 +48,8 @@ enum AirPlayRTSP {
                     l[l.index(after: c)...].trimmingCharacters(in: .whitespaces))
         }
         var m = Message(start: start, headers: headers, body: [])
-        let len = Int(m.header("Content-Length") ?? "0") ?? 0
+        let v = m.header("Content-Length") ?? "0"
+        guard let len = Int(v), len >= 0 else { throw TVError("bad Content-Length \(v)") }
         guard len <= 16 << 20 else { throw TVError("a message body over 16 MB") }
         let total = end + 4 + len
         guard buf.count >= total else { return nil }

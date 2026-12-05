@@ -117,7 +117,7 @@ public enum WFD {
             }
             var len = 0
             if let v = headers.first(where: { $0.0.caseInsensitiveCompare("Content-Length") == .orderedSame })?.1 {
-                guard let n = Int(v) else { throw TVError("bad Content-Length \(v)") }
+                guard let n = Int(v), n >= 0 else { throw TVError("bad Content-Length \(v)") }
                 len = n
             }
             guard len <= Self.maxBody else { throw TVError("an RTSP body of \(len) bytes") }

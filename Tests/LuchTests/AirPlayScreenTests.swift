@@ -211,6 +211,18 @@ final class AirPlayScreenTests: XCTestCase {
         XCTAssertTrue((9000...10100).contains(peak ?? 0), "peak \(peak ?? 0)")
     }
 
+    /// An RTSP message's length is the device's word: a negative or unreadable one is refused, not a range that traps.
+    func testRTSPContentLengthIsChecked() throws {
+        let ok = Array("RTSP/1.0 200 OK\r\nCSeq: 1\r\nContent-Length: 2\r\n\r\nhi".utf8)
+        let (m, used) = try XCTUnwrap(AirPlayRTSP.parse(ok))
+        XCTAssertEqual(m.body, Array("hi".utf8))
+        XCTAssertEqual(used, ok.count)
+        XCTAssertNil(try AirPlayRTSP.parse(Array(ok.dropLast())))
+        for v in ["-5", "-9223372036854775808", "x", "99999999999999999999"] {
+            XCTAssertThrowsError(try AirPlayRTSP.parse(Array("RTSP/1.0 200 OK\r\nContent-Length: \(v)\r\n\r\nhi".utf8)), v)
+        }
+    }
+
     /// A speaker's realtime stream numbers its nonces by packet, not by the 16-bit sequence number that comes round
     /// after 65536 packets under the same key; the nonce rides in the packet's tail and the packet opens with it.
     func testRealtimeSoundNoncesArePacketCounters() throws {

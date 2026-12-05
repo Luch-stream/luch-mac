@@ -162,6 +162,10 @@ final class WFDTests: XCTestCase {
         var bad = WFD.Decoder()
         bad.feed(Data("HELLO\r\n\r\n".utf8))
         XCTAssertThrowsError(try bad.next())
+        // A negative length is refused, not a range that traps.
+        var negative = WFD.Decoder()
+        negative.feed(Data("RTSP/1.0 200 OK\r\nCSeq: 2\r\nContent-Length: -5\r\n\r\nabc".utf8))
+        XCTAssertThrowsError(try negative.next())
     }
 
     func testBytes() {
