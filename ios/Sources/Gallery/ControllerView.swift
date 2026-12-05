@@ -130,12 +130,13 @@ struct ControllerView: View {
 
     private var status: String {
         if let p = remote.problem { return p }
-        if let p = remote.preparing {
+        if let p = remote.preparingCurrent {
             let pct = Int((p.fraction * 100).rounded())
             switch p.stage {
             case .download: return "Загрузка из iCloud · \(pct)%"
             case .convert: return "Готовим JPEG…"
             case .export: return "Перекодирование · \(pct)%"
+            case .send: return "Передаём на ТВ · \(pct)%"
             }
         }
         if remote.tvs.connecting { return "Подключение…" }
@@ -147,7 +148,7 @@ struct ControllerView: View {
     @ViewBuilder
     private var bottom: some View {
         VStack(spacing: 12) {
-            if let p = remote.preparing {
+            if let p = remote.preparingCurrent {
                 ProgressView(value: p.fraction)
                     .tint(LuchStyle.accent)
             }

@@ -69,6 +69,14 @@ private final class GalleryReceiver: @unchecked Sendable {
         _ = d.withUnsafeBytes { write(c, $0.baseAddress, d.count) }
     }
 
+    /// The app killed (reinstalled, swiped away): the system closes its connection, nothing said before.
+    func die() {
+        lock.withLock {
+            if client >= 0 { shutdown(client, SHUT_RDWR); close(client) }
+            client = -1
+        }
+    }
+
     func heard(_ t: String) -> [[String: Any]] {
         lock.withLock { got.filter { $0["t"] as? String == t } }
     }
@@ -182,6 +190,23 @@ final class GallerySessionTests: XCTestCase {
         tv.say(["t": "stop", "by": "receiver", "reason": "back"])
         wait("Back on the TV ends the show on the phone") { showLock.withLock { show.endedBy == "back" } }
         try? runBlocking { await session.close() }
+    }
+
+    func testATVWhoseAppDiesMidShowEndsTheShowOnThePhone() throws {
+        let tv = GalleryReceiver()
+        let session = try runBlocking {
+            try await CastSession.open(tv.receiver, id: "phone-test", name: "iPhone", app: "luch-ios/test")
+        }
+        nonisolated(unsafe) var show = TVShow()
+        let showLock = NSLock()
+        session.onMessage = { m in showLock.withLock { _ = show.receive(m) } }
+        let items = (0..<2).map { PhotoItem(url: "http://127.0.0.1:1/t/\($0)", mime: "image/jpeg", name: "\($0).jpg") }
+        _ = try runBlocking { try await session.show(.photo(PhotoPayload(index: 0, items: items))) }
+        showLock.withLock { show.sent(ShowStep(video: false, positions: [0, 1], index: 0)) }
+
+        tv.die()
+        wait("the phone sees the TV gone") { showLock.withLock { show.step == nil && show.endedBy != nil } }
+        XCTAssertTrue(session.isOver)
     }
 
     func testZoomGoesBothWaysAndStopsWhereTheReceiverDoesNotKnowIt() throws {

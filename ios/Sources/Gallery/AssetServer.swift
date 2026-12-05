@@ -15,7 +15,7 @@ import UniformTypeIdentifiers
 
 /// What is being fetched or made for the TV, for the progress on screen.
 struct Preparing: Equatable {
-    enum Stage: Equatable { case download, convert, export }
+    enum Stage: Equatable { case download, convert, export, send }
     var assetID: String
     var stage: Stage
     var fraction: Double
@@ -54,6 +54,16 @@ final class AssetServer: @unchecked Sendable {
 
     private init() {
         files.provide = { [weak self] key in self?.file(for: key) }
+        // A photo on its way to the TV, in whole percents (a video is fetched in ranges as it plays: not told).
+        let told = Told()
+        files.sending = { [weak self] key, sent, total in
+            let parts = key.split(separator: "|", maxSplits: 1).map(String.init)
+            guard parts.count == 2, parts[0] == "photo" || parts[0] == "jpeg", total > 0 else { return }
+            let percent = Int(sent * 100 / total)
+            guard told.change(key, percent) else { return }
+            self?.onProgress?(sent >= total ? nil
+                : Preparing(assetID: parts[1], stage: .send, fraction: Double(sent) / Double(total)))
+        }
     }
 
     func start() throws {
@@ -280,6 +290,19 @@ final class AssetServer: @unchecked Sendable {
     }
 
     private final class Box: @unchecked Sendable { var url: URL? }
+
+    /// The last percent told of each key's answer.
+    private final class Told: @unchecked Sendable {
+        private let lock = NSLock()
+        private var last: [String: Int] = [:]
+        func change(_ key: String, _ percent: Int) -> Bool {
+            lock.withLock {
+                if last[key] == percent { return false }
+                last[key] = percent == 100 ? nil : percent
+                return true
+            }
+        }
+    }
 
     /// The file for `key`, made once however many times it is asked for.
     private func prepare(_ key: String) async throws -> URL {

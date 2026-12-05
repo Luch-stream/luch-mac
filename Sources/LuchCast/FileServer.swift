@@ -42,6 +42,9 @@ public final class FileServer {
     /// Makes the file of a `.provided` item, on the thread serving the request (it may wait for a download); nil when
     /// it cannot be had. Set once before anything is shared.
     public var provide: (@Sendable (String) -> URL?)?
+    /// How far a `.provided` item's answer is: its key, bytes sent and all to send, on the serving thread. Set once
+    /// before anything is shared.
+    public var sending: (@Sendable (String, UInt64, UInt64) -> Void)?
     private var listenFD: Int32 = -1
     private var shared: [String: Entry] = [:]
     private let lock = NSLock()
@@ -278,7 +281,10 @@ public final class FileServer {
             case .file(let url): keep = FileServer.sendFile(fd, url: url, mime: entry.mime, req: req, extra: extra)
             case .provided(let key):
                 if let url = provide?(key) {
-                    keep = FileServer.sendFile(fd, url: url, mime: entry.mime, req: req, extra: extra)
+                    let told = sending.map { f in { (sent: UInt64, total: UInt64) in f(key, sent, total) } }
+                    keep = FileServer.sendFile(fd, url: url, mime: entry.mime, req: req, extra: extra, progress: told)
+                    // Told it is over however it ended: a receiver gone halfway must not leave it "sending".
+                    sending?(key, 1, 1)
                 } else {
                     keep = FileServer.respond(fd, 503, headers: extra)
                 }
@@ -350,7 +356,8 @@ public final class FileServer {
         return start <= end && start < size ? (start, end) : nil
     }
 
-    static func sendFile(_ fd: Int32, url: URL, mime: String, req: Request, extra: [(String, String)] = []) -> Bool {
+    static func sendFile(_ fd: Int32, url: URL, mime: String, req: Request, extra: [(String, String)] = [],
+                         progress: ((UInt64, UInt64) -> Void)? = nil) -> Bool {
         guard let h = try? FileHandle(forReadingFrom: url),
               let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.uint64Value else {
             return respond(fd, 404)
@@ -374,11 +381,13 @@ public final class FileServer {
         if req.head || length == 0 { return true }
         do { try h.seek(toOffset: start) } catch { return false }
         var left = length
+        progress?(0, length)
         while left > 0 {
             let chunk = h.readData(ofLength: Int(min(left, 256 * 1024)))
             if chunk.isEmpty { return false }
             guard write(fd, chunk) else { return false }
             left -= UInt64(chunk.count)
+            progress?(length - left, length)
         }
         return true
     }

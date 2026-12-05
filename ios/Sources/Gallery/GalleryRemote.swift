@@ -54,11 +54,19 @@ final class GalleryRemote {
         self.tvs = tvs
         tvs.onMessage = { [weak self] m in self?.heard(m) }
         AssetServer.shared.onProgress = { [weak self] p in
-            Task { @MainActor in self?.preparing = p }
+            Task { @MainActor in
+                // Sending is told from the file server's thread: one late after the show ended does not bring it back.
+                guard let self, p?.stage != .send || self.isShowing || self.busy else { return }
+                self.preparing = p
+            }
         }
     }
 
     var isShowing: Bool { show.step != nil }
+    /// What is being made or sent for the photo up on the phone: the TV fetching the next one ahead is not told.
+    var preparingCurrent: Preparing? {
+        preparing.flatMap { $0.assetID == current?.localIdentifier ? $0 : nil }
+    }
     var current: PHAsset? { asset(position) }
     var upOnTV: PHAsset? { show.step.flatMap { asset($0.up) } }
 
