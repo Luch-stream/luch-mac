@@ -790,9 +790,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         engine.onStats = { [weak self] stats in
             DispatchQueue.main.async { self?.apply(stats) }
         }
+        let this = ObjectIdentifier(engine)
         engine.onStopped = { [weak self] reason in
             DispatchQueue.main.async {
-                guard let self, self.engine == nil else { return } // replaced by a newer session
+                guard let self else { return }
+                if let now = self.engine {
+                    // Replaced by a newer session: its end is not this one's.
+                    guard ObjectIdentifier(now) == this else { return }
+                    // Ended by itself (the receiver closed or went silent, the capture stopped): no longer shown,
+                    // or the menu and `luchctl state` would say it still is.
+                    self.engine = nil
+                    self.forgetHeat()
+                    self.currentReceiver = nil
+                }
                 self.currentReceiverID = nil
                 ShownFailure.stopped("session", reason)
                 self.state = Plain.stopped(reason) ?? "Idle"
