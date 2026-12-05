@@ -52,7 +52,7 @@ targets:
       path: Info.plist
       properties:
         CFBundleDisplayName: Luch
-        CFBundleShortVersionString: "0.5.2"
+        CFBundleShortVersionString: "0.6.0"
         NSLocalNetworkUsageDescription: Доступ к локальной сети нужен, чтобы принимать поток со стримера Luch и показывать его на этом устройстве.
         NSPhotoLibraryUsageDescription: Luch показывает ваши фото и видео на телевизоре в исходном качестве. Сами файлы никуда, кроме выбранного телевизора, не уходят.
         # Limited access is handled in the gallery itself (a banner with "Change"): no system alert at every launch.
@@ -108,8 +108,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: dev.luch.ios.broadcast
         CODE_SIGN_STYLE: Manual
         PROVISIONING_PROFILE_SPECIFIER: $(PROVISIONING_PROFILE_SPECIFIER_EXT)
-        MARKETING_VERSION: "0.5.2"
-        CURRENT_PROJECT_VERSION: "6"
+        MARKETING_VERSION: "0.6.0"
+        CURRENT_PROJECT_VERSION: "7"
         INFOPLIST_FILE: Broadcast/Info.plist
         SWIFT_VERSION: "6.0"
         IPHONEOS_DEPLOYMENT_TARGET: "18.0"
