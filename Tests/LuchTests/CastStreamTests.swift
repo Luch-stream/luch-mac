@@ -3,6 +3,7 @@
 // mirroring receiver (FakeCastMirror.swift). The cases and vectors are luchd's (luch-linux luchd/src/tv/cast_stream/
 // and tv/tests.rs `cast_mirroring`), so both senders agree.
 // SPDX-License-Identifier: GPL-3.0-or-later
+import AudioToolbox
 import Foundation
 import XCTest
 @testable import LuchTV
@@ -453,6 +454,83 @@ final class CastStreamTests: XCTestCase {
         XCTAssertTrue(gaps.allSatisfy { abs($0 - 21_333) <= 1 }, "\(gaps)")
         // The encoder's priming is taken off: the first frame's sound starts before the first sample.
         XCTAssertLessThan(frames[0].ptsUS, 10_000_000)
+    }
+
+    /// What the TV hears: the ADTS stream decoded back by the system's AAC decoder is the tone that went in, with no
+    /// click where the 5 ms capture frames or the 1024-sample AAC frames meet, and starts where the times say.
+    func testAACDecodesBackCleanAndInStep() throws {
+        let e = try XCTUnwrap(AACEncoder())
+        let amp = 8000.0, hz = 440.0, rate = Double(AACEncoder.rate)
+        var stream: [UInt8] = []
+        var times: [UInt64] = []
+        for k in 0..<400 { // two seconds
+            var pcm = Data(count: 240 * 4)
+            pcm.withUnsafeMutableBytes { raw in
+                let s = raw.bindMemory(to: Int16.self)
+                for i in 0..<240 {
+                    let v = Int16(sin(Double(k * 240 + i) * 2 * .pi * hz / rate) * amp)
+                    s[2 * i] = v.littleEndian
+                    s[2 * i + 1] = v.littleEndian
+                }
+            }
+            for f in e.push(pcm, ptsUS: UInt64(k) * 5000 + 1_000_000) {
+                stream += f.frame
+                times.append(f.ptsUS)
+            }
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("luch-aac-\(UUID().uuidString).aac")
+        try Data(stream).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let decoded = try decodeAAC(url)
+        // Each decoded frame n starts at times[n]: sample j of the decode was captured at times[0] + j / rate.
+        let lead = Double(Int64(times[0]) - 1_000_000) * rate / 1_000_000 // in samples, negative: the priming
+        XCTAssertGreaterThan(decoded.count, Int(rate) * 3 / 2)
+        var err = 0.0, sig = 0.0, worstJump = 0.0
+        // Skip the start (the encoder's fade-in) and the end (the last frame's look-ahead).
+        let from = 4096, to = decoded.count - 4096
+        for j in from..<to {
+            let t = Double(j) + lead
+            guard t >= 0 else { continue }
+            let want = sin(t * 2 * .pi * hz / rate) * amp
+            err += (decoded[j] - want) * (decoded[j] - want)
+            sig += want * want
+            worstJump = max(worstJump, abs(decoded[j] - decoded[j - 1]))
+        }
+        let snr = 10 * log10(sig / err)
+        // A clean tone and the times right to the sample give well over 30 dB; a click, a lost or doubled frame, or a
+        // time a few samples off falls far below.
+        XCTAssertGreaterThan(snr, 30, "SNR \(snr) dB")
+        // A 440 Hz sine of 8000 moves at most 2π·440/48000·8000 ≈ 461 a sample; a click jumps far more.
+        XCTAssertLessThan(worstJump, 600, "the biggest step between two samples")
+    }
+
+    /// The left channel of an ADTS AAC file as doubles, through AudioToolbox.
+    private func decodeAAC(_ url: URL) throws -> [Double] {
+        var file: ExtAudioFileRef?
+        XCTAssertEqual(ExtAudioFileOpenURL(url as CFURL, &file), noErr)
+        let f = try XCTUnwrap(file)
+        defer { ExtAudioFileDispose(f) }
+        var client = AudioStreamBasicDescription(
+            mSampleRate: Float64(AACEncoder.rate), mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
+            mBytesPerPacket: 4, mFramesPerPacket: 1, mBytesPerFrame: 4, mChannelsPerFrame: 2, mBitsPerChannel: 16,
+            mReserved: 0)
+        XCTAssertEqual(ExtAudioFileSetProperty(f, kExtAudioFileProperty_ClientDataFormat,
+                                               UInt32(MemoryLayout<AudioStreamBasicDescription>.size), &client), noErr)
+        var out: [Double] = []
+        var buf = [Int16](repeating: 0, count: 4096 * 2)
+        while true {
+            var frames: UInt32 = 4096
+            let status: OSStatus = buf.withUnsafeMutableBytes { raw in
+                var list = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
+                    mNumberChannels: 2, mDataByteSize: UInt32(raw.count), mData: raw.baseAddress))
+                return ExtAudioFileRead(f, &frames, &list)
+            }
+            XCTAssertEqual(status, noErr)
+            if status != noErr || frames == 0 { break }
+            for i in 0..<Int(frames) { out.append(Double(buf[2 * i])) }
+        }
+        return out
     }
 }
 
