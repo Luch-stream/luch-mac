@@ -1,4 +1,4 @@
-// Live playback: immersive on a phone, padded on a tablet, and split around an iPhone Duo fold.
+// Live playback: the whole screen on a phone and a tablet, and split around an iPhone Duo fold.
 // The Duo is a content-first device here: the picture keeps the large area, the controls take a
 // narrow column or a compact strip, and nothing interactive sits in the fold or under the camera.
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -12,23 +12,12 @@ struct StreamView: View {
     var startsWithControlsHidden = false
     var autoHidesControls = true
 
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-
-    /// Tablets get a framed picture; phones (including the Duo's displays) stay immersive.
-    private var padded: Bool {
-        UIDevice.current.userInterfaceIdiom == .pad && horizontalSizeClass == .regular
-    }
-
     var body: some View {
         NavigationStack {
-            Group {
-                if padded {
-                    framedVideo
-                } else {
-                    videoPane
-                        .ignoresSafeArea()
-                }
-            }
+            // The whole screen on a tablet too: the sender makes the picture this screen's size (a second screen
+            // is exactly it), and a frame inside the screen would only add bars around it.
+            videoPane
+                .ignoresSafeArea()
                 .navigationTitle(viewer.senderName.isEmpty ? "Luch" : viewer.senderName)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbarBackground(.hidden, for: .navigationBar)
@@ -91,18 +80,6 @@ struct StreamView: View {
                 .sheet(isPresented: $settingsPresented) { SettingsView() }
         }
         .environment(\.colorScheme, .dark)
-    }
-
-    private var framedVideo: some View {
-        videoPane
-            .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 28, style: .continuous)
-                    .strokeBorder(.white.opacity(0.10), lineWidth: 0.5)
-            }
-            .shadow(color: .black.opacity(0.5), radius: 30, y: 16)
-            .padding(.horizontal, 26)
-            .padding(.vertical, 22)
     }
 
     private var videoPane: some View {
