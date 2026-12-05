@@ -31,17 +31,28 @@ public final class TVMirror: @unchecked Sendable {
     }
 
     /// What to offer a TV: the codecs this Mac encodes in hardware (H.264 first, as every TV takes it, then HEVC),
-    /// the screen's shape fitted into 1920x1080 at 60 fps, a bit rate a TV's Wi-Fi keeps up with.
-    public static func want(display: CGDirectDisplayID = CGMainDisplayID(), audio: Bool, soundOnly: Bool = false) -> MirrorWant {
+    /// the screen's shape fitted into 1920x1080 at 60 fps, a bit rate a TV's Wi-Fi keeps up with. `wide`: a 16:9
+    /// picture with the screen in it and black bars beside or above it, for a TV that fills its screen with whatever
+    /// it gets (a Chromecast would cut a 16:10 Mac's top and bottom), as Chrome does when it mirrors a tab.
+    public static func want(display: CGDirectDisplayID = CGMainDisplayID(), audio: Bool, soundOnly: Bool = false,
+                            wide: Bool = false) -> MirrorWant {
         if soundOnly {
             return MirrorWant(codecs: [], width: 0, height: 0, fps: 0, kbps: 0, audio: true)
         }
         let mode = CGDisplayCopyDisplayMode(display)
-        let (w, h) = fitPicture(mode?.width ?? 1920, mode?.height ?? 1080, into: (1920, 1080))
+        let screen = (mode?.width ?? 1920, mode?.height ?? 1080)
+        let (sw, sh) = wide ? widened(screen) : screen
+        let (w, h) = fitPicture(sw, sh, into: (1920, 1080))
         var codecs = [MirrorCodec.avc]
         if VideoEncoder.hasHardwareEncoder(kCMVideoCodecType_HEVC) { codecs.append(MirrorCodec.hevc) }
         let kbps = min(AutoBitrate.videoKbps(width: w, height: h, fps: 60, codec: .h264), 12_000)
         return MirrorWant(codecs: codecs, width: w & ~1, height: h & ~1, fps: 60, kbps: kbps, audio: audio)
+    }
+
+    /// The smallest 16:9 picture `size` fits in whole.
+    static func widened(_ size: (Int, Int)) -> (Int, Int) {
+        let (w, h) = size
+        return w * 9 >= h * 16 ? (w, (w * 9 + 15) / 16) : ((h * 16 + 8) / 9, h)
     }
 
     /// Captures display `display` (nil: the main one) and feeds the link until `stop`.

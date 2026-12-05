@@ -81,7 +81,9 @@ final class TVMirroring: @unchecked Sendable {
         name = device.name
         line = ""
         let audio = soundOnly || Preferences.shared.audio
-        let want = TVMirror.want(display: display ?? CGMainDisplayID(), audio: audio, soundOnly: soundOnly)
+        // A Chromecast fills its screen with the picture it gets: a 16:9 one with bars keeps the whole screen.
+        let want = TVMirror.want(display: display ?? CGMainDisplayID(), audio: audio, soundOnly: soundOnly,
+                                 wide: device.kind == .cast)
         let delay = CastMirror.startDelay(preferred: Self.castDelayMs)
         let say = { (s: MirrorStep) in DispatchQueue.main.async { step(s.say(device.name)) } }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
