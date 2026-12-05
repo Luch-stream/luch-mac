@@ -41,7 +41,7 @@ let package = Package(
         .target(name: "CVirtualDisplay", path: "Sources/CVirtualDisplay",
                 linkerSettings: [.linkedFramework("CoreGraphics"), .linkedFramework("Foundation")]),
         .target(name: "LuchMedia", dependencies: ["LuchProto", "COpus", "CVirtualDisplay"], path: "Sources/LuchMedia"),
-        .target(name: "LuchEngine", dependencies: ["LuchProto", "LuchNet", "LuchMedia", "LuchTV"], path: "Sources/LuchEngine"),
+        .target(name: "LuchEngine", dependencies: ["LuchProto", "LuchNet", "LuchMedia"], path: "Sources/LuchEngine"),
         .target(name: "LuchNowPlaying", path: "Sources/LuchNowPlaying", linkerSettings: [.linkedFramework("AppKit")]),
         .target(name: "LuchLocal", dependencies: ["LuchProto"], path: "Sources/LuchLocal"),
         // Finding receivers past mDNS and waking them (PROTOCOL.md 1, luchd's find/ and wake.rs).

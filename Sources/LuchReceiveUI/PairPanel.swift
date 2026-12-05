@@ -36,9 +36,10 @@ enum PairPanels {
     static let longest: TimeInterval = 180
     private(set) static var up: PairPanelBox?
 
-    static func show(_ box: PairPanelBox, _ question: PromptQuestion,
-                     answer: @escaping @Sendable (PromptAnswer) -> Void)
-    {
+    static func show(
+        _ box: PairPanelBox, _ question: PromptQuestion,
+        answer: @escaping @Sendable (PromptAnswer) -> Void
+    ) {
         if let old = up, old !== box { old.dismiss() }
         guard box.show(question, answer: answer) else { return }
         up = box

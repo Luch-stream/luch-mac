@@ -118,8 +118,9 @@ public final class AudioSession: AudioSink, @unchecked Sendable {
         playout.trace?(String(format: "engine %.4f %d", Self.now(), frames))
         playout.deviceFrames = frames
         playout.outputLatency = engine.outputNode.presentationLatency + Double(frames) / 48000
-        let out = Output(frames: frames, presentationLatency: engine.outputNode.presentationLatency,
-                         outputLatency: engine.mainMixerNode.outputPresentationLatency)
+        let out = Output(
+            frames: frames, presentationLatency: engine.outputNode.presentationLatency,
+            outputLatency: engine.mainMixerNode.outputPresentationLatency)
         lock.withLock { granted = out }
         log("viewer: audio out, \(frames)-frame cycle, \(Int(playout.outputLatency * 1000)) ms to the ear")
     }
@@ -175,10 +176,13 @@ public final class AudioSession: AudioSink, @unchecked Sendable {
         }
         if n % 2000 == 0 {
             let s = playout.stats()
-            log(String(format: "viewer: %d %@ packets, %.1f/%.1f ms (p50/p99), target %.1f ms, plc %d (stretched %d), " +
-                       "accelerated %d, underruns %d, late %d, dropped %d, repeated %d, resyncs %d, repaired %d",
-                       n, pcm ? "PCM" : "opus", s.audioMsP50, s.audioMsP99, s.targetMs, s.plc, s.stretched,
-                       s.accelerated, s.underruns, s.late, s.dropped, s.repeated, s.resyncs, s.repaired))
+            log(
+                String(
+                    format:
+                        "viewer: %d %@ packets, %.1f/%.1f ms (p50/p99), target %.1f ms, plc %d (stretched %d), "
+                        + "accelerated %d, underruns %d, late %d, dropped %d, repeated %d, resyncs %d, repaired %d",
+                    n, pcm ? "PCM" : "opus", s.audioMsP50, s.audioMsP99, s.targetMs, s.plc, s.stretched,
+                    s.accelerated, s.underruns, s.late, s.dropped, s.repeated, s.resyncs, s.repaired))
         }
     }
 
@@ -198,12 +202,16 @@ struct DeviceCycle {
         guard let unit else { return }
         var id = AudioObjectID(0)
         var size = UInt32(MemoryLayout<AudioObjectID>.size)
-        guard AudioUnitGetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &id,
-                                   &size) == noErr, id != 0 else { return }
+        guard
+            AudioUnitGetProperty(
+                unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &id,
+                &size) == noErr, id != 0
+        else { return }
         if id != deviceID { restore() }
-        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyBufferFrameSize,
-                                                 mScope: kAudioObjectPropertyScopeGlobal,
-                                                 mElement: kAudioObjectPropertyElementMain)
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyBufferFrameSize,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
         var current: UInt32 = 0
         size = UInt32(MemoryLayout<UInt32>.size)
         guard AudioObjectGetPropertyData(id, &address, 0, nil, &size, &current) == noErr else { return }
@@ -221,14 +229,17 @@ struct DeviceCycle {
             _ = AudioObjectSetPropertyData(id, &address, 0, nil, UInt32(MemoryLayout<UInt32>.size), &wanted)
         }
         size = UInt32(MemoryLayout<UInt32>.size)
-        if AudioObjectGetPropertyData(id, &address, 0, nil, &size, &current) == noErr { frames = Int(current) }
+        if AudioObjectGetPropertyData(id, &address, 0, nil, &size, &current) == noErr {
+            frames = Int(current)
+        }
     }
 
     mutating func restore() {
         guard let id = deviceID, var value = before else { return }
-        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyBufferFrameSize,
-                                                 mScope: kAudioObjectPropertyScopeGlobal,
-                                                 mElement: kAudioObjectPropertyElementMain)
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyBufferFrameSize,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
         _ = AudioObjectSetPropertyData(id, &address, 0, nil, UInt32(MemoryLayout<UInt32>.size), &value)
         deviceID = nil
         before = nil

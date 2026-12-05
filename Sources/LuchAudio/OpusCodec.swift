@@ -1,11 +1,12 @@
+import LuchPlayout
+
 // Opus for the playout (LuchPlayout): decodes into stereo, drops the head's pre-skip once, and keeps the decoder in
 // step over a packet that never came (the playout makes up its sound). The iOS app compiles this same file (ios/project.yml), with libopus from its
 // bridging header instead of the COpus module.
 // SPDX-License-Identifier: GPL-3.0-or-later
 #if canImport(COpus)
-import COpus
+    import COpus
 #endif
-import LuchPlayout
 
 public final class OpusCodec: PlayoutCodec {
     private var decoder: OpaquePointer?
@@ -26,7 +27,9 @@ public final class OpusCodec: PlayoutCodec {
     /// one would lose its state and cut the pre-skip again, a click each time). True when a new decoder was made.
     @discardableResult
     public func configure(head: [UInt8]) -> Bool {
-        guard head.count >= 19, String(bytes: head[0..<8], encoding: .utf8) == "OpusHead" else { return false }
+        guard head.count >= 19, String(bytes: head[0..<8], encoding: .utf8) == "OpusHead" else {
+            return false
+        }
         if decoder != nil, head == self.head { return false }
         if let decoder { opus_decoder_destroy(decoder) }
         self.head = head

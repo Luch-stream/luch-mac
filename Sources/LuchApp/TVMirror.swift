@@ -7,6 +7,7 @@ import CoreGraphics
 import CoreMedia
 import CoreVideo
 import Foundation
+import LuchEngine
 import LuchMedia
 import LuchProto
 import LuchTV
@@ -24,7 +25,7 @@ public final class TVMirror: @unchecked Sendable {
     private var repeater: DispatchSourceTimer?
     private var lastFrame: (buffer: CVPixelBuffer, at: UInt64)?
     private var stopped = false
-    private let wantIDR = Flag()
+    private let wantIDR = KeyframeFlag()
 
     public init(link: MirrorLink) {
         self.link = link
@@ -169,4 +170,12 @@ public final class TVMirror: @unchecked Sendable {
         let us = CMTimeConvertScale(t, timescale: 1_000_000, method: .roundHalfAwayFromZero).value
         return UInt64(max(0, us))
     }
+}
+
+/// A key frame asked for by the TV, taken once by the next encoded frame.
+private final class KeyframeFlag: @unchecked Sendable {
+    private var value = false
+    private let lock = NSLock()
+    func set() { lock.withLock { value = true } }
+    func take() -> Bool { lock.withLock { defer { value = false }; return value } }
 }

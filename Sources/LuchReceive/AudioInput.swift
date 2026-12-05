@@ -179,9 +179,10 @@ enum MediaSource {
     }
 
     /// The same, and where the datagram came from (its address and port: the flow input goes back on).
-    static func receive(_ fd: Int32, _ buffer: inout [UInt8], from peer: in_addr_t, source: inout sockaddr_in,
-                        flags: Int32 = 0) -> Int
-    {
+    static func receive(
+        _ fd: Int32, _ buffer: inout [UInt8], from peer: in_addr_t, source: inout sockaddr_in,
+        flags: Int32 = 0
+    ) -> Int {
         while true {
             var from = sockaddr_in()
             var length = socklen_t(MemoryLayout<sockaddr_in>.size)

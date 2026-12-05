@@ -2,7 +2,7 @@
 // it gets and would cut a 16:10 Mac's top and bottom.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import XCTest
-@testable import LuchEngine
+@testable import LuchApp
 @testable import LuchTV
 
 final class TVMirrorShapeTests: XCTestCase {
