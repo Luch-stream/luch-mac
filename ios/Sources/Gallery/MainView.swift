@@ -30,10 +30,12 @@ struct MainView: View {
         }
         .tint(LuchStyle.accent)
         .fullScreenCover(isPresented: $remote.presented) {
-            ControllerView(remote: model.remote).pairCodeSheet(model.remote, active: true)
+            ControllerView(remote: model.remote)
         }
-        .pairCodeSheet(model.remote, active: !remote.presented)
-        .task { model.tvs.start() }
+        .task {
+            PairingWindow.shared.watch(model.remote)
+            model.tvs.start()
+        }
     }
 
     // MARK: - iPhone
@@ -129,18 +131,6 @@ struct MainView: View {
             }
         default:
             ContentUnavailableView("Выберите раздел", systemImage: "sidebar.left")
-        }
-    }
-}
-
-extension View {
-    /// The TV's code sheet, over whatever is up. SwiftUI puts a sheet up only from a view that presents nothing else:
-    /// from the root it stayed under the controller (a full-screen cover) until that was closed, so the code was asked
-    /// for only "after coming back". The root has it while the controller is not up, the controller while it is.
-    func pairCodeSheet(_ remote: GalleryRemote, active: Bool) -> some View {
-        sheet(item: Binding(get: { active ? remote.tvs.pairing : nil },
-                            set: { if active { remote.tvs.pairing = $0 } })) { _ in
-            PairCodeSheet(tvs: remote.tvs) { remote.pairingDone() }
         }
     }
 }

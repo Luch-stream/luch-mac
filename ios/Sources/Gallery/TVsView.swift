@@ -124,7 +124,13 @@ struct TVMenu: View {
                 }
             }
         } label: {
-            Label(tvs.chosen?.name ?? "Телевизор", systemImage: "tv")
+            // The TV's name, not an icon alone: which one the photos go to, and that it is a choice.
+            HStack(spacing: 4) {
+                Image(systemName: "tv")
+                Text(tvs.chosen?.name ?? "Выбрать ТВ").lineLimit(1)
+                Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+            }
+            .font(.subheadline.weight(.medium))
         }
         .accessibilityLabel("Телевизор: \(tvs.chosen?.name ?? "не выбран")")
     }
@@ -158,15 +164,17 @@ struct TVPicker: View {
     }
 }
 
-/// The code the TV shows, typed here the first time this phone shows something on it.
-struct PairCodeSheet: View {
+/// The code the TV shows, typed here the first time this phone shows something on it: a card over a dimmed app, in
+/// PairingWindow's window above everything.
+struct PairCodeCard: View {
     let tvs: TVs
     let done: () -> Void
     @State private var code = ""
     @FocusState private var focused: Bool
 
     var body: some View {
-        NavigationStack {
+        ZStack {
+            Color.black.opacity(0.55).ignoresSafeArea()
             VStack(spacing: 20) {
                 Image(systemName: "lock.shield")
                     .font(.system(size: 44))
@@ -205,15 +213,13 @@ struct PairCodeSheet: View {
                         .foregroundStyle(LuchStyle.secondaryText)
                         .multilineTextAlignment(.center)
                 }
+                Button("Отмена", role: .cancel) { tvs.pairing = nil }
             }
             .padding(24)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Отмена") { tvs.pairing = nil }
-                }
-            }
+            .frame(maxWidth: 420)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .padding(20)
             .onAppear { focused = true }
         }
-        .presentationDetents([.medium])
     }
 }

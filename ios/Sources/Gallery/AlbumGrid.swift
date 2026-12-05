@@ -161,7 +161,8 @@ struct AlbumGrid: View {
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
-        ToolbarItem(placement: .topBarTrailing) {
+        // Where it is shown, apart from the selection: two buttons side by side read as one on iOS 26.
+        ToolbarItem(placement: .principal) {
             TVMenu(tvs: tvs)
         }
         ToolbarItem(placement: .topBarTrailing) {
