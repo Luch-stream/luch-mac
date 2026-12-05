@@ -110,6 +110,12 @@ final class CastStreamTests: XCTestCase {
         XCTAssertEqual(a.maxSize?.1, 720)
         XCTAssertEqual(a.maxDelayMs, 3000)
         XCTAssertNil(CastOffer.answer(v, seq: 5), "the answer to another offer")
+        // A delay below 1 ms is the TV's mistake: it is taken as 1 ms, never a negative one.
+        for bad in [0, -40] {
+            let w: [String: Any] = ["type": "ANSWER", "seqNum": 4, "result": "ok", "answer": [
+                "udpPort": 47439, "constraints": ["video": ["maxDelay": bad]]]]
+            XCTAssertEqual(try XCTUnwrap(CastOffer.answer(w, seq: 4)).get().maxDelayMs, 1)
+        }
         let no: [String: Any] = ["type": "ANSWER", "seqNum": 1, "result": "error",
                                  "error": ["code": 2, "description": "no supported streams"]]
         XCTAssertEqual(try? XCTUnwrap(CastOffer.answer(no, seq: 1)).get(), nil)
@@ -372,6 +378,16 @@ final class CastStreamTests: XCTestCase {
         XCTAssertEqual(s.numbers.frames, before)
         s.send([4], key: true, atUS: t + 33_333, nowUS: t + 33_333)
         XCTAssertEqual(s.numbers.frames, before + 1)
+    }
+
+    /// A sender made with a delay below 1 ms (from a TV's answer) holds 1 ms and sends, not traps.
+    func testASenderNeverHoldsADelayBelowOneMillisecond() {
+        for ms in [0, -40] {
+            let (s, out) = sender(video: false, delayMs: ms)
+            XCTAssertEqual(s.delay, 1)
+            s.send([1], key: true, atUS: 0, nowUS: 0)
+            XCTAssertEqual(rtp(out.value).count, 1)
+        }
     }
 
     func testSoundIsAlwaysKeyedAndMayFillTheDelay() {

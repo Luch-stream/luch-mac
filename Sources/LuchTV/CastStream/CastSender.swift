@@ -107,7 +107,8 @@ public final class CastSender: @unchecked Sendable {
         self.rtpBase = rtpBase
         self.seq = UInt16(truncatingIfNeeded: rtpBase)
         self.wantKey = config.video
-        self.delayMs = config.delayMs
+        // As setDelay: the delay goes into unsigned times (UInt64), so never below 1 ms.
+        self.delayMs = min(max(config.delayMs, 1), CastOffer.maxDelayMs)
     }
 
     /// What one step decided to put on the wire (sent once the lock is let go).

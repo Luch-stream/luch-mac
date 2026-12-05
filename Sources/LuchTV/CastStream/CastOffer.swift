@@ -125,6 +125,6 @@ public enum CastOffer {
         let size = int(dims["width"]).flatMap { w in int(dims["height"]).map { (w, $0) } }
         return .success(Answer(udpPort: UInt16(port), taken: taken, maxBps: int(video["maxBitRate"]).flatMap { $0 > 0 ? $0 : nil },
                                maxSize: size,
-                               maxDelayMs: (int(video["maxDelay"]) ?? int(audio["maxDelay"])).map { min($0, maxDelayMs) }))
+                               maxDelayMs: (int(video["maxDelay"]) ?? int(audio["maxDelay"])).map { min(max($0, 1), maxDelayMs) }))
     }
 }

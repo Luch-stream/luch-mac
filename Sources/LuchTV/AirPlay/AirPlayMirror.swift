@@ -241,9 +241,8 @@ public final class AirPlayMirror: MirrorLink, @unchecked Sendable {
         }
         let st = PL.dict(PL.array(answer["streams"])?.first)
         func port(_ kind: String, _ flat: String) -> UInt16? {
-            let p = PL.int(PL.dict(PL.dict(st?["streamConnections"])?[kind])?["streamConnectionKeyPort"])
-                ?? PL.int(st?[flat])
-            return p.flatMap { $0 > 0 ? UInt16($0) : nil }
+            PL.port(PL.dict(PL.dict(st?["streamConnections"])?[kind])?["streamConnectionKeyPort"])
+                ?? PL.port(st?[flat])
         }
         var soundData: UDPSocket?
         var theirControl: SockAddr?
@@ -251,7 +250,11 @@ public final class AirPlayMirror: MirrorLink, @unchecked Sendable {
             let s = try UDPSocket(host: local, tos: 48 << 2, interface: t.interface)
             try s.connect(SockAddr(host: c.peer.host, port: dp))
             soundData = s
-            theirControl = SockAddr(host: c.peer.host, port: port("streamConnectionTypeRTCP", "controlPort") ?? dp + 1)
+            // Without a control port of its own, the one after the data port (none after 65535).
+            guard let cp = port("streamConnectionTypeRTCP", "controlPort") ?? (dp < .max ? dp + 1 : nil) else {
+                throw AirPlayFail.other("the sound's SETUP: no control port")
+            }
+            theirControl = SockAddr(host: c.peer.host, port: cp)
         } else if o.audio && format == nil {
             log("airplay: \(t.name) takes AAC sound only: the picture goes without sound")
         }
@@ -266,16 +269,16 @@ public final class AirPlayMirror: MirrorLink, @unchecked Sendable {
         r = try c.request("SETUP", videoURI, type: bplist, body: AirPlayRTSP.plist(video))
         guard r.code == 200 else { throw Self.refused(r.code, "the picture's SETUP", t) }
         let va = r.plist ?? [:]
-        guard let dataPort = PL.int(PL.dict(PL.array(va["streams"])?.first)?["dataPort"]), dataPort > 0 else {
+        guard let dataPort = PL.port(PL.dict(PL.array(va["streams"])?.first)?["dataPort"]) else {
             throw AirPlayFail.other("the picture's SETUP: no data port")
         }
-        if events == nil, let ep = PL.int(va["eventPort"]), ep > 0 {
-            events = AirPlayEvents.connect(link, port: UInt16(ep))
+        if events == nil, let ep = PL.port(va["eventPort"]) {
+            events = AirPlayEvents.connect(link, port: ep)
         }
         step(.connecting)
         let data: TCPConn
         do {
-            data = try TCPConn.connect(SockAddr(host: c.peer.host, port: UInt16(dataPort)), timeout: 5,
+            data = try TCPConn.connect(SockAddr(host: c.peer.host, port: dataPort), timeout: 5,
                                        interface: t.interface)
         } catch {
             throw AirPlayFail.other("it does not open the picture's connection")
@@ -338,7 +341,7 @@ public final class AirPlayMirror: MirrorLink, @unchecked Sendable {
         var skipRecord = false
 
         init(_ p: [String: Any]) {
-            func port(_ k: String) -> UInt16? { PL.int(p[k]).flatMap { $0 > 0 ? UInt16($0) : nil } }
+            func port(_ k: String) -> UInt16? { PL.port(p[k]) }
             events = port("eventPort")
             timing = port("timingPort")
             skipRecord = PL.bool(p["skipRecord"]) ?? false

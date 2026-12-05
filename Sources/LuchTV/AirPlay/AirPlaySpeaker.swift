@@ -72,7 +72,7 @@ public final class AirPlaySpeaker: MirrorLink, @unchecked Sendable {
         ]
         var r = try c.request("SETUP", type: AirPlayRTSP.bplist, body: AirPlayRTSP.plist(body))
         guard r.code == 200 else { throw codeFail(r.code, "SETUP", homeOnly: t.homeOnly) }
-        if let ep = PL.int(r.plist?["eventPort"]), ep > 0 { events = AirPlayEvents.connect(link, port: UInt16(ep)) }
+        if let ep = PL.port(r.plist?["eventPort"]) { events = AirPlayEvents.connect(link, port: ep) }
         r = try c.request("RECORD")
         guard r.code == 200 else { throw codeFail(r.code, "RECORD", homeOnly: t.homeOnly) }
         let stream: [String: Any] = ["streams": [[
@@ -84,9 +84,13 @@ public final class AirPlaySpeaker: MirrorLink, @unchecked Sendable {
         r = try c.request("SETUP", type: AirPlayRTSP.bplist, body: AirPlayRTSP.plist(stream))
         guard r.code == 200 else { throw codeFail(r.code, "SETUP of the stream", homeOnly: t.homeOnly) }
         let s = PL.dict(PL.array(r.plist?["streams"])?.first)
-        guard let dp = PL.int(s?["dataPort"]), dp > 0 else { throw AirPlayFail.other("SETUP of the stream: no data port") }
-        try data.connect(SockAddr(host: c.peer.host, port: UInt16(dp)))
-        theirControl = SockAddr(host: c.peer.host, port: UInt16(PL.int(s?["controlPort"]) ?? 0))
+        guard let dp = PL.port(s?["dataPort"]) else { throw AirPlayFail.other("SETUP of the stream: no data port") }
+        // Without a control port of its own (the syncs go there), the one after the data port, as for mirroring.
+        guard let cp = PL.port(s?["controlPort"]) ?? (dp < .max ? dp + 1 : nil) else {
+            throw AirPlayFail.other("SETUP of the stream: no control port")
+        }
+        try data.connect(SockAddr(host: c.peer.host, port: dp))
+        theirControl = SockAddr(host: c.peer.host, port: cp)
         self.link = link
         name = t.name
         how = link.how

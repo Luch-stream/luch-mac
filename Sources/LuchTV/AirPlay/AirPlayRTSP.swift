@@ -166,6 +166,9 @@ enum PL {
 
     static func int(_ v: Any?) -> Int? { u64(v).map { Int(truncatingIfNeeded: $0) } }
 
+    /// A port the device names: 1 to 65535, nil for anything else (none, 0, negative, too big).
+    static func port(_ v: Any?) -> UInt16? { int(v).flatMap { $0 > 0 ? UInt16(exactly: $0) : nil } }
+
     static func double(_ v: Any?) -> Double? {
         guard let n = v as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
         return n.doubleValue

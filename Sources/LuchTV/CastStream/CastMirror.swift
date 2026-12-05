@@ -112,7 +112,8 @@ public final class CastMirror: MirrorLink, @unchecked Sendable {
         if want.codecs.isEmpty && a == nil { throw TVError("the TV did not take the sound (Opus or AAC)") }
         let size = fitPicture(want.width, want.height, into: answer.maxSize)
         let kbps = answer.maxBps.map { min(want.kbps, $0 / 1000) } ?? want.kbps
-        let delay = answer.maxDelayMs.map { min(delayMs, $0) } ?? delayMs
+        // At least 1 ms whatever the TV said: a sender's delay goes into unsigned times.
+        let delay = max(1, answer.maxDelayMs.map { min(delayMs, $0) } ?? delayMs)
         picture = v.map { MirrorPicture(codec: $0.mime, width: size.0, height: size.1, fps: want.fps, kbps: kbps) }
 
         let udp = try UDPLink(host: d.address, port: answer.udpPort, interface: d.interface)

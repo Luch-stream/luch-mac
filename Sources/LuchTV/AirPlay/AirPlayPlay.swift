@@ -186,7 +186,7 @@ public enum AirPlayPlay {
             ]
             var r = try c.request("SETUP", type: AirPlayRTSP.bplist, body: AirPlayRTSP.plist(body))
             guard r.code == 200 else { throw codeFail(r.code, "SETUP", homeOnly: t.homeOnly) }
-            if let ep = PL.int(r.plist?["eventPort"]), ep > 0 { events = AirPlayEvents.connect(link, port: UInt16(ep)) }
+            if let ep = PL.port(r.plist?["eventPort"]) { events = AirPlayEvents.connect(link, port: ep) }
             startClock(timing)
             r = try c.request("RECORD")
             guard r.code == 200 else { throw codeFail(r.code, "RECORD", homeOnly: t.homeOnly) }

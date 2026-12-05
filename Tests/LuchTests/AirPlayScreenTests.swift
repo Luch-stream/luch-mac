@@ -223,6 +223,16 @@ final class AirPlayScreenTests: XCTestCase {
         }
     }
 
+    /// A port a device names in its answer is 1 to 65535; anything else is no port, not a trap in UInt16(_:).
+    func testDevicePortsAreCheckedNotTrapped() {
+        XCTAssertEqual(PL.port(NSNumber(value: 7000)), 7000)
+        XCTAssertEqual(PL.port(NSNumber(value: 65535)), 65535)
+        for bad: Any? in [nil, NSNumber(value: 0), NSNumber(value: -1), NSNumber(value: 65536),
+                          NSNumber(value: Int64.max), NSNumber(value: true), "7000"] {
+            XCTAssertNil(PL.port(bad), "\(String(describing: bad))")
+        }
+    }
+
     /// A speaker's realtime stream numbers its nonces by packet, not by the 16-bit sequence number that comes round
     /// after 65536 packets under the same key; the nonce rides in the packet's tail and the packet opens with it.
     func testRealtimeSoundNoncesArePacketCounters() throws {
