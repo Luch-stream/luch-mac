@@ -160,6 +160,10 @@ enum DTLS {
         var nextMsgSeq = 0
         /// message_seq -> (type, length, bytes, which bytes are in).
         var partial: [Int: (ht: UInt8, len: Int, body: [UInt8], have: [Bool])] = [:]
+        /// The longest handshake message taken (a certificate chain is a few kilobytes), and how many messages past
+        /// the next one are kept.
+        static let maxMessage = 32 * 1024
+        static let window = 8
         var transcript: [UInt8] = []
         var write: Cipher?
         var read: Cipher?
@@ -234,10 +238,14 @@ enum DTLS {
                         let flen = try u24(plain, at + 9)
                         guard at + 12 + flen <= plain.count else { throw Failure("a fragment past its record") }
                         guard off + flen <= len else { throw Failure("a fragment past its message") }
-                        if seq >= nextMsgSeq {
+                        guard len <= Self.maxMessage else { throw Failure("a handshake message of \(len) bytes") }
+                        // Only the next few messages are kept: a sink's flight is five, and nothing ahead of it
+                        // may hold memory.
+                        if seq >= nextMsgSeq, seq < nextMsgSeq + Self.window {
                             var e = partial[seq] ?? (ht, len, [UInt8](repeating: 0, count: len),
                                                      [Bool](repeating: false, count: len))
                             guard e.len == len else { throw Failure("a message's fragments disagree on its length") }
+                            guard e.ht == ht else { throw Failure("a message's fragments disagree on its type") }
                             e.body.replaceSubrange(off..<off + flen, with: plain[at + 12..<at + 12 + flen])
                             for i in off..<off + flen { e.have[i] = true }
                             partial[seq] = e
@@ -278,33 +286,36 @@ enum DTLS {
 
     /// The SubjectPublicKeyInfo's algorithm OID and key bits of a DER certificate, read just far enough.
     static func certKey(_ der: [UInt8]) throws -> (oid: [UInt8], key: [UInt8]) {
-        func tlv(_ at: Int) throws -> (tag: UInt8, start: Int, len: Int) {
-            guard at + 1 < der.count else { throw Failure("certificate cut short") }
+        /// The element at `at`, which with its contents ends by `end` (its parent's end).
+        func tlv(_ at: Int, _ end: Int) throws -> (tag: UInt8, start: Int, len: Int) {
+            guard at >= 0, end <= der.count, at + 2 <= end else { throw Failure("certificate cut short") }
             let l0 = Int(der[at + 1])
             var len = l0, hdr = 2
             if l0 >= 0x80 {
+                // The long form: 1 to 3 bytes of length (no certificate is 16 MB); 0x80 (no length) is not DER.
                 let n = l0 & 0x7f
-                guard n <= 4, at + 2 + n <= der.count else { throw Failure("certificate cut short") }
+                guard (1...3).contains(n) else { throw Failure("a certificate length of \(n) bytes") }
+                guard at + 2 + n <= end else { throw Failure("certificate cut short") }
                 len = der[at + 2..<at + 2 + n].reduce(0) { $0 << 8 | Int($1) }
                 hdr = 2 + n
             }
-            guard at + hdr + len <= der.count else { throw Failure("certificate cut short") }
+            guard len <= end - at - hdr else { throw Failure("certificate cut short") }
             return (der[at], at + hdr, len)
         }
-        let cert = try tlv(0)
-        let tbs = try tlv(cert.start)
+        func end(_ t: (tag: UInt8, start: Int, len: Int)) -> Int { t.start + t.len }
+        let cert = try tlv(0, der.count)
+        let tbs = try tlv(cert.start, end(cert))
         var at = tbs.start
-        let first = try tlv(at)
-        if first.tag == 0xa0 { at = first.start + first.len }
+        let first = try tlv(at, end(tbs))
+        if first.tag == 0xa0 { at = end(first) }
         // serial, signature, issuer, validity, subject
         for _ in 0..<5 {
-            let t = try tlv(at)
-            at = t.start + t.len
+            at = end(try tlv(at, end(tbs)))
         }
-        let spki = try tlv(at)
-        let alg = try tlv(spki.start)
-        let oid = try tlv(alg.start)
-        let bits = try tlv(alg.start + alg.len)
+        let spki = try tlv(at, end(tbs))
+        let alg = try tlv(spki.start, end(spki))
+        let oid = try tlv(alg.start, end(alg))
+        let bits = try tlv(end(alg), end(spki))
         guard bits.len >= 1 else { throw Failure("certificate key empty") }
         return (Array(der[oid.start..<oid.start + oid.len]), Array(der[bits.start + 1..<bits.start + bits.len]))
     }

@@ -137,4 +137,40 @@ final class DTLSTests: XCTestCase {
         XCTAssertEqual(Array(done[0].1[12...]), body)
         XCTAssertThrowsError(try a.takeIn(fragment(0, 10) + [1], app: &app), "a record past its datagram")
     }
+    /// A fragment's header is the other side's word: a message longer than any handshake, one far ahead of the next,
+    /// or fragments that disagree on the type hold no memory and do not get in.
+    func testReassemblyHoldsOnlyWhatTheHandshakeNeeds() throws {
+        func fragment(_ ht: UInt8, len: Int, seq: Int, _ bytes: [UInt8]) -> [UInt8] {
+            let f = [ht] + DTLS.be24(len) + DTLS.be16(seq) + DTLS.be24(0) + DTLS.be24(bytes.count) + bytes
+            return [DTLS.ctHandshake] + DTLS.version + [0, 0, 0, 0, 0, 0, 0, 0] + DTLS.be16(f.count) + f
+        }
+        var app: [[UInt8]] = []
+        var a = DTLS.Layer()
+        XCTAssertThrowsError(try a.takeIn(fragment(DTLS.htCertificate, len: 0xff_ffff, seq: 0, [1]), app: &app),
+                             "16 MB for one message")
+        XCTAssertTrue(a.partial.isEmpty)
+        for seq in [DTLS.Layer.window, 1000, 0xffff] {
+            XCTAssertTrue(try a.takeIn(fragment(DTLS.htCertificate, len: 4, seq: seq, [1]), app: &app).isEmpty)
+        }
+        XCTAssertTrue(a.partial.isEmpty, "messages past the window are dropped")
+        XCTAssertTrue(try a.takeIn(fragment(DTLS.htCertificate, len: 4, seq: 1, [1]), app: &app).isEmpty)
+        XCTAssertEqual(a.partial.count, 1)
+        XCTAssertThrowsError(try a.takeIn(fragment(DTLS.htServerKeyExchange, len: 4, seq: 1, [2]), app: &app),
+                             "the same message as another type")
+        XCTAssertThrowsError(try a.takeIn(fragment(DTLS.htCertificate, len: 5, seq: 1, [2]), app: &app))
+    }
+
+    /// A certificate's lengths are the sink's word too: a length of more than 3 bytes, none (0x80), or an element
+    /// longer than the one holding it is refused, and no cut of a good certificate traps.
+    func testACertificatesLengthsAreChecked() throws {
+        let good = DTLS.Identity(name: "Office PC").cert
+        for n in 0..<good.count {
+            XCTAssertThrowsError(try DTLS.certKey(Array(good[0..<n])), "cut at \(n)")
+        }
+        XCTAssertThrowsError(try DTLS.certKey([0x30, 0x84, 0, 0, 0, 1, 0]), "4 bytes of length")
+        XCTAssertThrowsError(try DTLS.certKey([0x30, 0x89, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]))
+        XCTAssertThrowsError(try DTLS.certKey([0x30, 0x80, 0x30, 0x00, 0x00, 0x00]), "no length is not DER")
+        // The certificate says 4 bytes, its first element 0x7f: past its parent, though not past the bytes.
+        XCTAssertThrowsError(try DTLS.certKey([0x30, 0x04, 0x30, 0x7f] + [UInt8](repeating: 0, count: 200)))
+    }
 }
