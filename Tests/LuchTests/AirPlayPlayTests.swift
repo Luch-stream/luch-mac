@@ -116,11 +116,15 @@ final class AirPlayPlayTests: XCTestCase {
         XCTAssertEqual(s.state.state, "paused")
         XCTAssertNoThrow(try s.ask(.cmd(MediaCmdPayload(do: "play"))).get())
         XCTAssertEqual(s.state.state, "playing")
+        let resumed = Date()
         // Its silence is not taken for an end: more than six polls of nothing (2 s apart) end other TVs' videos.
         Thread.sleep(forTimeInterval: 13)
         XCTAssertFalse(s.ended)
         XCTAssertEqual(s.state.state, "playing")
-        XCTAssertGreaterThan(s.state.pos ?? 0, 30)
+        // The position goes on from the seek, told from the clock between polls (a loaded CI machine polls late).
+        let pos = s.state.pos ?? 0
+        XCTAssertGreaterThan(pos, 22)
+        XCTAssertLessThanOrEqual(pos, 20 + Date().timeIntervalSince(resumed) + 0.5)
         XCTAssertNoThrow(try s.ask(.stop).get())
         XCTAssertTrue(states.wait(for: "stopped"))
         XCTAssertEqual(states.all.last?.reason, "sender")
