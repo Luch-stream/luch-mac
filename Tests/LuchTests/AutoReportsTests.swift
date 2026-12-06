@@ -525,6 +525,39 @@ final class AutoReportsTests: XCTestCase {
         XCTAssertTrue(server.requests.isEmpty)
     }
 
+    /// LUCH-M: a crash of a build run from the checkout (no bundle, so no bundle id; or no version) came in as the
+    /// app's. Only a report of this app's bundle, with a version, is the app's.
+    func testAReportWithoutTheBundleIdOrAVersionIsNotTheApps() throws {
+        let server = Server()
+        let dir = try tempDir()
+        let diag = try tempDir()
+        func header(_ f: (inout [String: Any]) -> Void) throws -> Data {
+            let d = try ips()
+            let nl = d.firstIndex(of: 0x0A)!
+            var head = try XCTUnwrap(try JSONSerialization.jsonObject(with: d[..<nl]) as? [String: Any])
+            f(&head)
+            return (try JSONSerialization.data(withJSONObject: head)) + d[nl...]
+        }
+        try header { $0["bundleID"] = nil }.write(to: diag.appendingPathComponent("LuchApp-2026-01-02-030401.ips"))
+        try header { $0["bundleID"] = "" }.write(to: diag.appendingPathComponent("LuchApp-2026-01-02-030402.ips"))
+        try header { $0["app_version"] = "" }.write(to: diag.appendingPathComponent("LuchApp-2026-01-02-030403.ips"))
+        try header { $0["app_version"] = nil }.write(to: diag.appendingPathComponent("LuchApp-2026-01-02-030404.ips"))
+        try header { $0["bundleID"] = "dev.someone.else" }
+            .write(to: diag.appendingPathComponent("LuchApp-2026-01-02-030405.ips"))
+        let r = try reporter(server, dir: dir, ips: diag)
+        let done = expectation(description: "scanned")
+        r.scan(final: true) { done.fulfill() }
+        wait(for: [done], timeout: 10)
+        XCTAssertTrue(server.requests.isEmpty, "\(server.requests.count) sent")
+
+        // The same report with both is the app's.
+        try ips().write(to: diag.appendingPathComponent("LuchApp-2026-01-02-030406.ips"))
+        let again = expectation(description: "scanned again")
+        r.scan(final: true) { again.fulfill() }
+        wait(for: [again], timeout: 10)
+        XCTAssertEqual(server.requests.count, 1)
+    }
+
     // MARK: - the handlers, in a process that crashes
 
     func probe(_ mode: String) throws -> Incident {

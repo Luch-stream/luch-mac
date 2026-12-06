@@ -208,8 +208,10 @@ public final class AutoReports {
                 limit.ipsChecked = modified.timeIntervalSince1970
                 continue
             }
+            // The app's own bundle, with a version: a build run from the checkout (no bundle id, no version) has
+            // the same process name and is not a release anyone runs (LUCH-M).
             guard let data = readHead(url), let head = IPS.header(data), head.app == config.processName,
-                  config.bundleID == nil || head.bundleID == nil || head.bundleID == config.bundleID,
+                  let ours = config.bundleID, !ours.isEmpty, head.bundleID == ours, !head.version.isEmpty,
                   let incident = IPS.parse(data) else {
                 limit.ipsChecked = modified.timeIntervalSince1970
                 continue
