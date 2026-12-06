@@ -5,24 +5,54 @@
 import AppKit
 import LuchNet
 import LuchTV
+import UniformTypeIdentifiers
+
+/// What a TV's menu offers: videos, sound and links ("media"), photos, from what its device's ways do (`Entry.can`),
+/// not from their kinds: an old-way AirPlay projector plays videos and links but shows photos only through another of
+/// its ways (DLNA, Cast); an AirPlay speaker or a Miracast sink plays nothing.
+struct TVOffer: Equatable {
+    var media: Bool
+    var photo: Bool
+    /// Documents too (a Luch receiver among its ways): any file goes.
+    var doc = false
+
+    /// "Show File…".
+    var files: Bool { media || photo }
+
+    /// The file panel's kinds: those the TV plays; empty: any.
+    var types: [UTType] {
+        doc ? [] : (media ? [UTType.audiovisualContent] : []) + (photo ? [UTType.image] : [])
+    }
+
+    /// `group` is the row's ways (TVs.groups); without them yet, the row's kind's.
+    static func of(_ group: [Entry]?, row: String) -> TVOffer {
+        let can = group?.map(\.can) ?? [TVKind.of(row).can]
+        return TVOffer(media: can.contains { $0.contains("media") }, photo: can.contains { $0.contains("photo") },
+                       doc: can.contains { $0.contains("doc") })
+    }
+}
 
 extension AppDelegate {
     func tvMenu(_ r: Receiver) -> NSMenu {
         // The way and what it does come first, from decorate() (WayMenu.swift).
         let m = NSMenu()
         tvMirrorItems(r).forEach(m.addItem)
-        // A TV that only shows the screen plays no files or links from here.
-        let plays = caster.tvs.groups(luch: Caster.entries(receivers)).first { $0.contains { $0.id == r.id } }?
-            .contains { $0.kind.can.contains("media") } ?? TVKind.of(r.id).can.contains("media")
-        guard plays else { return m }
+        // What its ways play: a TV that only shows the screen plays no files or links from here.
+        let offer = TVOffer.of(caster.tvs.groups(luch: Caster.entries(receivers)).first { $0.contains { $0.id == r.id } },
+                               row: r.id)
+        guard offer.files else { return m }
         m.addItem(.separator())
-        m.addItem(.run("Show File…", symbol: "doc") { [weak self] in self?.chooseFiles(for: r) })
-        let link = Self.clipboardLink()
-        let linkTitle = link.flatMap { URL(string: $0)?.host }.map { "Show Link from Clipboard (\($0))" }
-            ?? "Show Link from Clipboard"
-        m.addItem(.run(linkTitle, enabled: link != nil, symbol: "link") { [weak self] in
-            if let link { self?.send(["cmd": "cast", "items": [link]], to: r) }
+        m.addItem(.run(offer.media ? "Show File…" : "Show Photos…", symbol: offer.media ? "doc" : "photo") { [weak self] in
+            self?.chooseFiles(for: r, types: offer.types)
         })
+        if offer.media {
+            let link = Self.clipboardLink()
+            let linkTitle = link.flatMap { URL(string: $0)?.host }.map { "Show Link from Clipboard (\($0))" }
+                ?? "Show Link from Clipboard"
+            m.addItem(.run(linkTitle, enabled: link != nil, symbol: "link") { [weak self] in
+                if let link { self?.send(["cmd": "cast", "items": [link]], to: r) }
+            })
+        }
         guard let s = caster.tvs.session(r.id) else { return m }
 
         m.addItem(.separator())
@@ -43,7 +73,7 @@ extension AppDelegate {
         m.addItem(.run("Forward 30 s", symbol: "goforward.30") { [weak self] in
             self?.send(["cmd": "media_cmd", "media": ["do": "skip", "by": 30]], to: r)
         })
-        if s.device.kind.can.contains("rate") {
+        if s.device.can.contains("rate") {
             let speed = NSMenuItem(title: "Speed", action: nil, keyEquivalent: "")
             let speeds = NSMenu()
             let now = state.rate ?? 1

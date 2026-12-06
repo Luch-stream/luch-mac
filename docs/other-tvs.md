@@ -17,10 +17,13 @@ is reached (LuchWays); "Other ways…" picks another one by hand.
 
 `Mirror Screen` on a row takes the first of Luch, Cast, Miracast, AirPlay that the TV has (`pickMirror`, luchd's
 `tv::RANKING`), or the way picked under "Other ways…" when it can show the screen. Media keeps its own order (Luch,
-Cast, DLNA, AirPlay: `pickMedia`), passing by a way that plays nothing (Miracast, an AirPlay speaker); a Miracast sink
-plays no files from here, so its row offers the screen only. luch-win ranks AirPlay ahead of DLNA for media; here DLNA
-stays ahead, which matters most for an AirPlay TV of the old way (below): DLNA tells what plays and when it ends,
-that one tells nothing. `luchctl mirror <tv>`
+Cast, DLNA, AirPlay: `pickMedia`), passing by a way that does not play what is cast (Miracast, an AirPlay speaker, an
+old-way AirPlay TV for photos); a Miracast sink plays no files from here, so its row offers the screen only. DLNA stays
+ahead of AirPlay because it tells what plays and when it ends, and an old-way AirPlay TV (below) tells nothing; luch-win
+ranks AirPlay ahead of DLNA today and is to follow this order. What a row offers (Show File…, a link, photos; its badges
+and line) comes from what its device's ways do (`TVOffer`, `Entry.can`), not their kinds: an old-way AirPlay projector
+offers videos and links (its file panel takes no pictures), photos only when another of its ways shows them, and a
+photo cast goes to that way even with AirPlay picked by hand. `luchctl mirror <tv>`
 goes the same way (`--system` for macOS's own AirPlay mirroring).
 
 ## AirPlay: ours first, the system's second

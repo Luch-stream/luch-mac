@@ -171,12 +171,13 @@ public func pick(_ groups: [[Entry]], id: String, forced: TVKind?) -> Entry? {
     return g.first { $0.kind == forced }
 }
 
-/// The way to play a link, a file or photos on a row: the one of kind `forced`, else the TV's best way that plays
-/// (a way that shows the screen only, Miracast, is passed by). So Cast and DLNA go ahead of an AirPlay TV of the old
-/// way, which says nothing of what it plays. Nil when it has none that plays, or not the one forced.
-public func pickMedia(_ groups: [[Entry]], id: String, forced: TVKind?) -> Entry? {
+/// The way to play a link, a file or photos on a row: the one of kind `forced`, else the TV's best way that plays it
+/// (`need` "media" or "photo"; nil: either). A way that shows the screen only (Miracast) is passed by, and so is one
+/// that does not do the `need` (an AirPlay TV of the old way shows no photos). So Cast and DLNA go ahead of that
+/// AirPlay, which says nothing of what it plays. Nil when it has none that does, or not the one forced.
+public func pickMedia(_ groups: [[Entry]], id: String, forced: TVKind?, need: String? = nil) -> Entry? {
     guard let g = groups.first(where: { $0.contains { $0.id == id } }) else { return nil }
-    let plays = { (e: Entry) in e.can.contains("media") || e.can.contains("photo") }
+    let plays = { (e: Entry) in need.map { e.can.contains($0) } ?? (e.can.contains("media") || e.can.contains("photo")) }
     if let forced { return g.first { $0.kind == forced && plays($0) } }
     return g.first(where: plays)
 }

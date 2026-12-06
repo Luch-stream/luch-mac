@@ -15,6 +15,7 @@ import LuchWays
 import LuchWeb
 import ServiceManagement
 import SystemConfiguration
+import UniformTypeIdentifiers
 
 /// `@unchecked Sendable`: the only stored property is `UserDefaults`, documented thread-safe.
 final class Preferences: @unchecked Sendable {
@@ -1151,7 +1152,9 @@ extension AppDelegate {
         // A retry after pairing sends the same request again: it is handed over (a dictionary is not Sendable).
         let asked = Handoff<[String: Any]>()
         // A way picked by hand in "Other ways…" goes with every cast to this row.
-        asked.set(WayPicks.shared.apply(request, row: r.id))
+        asked.set(WayPicks.shared.apply(request, row: r.id,
+                                        group: caster.tvs.groups(luch: Caster.entries(receivers))
+                                            .first { $0.contains { $0.id == r.id } }))
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self, let request = asked.value else { return }
             let response = self.caster.run(request, on: r)
@@ -1174,8 +1177,10 @@ extension AppDelegate {
         }
     }
 
-    func chooseFiles(for r: Receiver) {
+    /// `types`: the kinds of file the TV plays (TVOffer); empty: any (a Luch receiver shows documents too).
+    func chooseFiles(for r: Receiver, types: [UTType] = []) {
         let panel = NSOpenPanel()
+        if !types.isEmpty { panel.allowedContentTypes = types }
         panel.title = "Show on \(r.name)"
         panel.prompt = "Show"
         panel.allowsMultipleSelection = true

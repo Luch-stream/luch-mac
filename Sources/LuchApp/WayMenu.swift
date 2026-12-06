@@ -3,6 +3,7 @@
 // The words and icons are luch-linux's (assets/transports), in LuchWays.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import AppKit
+import LuchCast
 import LuchNet
 import LuchTV
 import LuchWays
@@ -26,10 +27,11 @@ struct WayRow: Equatable {
                                    address: r.address, port: r.port)]
         // A Miracast sink is shown as the way this Mac reaches it (MS-MICE); picks are kept as kinds.
         let pickedWay = ways.first { $0.kind.rawValue == picked }?.kind.way
-        let choices = Ways.choices(ways.map { ($0.kind.way, $0.id, $0.kind.can) }, forced: pickedWay)
+        // What each way does for this TV: its device's (an AirPlay speaker neither mirrors nor plays files).
+        let choices = Ways.choices(ways.map { ($0.kind.way, $0.id, $0.can) }, forced: pickedWay)
         let used = choices.first(where: \.picked) ?? choices.first
         let way = used?.way ?? .luch
-        let can = ways.first { $0.id == used?.id }?.kind.can
+        let can = ways.first { $0.id == used?.id }?.can
         return WayRow(way: way, badges: Ways.badges(way, can: can), line: Ways.line(way, can: can), choices: choices)
     }
 }
@@ -46,11 +48,15 @@ final class WayPicks: @unchecked Sendable {
         set { lock.withLock { picked[row] = newValue } }
     }
 
-    /// `request` with the picked way as `options.transport`, for a cast to `row`.
-    func apply(_ request: [String: Any], row: String) -> [String: Any] {
-        // A way that shows the screen only (Miracast, AirPlay) is no transport for files: the cast takes the best.
-        guard request["cmd"] as? String == "cast", let kind = self[row],
-              TVKind(rawValue: kind)?.can.contains("media") ?? true else { return request }
+    /// `request` with the picked way as `options.transport`, for a cast to `row` whose ways are `group`.
+    func apply(_ request: [String: Any], row: String, group: [Entry]? = nil) -> [String: Any] {
+        // A way that does not play what is cast (Miracast shows the screen only; an old-way AirPlay TV no photos) is no
+        // transport for it: the cast takes the TV's best way that plays it. Without the ways known, the kind's.
+        guard request["cmd"] as? String == "cast", let kind = self[row] else { return request }
+        let items = request["items"] as? [String] ?? []
+        let need = !items.isEmpty && items.allSatisfy { Cast.kind($0) == .image } ? "photo" : "media"
+        let can = group.map { g in g.first { $0.kind.rawValue == kind }?.can ?? [] } ?? TVKind(rawValue: kind)?.can
+        guard can?.contains(need) ?? true else { return request }
         var out = request
         var options = request["options"] as? [String: Any] ?? [:]
         if options["transport"] == nil { options["transport"] = kind }

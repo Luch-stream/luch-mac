@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import AppKit
+import UniformTypeIdentifiers
 import XCTest
 import LuchNet
 import LuchTV
@@ -128,6 +129,76 @@ final class WaysTests: XCTestCase {
         let own: [String: Any] = ["cmd": "cast", "options": ["transport": "luch"]]
         XCTAssertEqual((picks.apply(own, row: "3f0c2a8e")["options"] as? [String: Any])?["transport"] as? String,
                        "luch", "a transport already asked for stays")
+    }
+
+    // MARK: - what a row offers
+
+    /// An XGIMI projector's AirPlay (the old way, no `deviceid`): videos and links, no photos.
+    func oldWayAirPlay() throws -> Entry {
+        let txt = ["model": "AppleTV3,2", "srcvers": "220.68", "features": "0x527FFFF7,0x1E", "flags": "0x4"]
+        return Entry(try XCTUnwrap(AirPlayDNS.device(address: "192.168.1.82", port: 7000, txt: txt,
+                                                     instance: "Projector")))
+    }
+
+    func row(_ e: Entry) -> Receiver {
+        Receiver(id: e.id, name: e.name, model: e.model, address: e.address, interfaceName: "", interfaceIndex: 0,
+                 port: e.port, service: e.kind.rawValue)
+    }
+
+    /// What a row offers (files, links, photos) comes from what its device's ways do, not from their kinds: an old-way
+    /// AirPlay projector plays videos and links but shows photos only through another of its ways; a speaker or a
+    /// Miracast sink plays nothing.
+    func testARowOffersWhatItsDevicesWaysDo() throws {
+        let ap = try oldWayAirPlay()
+        let dlna = Entry(kind: .dlna, id: "dlna:p", name: "Projector", model: "", address: "192.168.1.82", port: 1400)
+        let mice = Entry(kind: .miracast, id: "miracast:p", name: "Projector", model: "", address: "192.168.1.82",
+                         port: 7250)
+        XCTAssertEqual(TVOffer.of([ap], row: ap.id), TVOffer(media: true, photo: false))
+        XCTAssertTrue(TVOffer.of([ap], row: ap.id).files)
+        XCTAssertEqual(TVOffer.of([ap], row: ap.id).types, [.audiovisualContent], "the file panel offers no pictures")
+        XCTAssertEqual(TVOffer.of([ap, dlna], row: ap.id), TVOffer(media: true, photo: true), "DLNA shows the photos")
+        XCTAssertEqual(TVOffer.of([ap, mice], row: ap.id), TVOffer(media: true, photo: false))
+        XCTAssertEqual(TVOffer.of([mice], row: mice.id), TVOffer(media: false, photo: false))
+        XCTAssertFalse(TVOffer.of([mice], row: mice.id).files)
+        // An AirPlay speaker: sound only, nothing to show.
+        let pod = Entry(try XCTUnwrap(AirPlayDNS.device(
+            address: "192.168.1.30", port: 7000,
+            txt: ["deviceid": "AA:BB:CC:DD:EE:FF", "features": "0x4A7FDFD5,0x3C155FDE", "model": "AudioAccessory5,1"],
+            instance: "Kitchen")))
+        XCTAssertEqual(TVOffer.of([pod], row: pod.id), TVOffer(media: false, photo: false))
+        // A Luch receiver among its ways shows documents too: the file panel takes any file.
+        let luch = Entry(kind: .luch, id: "3f0c", name: "Projector", model: "", address: "192.168.1.82", port: 47800)
+        XCTAssertEqual(TVOffer.of([luch, ap], row: ap.id).types, [])
+        // Without its ways known yet, its kind's.
+        XCTAssertEqual(TVOffer.of(nil, row: "dlna:x"), TVOffer(media: true, photo: true))
+        XCTAssertEqual(TVOffer.of(nil, row: "miracast:x"), TVOffer(media: false, photo: false))
+
+        // The row's badges and line are its device's too: the speaker neither mirrors nor plays files.
+        let speaker = WayRow.of(row(pod), group: [pod], picked: nil)
+        XCTAssertEqual(speaker.badges, [.audio])
+        XCTAssertEqual(speaker.line, Ways.line(.airplay, can: ["audio", "volume"]))
+        XCTAssertEqual(speaker.choices.map(\.line), [Ways.line(.airplay, can: ["audio", "volume"])])
+    }
+
+    /// A way picked by hand goes with a cast only when it can play what is cast: a photo to an old-way AirPlay
+    /// projector picked by hand goes the TV's best way that shows photos.
+    func testAPickedWayGoesWithACastItCanPlay() throws {
+        let ap = try oldWayAirPlay()
+        let dlna = Entry(kind: .dlna, id: "dlna:p", name: "Projector", model: "", address: "192.168.1.82", port: 1400)
+        let picks = WayPicks()
+        picks[dlna.id] = "airplay"
+        let film: [String: Any] = ["cmd": "cast", "items": ["/tmp/film.mp4"]]
+        let photo: [String: Any] = ["cmd": "cast", "items": ["/tmp/a.jpg", "/tmp/b.png"]]
+        let transport = { (r: [String: Any]) in (r["options"] as? [String: Any])?["transport"] as? String }
+        XCTAssertEqual(transport(picks.apply(film, row: dlna.id, group: [dlna, ap])), "airplay")
+        XCTAssertNil(transport(picks.apply(photo, row: dlna.id, group: [dlna, ap])), "AirPlay shows no photos there")
+        picks[dlna.id] = "miracast"
+        XCTAssertNil(transport(picks.apply(film, row: dlna.id, group: [dlna, ap])), "a way it has not")
+        // And the TV's own pick for a photo passes the AirPlay way by.
+        XCTAssertEqual(pickMedia([[dlna, ap]], id: ap.id, forced: nil, need: "photo")?.kind, .dlna)
+        XCTAssertNil(pickMedia([[ap]], id: ap.id, forced: nil, need: "photo"))
+        XCTAssertNil(pickMedia([[dlna, ap]], id: ap.id, forced: .airplay, need: "photo"))
+        XCTAssertEqual(pickMedia([[dlna, ap]], id: ap.id, forced: .airplay, need: "media")?.kind, .airplay)
     }
 
     // MARK: - pictures

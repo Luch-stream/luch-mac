@@ -185,8 +185,11 @@ public final class TVs {
             switch cmd {
             case "cast":
                 guard isTV else { return nil }
-                // The TV's best way that plays (Miracast only shows the screen), else the row's for its words.
-                let way = pickMedia(groups, id: row, forced: forced) ?? way
+                // The TV's best way that plays this (Miracast only shows the screen; an old-way AirPlay TV shows no
+                // photos), else the row's for its words.
+                let items = request["items"] as? [String] ?? []
+                let need = !items.isEmpty && items.allSatisfy { Cast.kind($0) == .image } ? "photo" : "media"
+                let way = pickMedia(groups, id: row, forced: forced, need: need) ?? way
                 guard let id = way?.id, let d = device(id) else { return ["error": .string("the TV went away")] }
                 return ["ok": .bool(true), "kind": .string(try cast(row: row, device: d, request: request,
                                                                     files: try files()))]
