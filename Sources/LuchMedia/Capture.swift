@@ -47,7 +47,9 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
     /// `windowID`: that window alone, fitted into the frame with bars. `displayID`: that display (a virtual screen),
     /// waited for as it comes up: the first time for a TV, macOS asks whether to extend the desktop onto it or mirror
     /// this one, and shows it only once that is answered. Else `displayIndex`.
-    public func start(displayIndex: Int?, displayID: CGDirectDisplayID? = nil, windowID: CGWindowID? = nil,
+    /// `tvScreen`: `displayID` is the TV's own virtual screen, not one of this Mac's, which is what a failure says.
+    public func start(displayIndex: Int?, displayID: CGDirectDisplayID? = nil, tvScreen: Bool = false,
+                      windowID: CGWindowID? = nil,
                       width: Int, height: Int, fps: Int, audio: Bool, fit: FitMode = .crop) async throws {
         var content = try await Self.shareableContent()
         if let windowID {
@@ -71,11 +73,16 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
                 content = try await Self.shareableContent()
             }
         }
+        // ScreenCaptureKit lists no screen at all: this Mac is locked, asleep, or its lid closed with none attached.
         guard !content.displays.isEmpty else { throw CaptureError.noDisplays }
         let displays = content.displays
         let display: SCDisplay
         if let id = displayID {
-            guard let d = displays.first(where: { $0.displayID == id }) else { throw CaptureError.noDisplays }
+            // Not there after the minute. The TV's virtual screen: macOS's Extend/Mirror question was not answered,
+            // or Mirror was chosen (no screen of its own then). One of this Mac's: it was unplugged.
+            guard let d = displays.first(where: { $0.displayID == id }) else {
+                throw tvScreen ? CaptureError.tvScreenNotUp : CaptureError.displayGone
+            }
             display = d
         } else if let index = displayIndex {
             guard index >= 0 && index < displays.count else { throw CaptureError.badDisplay(index, displays.count) }
@@ -249,6 +256,10 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
 
 public enum CaptureError: Error, LocalizedError {
     case noDisplays
+    /// The TV's own (virtual) screen never appeared to capture.
+    case tvScreenNotUp
+    /// The screen of this Mac's that was chosen is not connected.
+    case displayGone
     case noContent
     case badDisplay(Int, Int)
     case noWindow
@@ -256,6 +267,8 @@ public enum CaptureError: Error, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .noDisplays: return "no displays to capture"
+        case .displayGone: return "the chosen screen is not connected to this Mac"
+        case .tvScreenNotUp: return "the TV's screen did not come up: answer macOS's Extend/Mirror question with Extend"
         case .noWindow: return "the window is gone (closed or minimized)"
         case .noContent: return "ScreenCaptureKit returned no content (screen recording permission?)"
         case let .badDisplay(index, count): return "display \(index) does not exist (\(count) available)"

@@ -740,6 +740,7 @@ public final class Engine: @unchecked Sendable {
         do {
             try await capture.start(displayIndex: options.display,
                                     displayID: self.virtualScreen?.displayID ?? options.displayID,
+                                    tvScreen: self.virtualScreen != nil,
                                     windowID: options.window, width: size.w, height: size.h,
                                     fps: size.fps, audio: audio, fit: options.fit)
         } catch {

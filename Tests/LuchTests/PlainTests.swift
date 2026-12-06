@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import XCTest
 @testable import LuchEngine
+import LuchMedia
 
 /// The menu's plain words: the same kinds of trouble as GNOME's plain.js (gnome-extension/tests/problems.json),
 /// why a session ended, and the line about a running session.
@@ -35,6 +36,18 @@ final class PlainTests: XCTestCase {
     }
 
 
+    /// LUCH-N: two situations said "no displays to capture". This Mac's screen locked or asleep is the person's
+    /// situation, not reported; the TV's screen that never came up is told apart, with what to do.
+    func testNoScreenToCaptureIsToldApartFromTheTVsScreenNotComingUp() {
+        let none = "start failed: \(CaptureError.noDisplays.localizedDescription)"
+        let tv = "start failed: \(CaptureError.tvScreenNotUp.localizedDescription)"
+        XCTAssertNotEqual(none, tv)
+        XCTAssertEqual(Plain.kind(none), "screenOff")
+        XCTAssertTrue(Plain.theirs(none))
+        XCTAssertEqual(Plain.kind(tv), "tvScreen")
+        XCTAssertTrue(Plain.problem(tv)?.contains("Extend") == true)
+        XCTAssertFalse(Plain.theirs(tv), "reported: the virtual screen itself may have failed")
+    }
     func testWhySessionEnded() {
         XCTAssertNil(Plain.stopped("menu"))
         XCTAssertNil(Plain.stopped("switch"))
@@ -90,7 +103,8 @@ final class PlainTests: XCTestCase {
             "refused": "TV refused the connection", "busy": "TV is busy", "already": "already mirroring to x",
             "playingHere": "TV is playing already: stop it first", "codec": "TV cannot decode HEVC, the picture of this group",
             "update": "this receiver version cannot sleep yet: update it", "unreachable": "receiver went away",
-            "localNetwork": "NWError error 50 - Network is down",
+            "localNetwork": "NWError error 50 - Network is down", "screenOff": "no displays to capture",
+            "tvScreen": "the TV's screen did not come up",
         ][kind] ?? kind
     }
 }
