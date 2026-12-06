@@ -113,12 +113,9 @@ final class LuchApplication: NSApplication {
 /// The failures the menu shows the person, as automatic reports take them: not the ones that are their own doing or
 /// a TV's answer to them (a cancel, a refusal, a wrong code, a busy TV), which say nothing about Luch.
 enum ShownFailure {
-    static let theirs: Set<String> = ["cancelled", "refused", "busy", "wrongCode", "codeDigits", "codeLate", "already",
-                                      "playingHere", "sleepOff", "sleepOld"]
-
     /// A refusal or error told in the menu.
     static func report(_ component: String, _ text: String) {
-        guard !theirs.contains(Plain.kind(text)) else { return }
+        guard !Plain.theirs(text) else { return }
         Failures.report(component, text)
     }
 

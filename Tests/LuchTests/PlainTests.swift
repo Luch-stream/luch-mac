@@ -22,6 +22,19 @@ final class PlainTests: XCTestCase {
         }
     }
 
+    /// LUCH-2V: macOS refused the connection because Luch may not use the local network ("NWError error 50 -
+    /// Network is down"): the person is told where to allow it, and it is not an error report.
+    func testNoLocalNetworkPermissionSaysWhereToAllowIt() {
+        for text in ["start failed: The operation couldn’t be completed. (Network.NWError error 50 - Network is down)",
+                     "connect: POSIXErrorCode(rawValue: 50): Network is down"] {
+            XCTAssertEqual(Plain.kind(text), "localNetwork", text)
+            XCTAssertTrue(Plain.problem(text)?.contains("Privacy & Security › Local Network") == true, text)
+            XCTAssertTrue(Plain.theirs(text), text)
+        }
+        XCTAssertFalse(Plain.theirs("receiver went away"), "a TV gone is still told to the developers")
+    }
+
+
     func testWhySessionEnded() {
         XCTAssertNil(Plain.stopped("menu"))
         XCTAssertNil(Plain.stopped("switch"))
@@ -77,6 +90,7 @@ final class PlainTests: XCTestCase {
             "refused": "TV refused the connection", "busy": "TV is busy", "already": "already mirroring to x",
             "playingHere": "TV is playing already: stop it first", "codec": "TV cannot decode HEVC, the picture of this group",
             "update": "this receiver version cannot sleep yet: update it", "unreachable": "receiver went away",
+            "localNetwork": "NWError error 50 - Network is down",
         ][kind] ?? kind
     }
 }

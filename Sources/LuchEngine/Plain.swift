@@ -23,6 +23,9 @@ public enum Plain {
         ("codec", "cannot decode (HEVC|AV1)"),
         ("already", "already (mirroring|connected)"),
         ("update", ": update it\\b|cannot \\w+ yet: update"),
+        // macOS lets an app reach the TVs on the network only once the person allowed it (Privacy & Security ›
+        // Local Network); until then Network.framework says "Network is down" (NWError 50, ENETDOWN).
+        ("localNetwork", "NWError error 50\\b|network is down"),
         ("unreachable", "went away|did not answer| is not connected|channel closed|timed out|connection refused|no route to host"
             + "|network is unreachable|host is down|connection reset|broken pipe"),
     ].map { ($0.0, try! NSRegularExpression(pattern: $0.1, options: [.caseInsensitive])) }
@@ -40,8 +43,17 @@ public enum Plain {
         "codec": "This TV cannot show the picture the way the others already get it. Stop, then start again with it ticked too: a way for all is chosen then.",
         "already": "Already mirroring to this TV.",
         "update": "Luch on the TV is too old for this: update it.",
+        "localNetwork": "This Mac does not let Luch reach the TV. Open System Settings › Privacy & Security › Local Network, turn Luch on, then try again.",
         "unreachable": "The TV does not answer. Check that it is on and Luch is open on it, then try again.",
     ]
+
+    /// The kinds that are the person's own doing, a TV's answer to them, or this Mac's situation (a cancel, a
+    /// refusal, a wrong code, a busy TV): told in the menu, never sent as error reports.
+    public static let theirKinds: Set<String> = ["cancelled", "refused", "busy", "wrongCode", "codeDigits", "codeLate",
+                                                 "already", "playingHere", "sleepOff", "sleepOld", "localNetwork"]
+
+    /// Whether a failure's text is of one of those kinds.
+    public static func theirs(_ text: String) -> Bool { theirKinds.contains(kind(text)) }
 
     /// The kind of trouble a refusal is, or "other" for one told as it is.
     public static func kind(_ text: String) -> String {
