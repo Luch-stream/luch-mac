@@ -185,6 +185,8 @@ public final class TVs {
             switch cmd {
             case "cast":
                 guard isTV else { return nil }
+                // The TV's best way that plays (Miracast only shows the screen), else the row's for its words.
+                let way = pickMedia(groups, id: row, forced: forced) ?? way
                 guard let id = way?.id, let d = device(id) else { return ["error": .string("the TV went away")] }
                 return ["ok": .bool(true), "kind": .string(try cast(row: row, device: d, request: request,
                                                                     files: try files()))]
@@ -227,8 +229,8 @@ public final class TVs {
                 onChange?()
                 return ["ok": .bool(true), "volume": .object(v.dictionary)]
             case "receiver_modes":
-                guard isTV, let k = way?.kind else { return nil }
-                return ["ok": .bool(true), "modes": .array(k.can.filter { $0 == "media" || $0 == "photo" }
+                guard isTV, let w = pickMedia(groups, id: row, forced: forced) ?? way else { return nil }
+                return ["ok": .bool(true), "modes": .array(w.can.filter { $0 == "media" || $0 == "photo" }
                     .map { .string($0) })]
             case "sleep", "page":
                 guard isTV else { return nil }

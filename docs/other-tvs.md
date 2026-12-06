@@ -17,7 +17,10 @@ is reached (LuchWays); "Other ways…" picks another one by hand.
 
 `Mirror Screen` on a row takes the first of Luch, Cast, Miracast, AirPlay that the TV has (`pickMirror`, luchd's
 `tv::RANKING`), or the way picked under "Other ways…" when it can show the screen. Media keeps its own order (Luch,
-Cast, DLNA, AirPlay); a Miracast sink plays no files from here, so its row offers the screen only. `luchctl mirror <tv>`
+Cast, DLNA, AirPlay: `pickMedia`), passing by a way that plays nothing (Miracast, an AirPlay speaker); a Miracast sink
+plays no files from here, so its row offers the screen only. luch-win ranks AirPlay ahead of DLNA for media; here DLNA
+stays ahead, which matters most for an AirPlay TV of the old way (below): DLNA tells what plays and when it ends,
+that one tells nothing. `luchctl mirror <tv>`
 goes the same way (`--system` for macOS's own AirPlay mirroring).
 
 ## AirPlay: ours first, the system's second
@@ -43,6 +46,11 @@ Ported from luchd's `airplay/` (tvpipe's sender spec, the "HAP profile"), so the
 - **Links and photos** (`AirPlayPlay.swift`): the play queue (feature 49), AirPlay 1's `/play` where the queue is
   refused, JPEGs by `/photo`; any other picture, or a TV without `/photo`, as a still: one H.264 IDR of `I_PCM`
   macroblocks made here (no encoder), over a mirroring session.
+- **Links to the old way** (XGIMI's projectors, `AppleTV3,2`, features 0 and 14 without HomeKit pairing): videos and
+  links by AirPlay 1's `POST /play` (a binary plist) on its `_airplay._tcp` port (7000), unpaired, then `/rate`,
+  `/scrub`, `/stop` (luch-win 4697b0f, shown live on a MoGo 4, 2026-12-06). Its `/playback-info` says only
+  `readyToPlay` 0, so the state and position are what was asked (pause, seek, play) and its end is not seen: the row
+  plays until stopped. No photos there: they would need FairPlay's mirroring.
 
 The menu of an AirPlay row: **Mirror with Luch (AirPlay)** (the default for a TV that pairs the HomeKit way), **Mirror
 with macOS…** (AVFoundation's `AVOutputContext.sharedSystemScreenContext`, found at run time; Displays settings when it
@@ -55,7 +63,10 @@ HLS track choice and tvOS's `unhandledURL` requests; AirPlay speakers in Luch's 
 slot is the Mac's own; luchd's `group.rs` is the reference).
 
 Rows: `_airplay._tcp` with the screen bit (7) or HomeKit-paired sound (9), not an AirPort, and not this Mac's own
-AirPlay Receiver. A HomePod announces the screen bit; its model (`AudioAccessory`) makes it a speaker.
+AirPlay Receiver. A HomePod announces the screen bit; its model (`AudioAccessory`) makes it a speaker. An
+announcement without `deviceid` (XGIMI's, AirPlay 1 receiver apps) goes by its address (`airplay:at-<address>`, luch-win
+c698674), so it joins the TV's Cast and DLNA ways in one row; the system's mirroring finds it by its name. The Mac does
+not follow `_raop._tcp`, so such a row is not renamed by its MAC as on Windows and Linux.
 
 ## Cast Streaming
 
@@ -147,7 +158,9 @@ Microsoft's adapters; most other TVs do Miracast over Wi-Fi Direct only and are 
   mirroring session (frames opened with the pairing's key, a keyframe asked, a lost sound packet resent, syncs,
   clock, volume, TEARDOWN), the media-first order, a code pairing then the kept pairing (and a forgotten one), a
   refusal, a speaker's PCM sample for sample, the play queue and its states, a JPEG by `/photo`, a still on a TV
-  without `/photo` (ffmpeg decodes the I_PCM picture exactly).
+  without `/photo` (ffmpeg decodes the I_PCM picture exactly), an old-way TV (XGIMI's, no `deviceid`) playing a link
+  by `/play` on its AirPlay port with no pairing, its state told from what was asked and its silence not taken for an
+  end.
 
 ## What needs a real Mac and TV
 
@@ -155,7 +168,8 @@ Microsoft's adapters; most other TVs do Miracast over Wi-Fi Direct only and are 
   100 ms and lower, and that their feedback reads as Open Screen's tests say. The AAC fallback on a TV without Opus.
 - AirPlay, ours: an Apple TV (tvOS 26) and an AirPlay 2 TV (Samsung, LG) pairing transiently and with their code,
   the picture and ALAC sound in step at the canvas, the media-first order on the TV that wants it, a HomePod playing
-  the sound, a link by the play queue and a photo by `/photo`; the latency against the system's.
+  the sound, a link by the play queue and a photo by `/photo`; the latency against the system's. An XGIMI projector
+  (MoGo, Horizon): a file and an https link by `/play` on port 7000, pause, seek, play and stop from the Mac.
 - AirPlay, the system's: that `sharedSystemScreenContext` with the found device starts mirroring on this macOS (the
   call is not public); otherwise the fallback's words are what the person sees.
 - Miracast: a real `_display._tcp` sink (a Samsung or LG TV with "Screen Mirroring" on the network, a Microsoft

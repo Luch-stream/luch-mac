@@ -200,6 +200,32 @@ final class CastMirrorTests: XCTestCase {
         XCTAssertTrue(TVKind.cast.can.contains("mirror"))
     }
 
+    /// XGIMI's projectors announce `_airplay._tcp` without a `deviceid` (luch-win c698674): the device goes by its
+    /// address, joins the TV's other ways there, and links go to Cast or DLNA first when the TV has them.
+    func testAnAirPlayAnnouncementWithoutDeviceIDGoesByItsAddress() throws {
+        let txt = ["model": "AppleTV3,2", "srcvers": "220.68", "features": "0x527FFFF7,0x1E", "flags": "0x4", "vv": "2"]
+        let d = try XCTUnwrap(AirPlayDNS.device(address: "192.0.2.82", port: 7000, txt: txt, instance: "Projector"),
+                              "an _airplay._tcp announcement without deviceid is still a device")
+        XCTAssertEqual(d.id, "airplay:at-192.0.2.82")
+        XCTAssertEqual(TVKind.of(d.id), .airplay)
+        guard case .airplay(let info) = d.control else { return XCTFail("not an AirPlay control") }
+        XCTAssertEqual(info.deviceID, "")
+        XCTAssertTrue(info.fairPlayOnly)
+        XCTAssertEqual(d.can, ["mirror", "media"], "no photos: those would need FairPlay's mirroring")
+        let ap = Entry(d)
+        let cast = Entry(kind: .cast, id: "cast:p", name: "Projector", model: "", address: "192.0.2.82", port: 8009)
+        let dlna = Entry(kind: .dlna, id: "dlna:p", name: "Projector", model: "", address: "192.0.2.82", port: 1400)
+        let mice = Entry(kind: .miracast, id: "miracast:p", name: "Projector", model: "", address: "192.0.2.82",
+                         port: 7250)
+        XCTAssertEqual(group([ap, cast, dlna]).map { $0.map(\.kind) }, [[.cast, .dlna, .airplay]])
+        XCTAssertEqual(pickMedia(group([ap, cast, dlna]), id: d.id, forced: nil)?.kind, .cast)
+        XCTAssertEqual(pickMedia(group([ap, dlna]), id: d.id, forced: nil)?.kind, .dlna)
+        // Miracast shows the screen only: a link goes to the AirPlay way past it.
+        XCTAssertEqual(pickMedia(group([ap, mice]), id: d.id, forced: nil)?.kind, .airplay)
+        XCTAssertEqual(pickMedia(group([ap, cast]), id: "cast:p", forced: .airplay)?.kind, .airplay)
+        XCTAssertNil(pickMedia(group([ap, mice]), id: d.id, forced: .miracast))
+    }
+
     func testAirPlayScreensAndSpeakersAreRows() {
         let tv = AirPlayDNS.device(address: "192.168.1.21", port: 7000,
                                    txt: ["deviceid": "A2:8C:C9:00:40:60", "features": "0x4A7FDFD5,0x3C155FDE", "model": "AppleTV14,1"],
@@ -228,7 +254,13 @@ final class CastMirrorTests: XCTestCase {
         guard case .airplay(let oldInfo)? = old?.control else { return XCTFail("not an AirPlay control") }
         XCTAssertTrue(oldInfo.fairPlayOnly)
         XCTAssertEqual(AirPlayDNS.noScreen(oldInfo), AirPlayDNS.fairPlayWords)
-        XCTAssertEqual(old?.can, ["mirror"])
+        // Its videos and links go by AirPlay 1's `/play`, unpaired (its `features` have bits 0 and 14).
+        XCTAssertEqual(old?.can, ["mirror", "media"])
+        // Without FairPlay's bit or AirPlay 1's video bit, still only mirrored by macOS.
+        let older = AirPlayDNS.device(address: "192.168.1.33", port: 7000,
+                                      txt: ["deviceid": "AA:BB:CC:DD:EE:02", "features": "0x5A7FBFF6", "model": "AppleTV3,2"],
+                                      instance: "Older TV")
+        XCTAssertEqual(older?.can, ["mirror"])
         XCTAssertEqual(AirPlayDNS.features("0x4A7FCFD5,0x38174FDE"), 0x38174FDE_4A7FCFD5)
         XCTAssertEqual(AirPlayDNS.features("0x80"), 0x80)
     }

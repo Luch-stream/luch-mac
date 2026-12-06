@@ -105,7 +105,7 @@ public final class AirPlayLink: @unchecked Sendable {
     let secret: [UInt8]
     /// The device's `/info`, asked before pairing (empty when it had none).
     let info: [String: Any]
-    /// "paired" or "transient".
+    /// "paired", "transient" or "plain" (unpaired, the old way's AirPlay 1).
     public let how: String
     let target: AirPlayTarget
     /// When it was made: a link left idle too long is made again (a device may close it).
@@ -187,6 +187,14 @@ public final class AirPlayLink: @unchecked Sendable {
             c.close()
             throw AirPlayFail.from(error)
         }
+    }
+
+    static let plainHow = "plain"
+
+    /// A plain connection to an old way's `_airplay._tcp` port (AirPlay 1's web server: `/play`, `/rate`, `/scrub`,
+    /// `/stop`), unpaired: XGIMI's takes its videos there (luch-win's `session::web_link`).
+    static func plain(_ t: AirPlayTarget) throws -> AirPlayLink {
+        AirPlayLink(rtsp: try connect(t), secret: [], info: [:], how: plainHow, target: t)
     }
 
     /// Transient pair-setup: the session's secret. `X-Apple-HKP` 4 as Apple's senders use with Apple devices; a TV of

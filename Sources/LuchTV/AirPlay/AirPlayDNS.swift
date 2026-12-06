@@ -2,7 +2,8 @@
 // found as `_airplay._tcp` like luchd's airplay/mod.rs finds them. What the announcement says decides the way: a
 // device that pairs the HomeKit way gets Luch's own AirPlay sender (the screen, files by link, sound); one with a
 // screen that pairs only the old way needs Apple's FairPlay, and is mirrored by the system's own AirPlay (SystemAirPlay
-// in the app); a speaker plays sound.
+// in the app), its videos and links going by AirPlay 1's `/play`, unpaired (XGIMI's projectors); a speaker plays
+// sound.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import CryptoKit
 import Foundation
@@ -10,7 +11,8 @@ import Foundation
 /// What an AirPlay device announced: its id, its feature bits and status flags, and whether its Home lets only its
 /// own people in.
 public struct AirPlayInfo: Equatable, Sendable {
-    /// `deviceid`, "A2:8C:C9:00:40:60": the system's mirroring knows the device by it.
+    /// `deviceid`, "A2:8C:C9:00:40:60": the system's mirroring knows the device by it. Empty when it announced none
+    /// (an AirPlay 1 receiver such as XGIMI's): the system's mirroring finds it by its name then.
     public var deviceID: String
     public var features: UInt64
     public var flags: UInt64
@@ -54,13 +56,19 @@ public struct AirPlayInfo: Equatable, Sendable {
     /// It plays videos and photos by link.
     public var media: Bool {
         homeKit && !model.hasPrefix("AudioAccessory") && (has(AirPlayDNS.videoV1) || has(AirPlayDNS.videoV2))
+            || oldWayVideo
     }
+
+    /// The old way, keyed by FairPlay (XGIMI's projectors, an Apple TV 3): its videos and links go by AirPlay 1's
+    /// `POST /play` on its `_airplay._tcp` port, unpaired (luch-win 4697b0f, shown live on a MoGo 4). Its photos are
+    /// not taken: they would need FairPlay's mirroring, which only macOS has.
+    public var oldWayVideo: Bool { fairPlayOnly && has(AirPlayDNS.fairPlay) && has(AirPlayDNS.videoV1) }
 
     /// What it does here, as `TVKind.can` words.
     public var can: [String] {
         var c: [String] = []
         if screen { c.append("mirror") }
-        if media { c += ["media", "photo"] }
+        if oldWayVideo { c.append("media") } else if media { c += ["media", "photo"] }
         if sound { c += ["audio", "volume"] }
         return c
     }
@@ -69,7 +77,7 @@ public struct AirPlayInfo: Equatable, Sendable {
 public enum AirPlayDNS {
     public static let type = "_airplay._tcp"
     /// Feature bits (TXT `features`, two 32-bit words), as OwnTone, pyatv, tvpipe and luchd name them.
-    static let videoV1 = 0, photo = 1, screenBit = 7, audio = 9, thirdPartyBit = 26, coreUtilsPairing = 38
+    static let videoV1 = 0, photo = 1, screenBit = 7, audio = 9, fairPlay = 14, thirdPartyBit = 26, coreUtilsPairing = 38
     static let hevc = 42, systemPairing = 43, hkPairing = 46, transientPairing = 48, videoV2 = 49, thirdPartyTV = 51
 
     public static func has(_ f: UInt64, _ bit: Int) -> Bool { f >> UInt64(bit) & 1 == 1 }
@@ -96,9 +104,15 @@ public enum AirPlayDNS {
         return hex.count == 12 ? "airplay:" + hex : nil
     }
 
-    /// A device from its announcement; nil without a device id, or an AirPort (AirPlay 1 only).
+    /// The id of a device known by its address only: one that announced no `deviceid`.
+    public static let at = "airplay:at-"
+
+    /// A device from its announcement; nil for a device id that is no MAC, or an AirPort (AirPlay 1 only). Some
+    /// AirPlay 1 receivers (XGIMI's projectors, an app on an Android TV) announce no `deviceid`: such a device goes by
+    /// its address (luch-win c698674), which also puts it in one row with the TV's other ways there (`group`).
     public static func device(address: String, port: UInt16, txt: [String: String], instance: String) -> Device? {
-        guard let deviceID = txt["deviceid"], let id = id(deviceID) else { return nil }
+        let deviceID = txt["deviceid"] ?? ""
+        guard let id = deviceID.isEmpty ? at + address : id(deviceID) else { return nil }
         let model = txt["model"] ?? ""
         if model.hasPrefix("AirPort") { return nil }
         let info = AirPlayInfo(deviceID: deviceID, features: features(txt["features"] ?? "0"),

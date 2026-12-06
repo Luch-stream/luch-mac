@@ -5,7 +5,9 @@
 // again, sends a `forceKeyFrame` on its events connection, and as a TV takes the picture on its TCP port: each 128-byte
 // header checked, codec packets kept, frames opened with the key from the pairing and the header as AAD, heartbeats
 // counted. As a "media first" TV it answers 455 to a mirroring SETUP without streams and to RECORD before the picture.
-// The play queue (type 130, `/command`s) and `/photo` are taken too. Everything it got is in its `Log`.
+// The play queue (type 130, `/command`s) and `/photo` are taken too. As an "old way" receiver (XGIMI's APS, AirPlay
+// 1 on its `_airplay._tcp` port, keyed by FairPlay) it takes `/play`, `/rate`, `/scrub` and `/stop` unpaired, refuses
+// every pairing, and its `/playback-info` says only `readyToPlay` 0. Everything it got is in its `Log`.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
 @testable import LuchTV
@@ -30,6 +32,8 @@ final class FakeAppleTV: @unchecked Sendable {
         var lose: Int? = 5
         /// Takes `PUT /photo` (feature 1).
         var photo = true
+        /// XGIMI's projector receiver: AirPlay 1's web server, no HomeKit pairing (its screen needs FairPlay).
+        var oldWay = false
     }
 
     final class Log: @unchecked Sendable {
@@ -71,7 +75,9 @@ final class FakeAppleTV: @unchecked Sendable {
     private let lock = NSLock()
 
     var features: UInt64 {
-        cfg.tv ? 1 | (cfg.photo ? 1 << 1 : 0) | 1 << 7 | 1 << 9 | 1 << 48 | 1 << 49 : 1 << 9 | 1 << 48
+        // As the MoGo announces it: "0x527FFFF7,0x1E".
+        if cfg.oldWay { return 0x1E_527F_FFF7 }
+        return cfg.tv ? 1 | (cfg.photo ? 1 << 1 : 0) | 1 << 7 | 1 << 9 | 1 << 48 | 1 << 49 : 1 << 9 | 1 << 48
     }
 
     init(_ cfg: Config = Config()) throws {
@@ -201,6 +207,7 @@ final class FakeAppleTV: @unchecked Sendable {
 
         func answer(_ m: AirPlayRTSP.Message, _ method: String, _ target: String,
                     _ s: TCPConn) -> (Int, [UInt8], [UInt8]?) {
+            if cfg.oldWay { return oldWay(m, method, target) }
             switch (method, target) {
             case ("GET", "/info"):
                 var flags: UInt64 = 0
@@ -312,9 +319,34 @@ final class FakeAppleTV: @unchecked Sendable {
             case ("POST", "/play"):
                 log.with { $0.plays.append(m.plist ?? [:]) }
                 return (200, [], nil)
-            case ("POST", "/feedback"), ("TEARDOWN", _), ("POST", "/stop"), ("POST", "/rate"), ("POST", "/scrub"):
+            case ("POST", "/feedback"), ("TEARDOWN", _), ("POST", "/stop"):
+                return (200, [], nil)
+            case ("POST", let t) where t.hasPrefix("/rate?") || t.hasPrefix("/scrub?"):
                 return (200, [], nil)
             default:
+                return (404, [], nil)
+            }
+        }
+
+        /// XGIMI's AirPlay 1 (APS, 2026-12-06): `/play` with a binary plist plays, `/rate`, `/scrub` and `/stop` are
+        /// taken, `/playback-info` says only `readyToPlay` 0 throughout, as an XML plist; no pairing of any kind.
+        func oldWay(_ m: AirPlayRTSP.Message, _ method: String, _ target: String) -> (Int, [UInt8], [UInt8]?) {
+            switch (method, target) {
+            case ("POST", "/play"):
+                guard m.header("Content-Type") == AirPlayRTSP.bplist, let p = m.plist else { return (400, [], nil) }
+                log.with { $0.plays.append(p) }
+                return (200, [], nil)
+            case ("GET", "/playback-info"):
+                let xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\">\n<dict>\n"
+                    + "<key>readyToPlay</key>\n<integer>0</integer>\n<key>uuid</key>\n<string>(null)</string>\n"
+                    + "</dict>\n</plist>\n"
+                return (200, Array(xml.utf8), nil)
+            case ("POST", "/stop"):
+                return (200, [], nil)
+            case ("POST", let t) where t.hasPrefix("/rate?") || t.hasPrefix("/scrub?"):
+                return (200, [], nil)
+            default:
+                // Its pairing is FairPlay's, on its RAOP port: nothing here pairs.
                 return (404, [], nil)
             }
         }

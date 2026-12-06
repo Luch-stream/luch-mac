@@ -5,6 +5,9 @@
 //   `actionAtItemEnd` paused, `setRate`; seeks, rates and `stop` later; the TV says its states on the events
 //   connection (`playbackState`, the answer to `playbackInfo`);
 // - one that refuses the queue but has feature 0 gets AirPlay 1's `POST /play`;
+// - one of the old way, keyed by FairPlay (XGIMI's projectors), gets `POST /play` on its `_airplay._tcp` port (AirPlay
+//   1's web server), unpaired (luch-win 4697b0f). Its `/playback-info` says only `readyToPlay` 0, so what plays is told
+//   from what it was asked (pause, seek, rate), and its end is not seen: it plays until stopped;
 // - a JPEG photo goes by `PUT /photo` (feature 1); any other picture, or a TV without `/photo`, is shown as a still:
 //   one H.264 IDR made here of `I_PCM` macroblocks (the samples as they are, no encoder), carried by a mirroring
 //   session with heartbeats between, sent again when the TV asks for a keyframe and every 10 s.
@@ -79,7 +82,9 @@ public enum AirPlayPlay {
 
     /// Plays `m` on `d`; returns once the TV took it.
     static func play(_ d: Device, _ m: Media, info: AirPlayInfo, onState: StateSink?) throws -> TVSession {
-        let link = try connect(d, info)
+        let link = info.oldWayVideo && !m.photo ? try AirPlayLink.plain(AirPlayTarget(d, info: info, senderID: "luch",
+                                                                                        ourName: "Luch"))
+            : try connect(d, info)
         do {
             return try play(d, m, link: link, onState: onState)
         } catch {
@@ -164,10 +169,14 @@ public enum AirPlayPlay {
         var last = (state: "", pos: 0.0, at: now())
         var dur: Double?
         var detail = ""
+        /// AirPlay 1 on an old way's web server (XGIMI's APS): its `/playback-info` says nothing (`readyToPlay` 0
+        /// throughout), so what plays is told from what it was asked, until stopped.
+        let silent: Bool
 
         init(_ d: Device, link: AirPlayLink, way: Way, onState: StateSink?) {
             device = d
             self.link = link
+            silent = link.how == AirPlayLink.plainHow
             self.way = way
             session = TVSession(device: d, onState: onState)
         }
@@ -363,7 +372,21 @@ public enum AirPlayPlay {
                     if let pos { path = String(format: "/scrub?position=%.6f", pos) }
                     else if let r = newRate { path = String(format: "/rate?value=%.6f", r) }
                     else { return .success(nil) }
-                    return ok(try link.rtsp.request("POST", path).code)
+                    let code = try link.rtsp.request("POST", path).code
+                    if code == 200 && silent {
+                        // What it was asked is what it does now (it says nothing itself).
+                        let at = now()
+                        if let pos {
+                            last = (last.state, pos, at)
+                        } else if let r = newRate, r > 0 {
+                            last = ("playing", posNow, at)
+                            rate = r
+                        } else if newRate != nil {
+                            last = ("paused", posNow, at)
+                        }
+                        tell(last.state, pos: last.pos, dur: nil, rate: nil)
+                    }
+                    return ok(code)
                 case .photo:
                     return .failure(TVError("a photo has nothing to play"))
                 }
@@ -437,7 +460,7 @@ public enum AirPlayPlay {
                 detail = "the TV went away"
                 return "gone"
             }
-            guard let p = r.plist else { return nil }
+            guard let p = r.plist ?? (silent ? [:] : nil) else { return nil }
             let d = AirPlayPlay.seconds(p["duration"])
             let pos = AirPlayPlay.seconds(p["position"])
             let rt = PL.double(p["rate"]) ?? 0
@@ -448,6 +471,11 @@ public enum AirPlayPlay {
                     tell("ended", pos: d, dur: d, rate: nil)
                     return "ended"
                 }
+                return nil
+            }
+            if silent && dur == nil && r.code == 200 {
+                // It says nothing: told from what it was asked (`cmd`), as long as it answers.
+                tell(last.state == "paused" || rate == 0 ? "paused" : "playing", pos: posNow, dur: nil, rate: nil)
                 return nil
             }
             idle += 1

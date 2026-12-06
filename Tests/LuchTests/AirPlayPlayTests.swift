@@ -80,6 +80,58 @@ final class AirPlayPlayTests: XCTestCase {
         XCTAssertTrue(tv.wait { $0.teardown && $0.commands.contains { PL.string($0["type"]) == "stop" } })
     }
 
+    /// An XGIMI's AirPlay (the old way, keyed by FairPlay; `_airplay._tcp` without `deviceid`) plays a video by AirPlay
+    /// 1's `/play` on its `_airplay._tcp` port, with no pairing; its `/playback-info` says nothing (`readyToPlay` 0
+    /// throughout, 2026-12-06), so what it plays is told from what it was asked, and it plays until stopped (luch-win
+    /// 4697b0f).
+    func testAnOldWayTVPlaysAVideoByPlayOnItsAirPlayPort() throws {
+        let tv = try FakeAppleTV(.init(oldWay: true))
+        defer { tv.stop() }
+        let txt = ["model": "AppleTV3,2", "srcvers": "220.68", "features": "0x527FFFF7,0x1E", "flags": "0x4", "vv": "2"]
+        let d = try XCTUnwrap(AirPlayDNS.device(address: "127.0.0.1", port: tv.port, txt: txt, instance: "Projector"))
+        XCTAssertTrue(d.can.contains("media"), "\(d.can)")
+        var photo = Media()
+        photo.url = "http://192.0.2.10:8080/a.jpg"
+        photo.photo = true
+        XCTAssertThrowsError(try LuchTV.play(d, photo)) { e in
+            XCTAssertEqual((e as? TVError)?.message,
+                           "Projector plays videos and links from here, not photos (those would need FairPlay)")
+        }
+        var m = Media()
+        m.url = "http://192.0.2.10:8080/Film.mp4"
+        m.mime = "video/mp4"
+        let states = States()
+        let s = try LuchTV.play(d, m, onState: states.sink)
+        XCTAssertTrue(states.wait(for: "playing"), "\(states.names)")
+        tv.log.with { l in
+            XCTAssertTrue(l.requests.contains("POST /play"), "\(l.requests)")
+            XCTAssertFalse(l.requests.contains { $0.contains("pair") || $0.contains("fp-setup") || $0 == "GET /info" },
+                           "\(l.requests)")
+            XCTAssertEqual(PL.string(l.plays.first?["Content-Location"]), m.url)
+        }
+        XCTAssertNoThrow(try s.ask(.cmd(MediaCmdPayload(do: "pause"))).get())
+        XCTAssertTrue(states.wait(for: "paused"), "\(states.names)")
+        XCTAssertNoThrow(try s.ask(.cmd(MediaCmdPayload(do: "seek", pos: 20))).get())
+        XCTAssertEqual(s.state.pos ?? 0, 20, accuracy: 0.5)
+        XCTAssertEqual(s.state.state, "paused")
+        XCTAssertNoThrow(try s.ask(.cmd(MediaCmdPayload(do: "play"))).get())
+        XCTAssertEqual(s.state.state, "playing")
+        // Its silence is not taken for an end: more than six polls of nothing (2 s apart) end other TVs' videos.
+        Thread.sleep(forTimeInterval: 13)
+        XCTAssertFalse(s.ended)
+        XCTAssertEqual(s.state.state, "playing")
+        XCTAssertGreaterThan(s.state.pos ?? 0, 30)
+        XCTAssertNoThrow(try s.ask(.stop).get())
+        XCTAssertTrue(states.wait(for: "stopped"))
+        XCTAssertEqual(states.all.last?.reason, "sender")
+        tv.log.with { l in
+            for r in ["POST /rate?value=0.000000", "POST /scrub?position=20.000000", "POST /rate?value=1.000000",
+                      "POST /stop"] {
+                XCTAssertTrue(l.requests.contains(r), "\(r): \(l.requests)")
+            }
+        }
+    }
+
     func testHLSGoesAsStreaming() {
         var m = Media()
         m.url = "https://192.0.2.10/live/index.m3u8?token=1"
