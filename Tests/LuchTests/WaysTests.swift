@@ -3,6 +3,7 @@ import AppKit
 import UniformTypeIdentifiers
 import XCTest
 import LuchNet
+import LuchProto
 import LuchTV
 import LuchWays
 @testable import LuchApp
@@ -155,7 +156,8 @@ final class WaysTests: XCTestCase {
                          port: 7250)
         XCTAssertEqual(TVOffer.of([ap], row: ap.id), TVOffer(media: true, photo: true))
         XCTAssertTrue(TVOffer.of([ap], row: ap.id).files)
-        XCTAssertEqual(TVOffer.of([ap], row: ap.id).types, [.audiovisualContent, .image], "the file panel offers pictures")
+        XCTAssertEqual(TVOffer.of([ap], row: ap.id).types, [.audiovisualContent, .image, .pdf],
+                       "the file panel offers pictures, and PDFs as pictures of their pages")
         XCTAssertEqual(TVOffer.of([ap, dlna], row: ap.id), TVOffer(media: true, photo: true))
         XCTAssertEqual(TVOffer.of([ap, mice], row: ap.id), TVOffer(media: true, photo: true))
         XCTAssertEqual(TVOffer.of([mice], row: mice.id), TVOffer(media: false, photo: false))
@@ -199,6 +201,23 @@ final class WaysTests: XCTestCase {
         XCTAssertEqual(pickMedia([[ap]], id: ap.id, forced: nil, need: "photo")?.kind, .airplay)
         XCTAssertEqual(pickMedia([[dlna, ap]], id: ap.id, forced: .airplay, need: "photo")?.kind, .airplay)
         XCTAssertEqual(pickMedia([[dlna, ap]], id: ap.id, forced: .airplay, need: "media")?.kind, .airplay)
+    }
+
+    /// An album or a PDF playing on a TV without Luch: the menu turns its pictures and pages (the states' `photos` and
+    /// `photo_index`); one picture or a video has no turns.
+    func testTheMenuTurnsATVsAlbumAndPages() {
+        var st = MediaStatePayload(state: "playing")
+        st.extra = ["photos": .int(3), "photo_index": .int(0)]
+        XCTAssertEqual(TVTurns.of(kind: "photo", state: st),
+                       TVTurns(label: "Photos · 1 of 3", prev: false, next: true, slideshow: false, paused: false))
+        st.extra["photo_index"] = .int(2)
+        st.extra["interval"] = .double(5)
+        st.state = "paused"
+        XCTAssertEqual(TVTurns.of(kind: "doc", state: st),
+                       TVTurns(label: "Document · page 3 of 3", prev: true, next: false, slideshow: true, paused: true))
+        st.extra["photos"] = .int(1)
+        XCTAssertNil(TVTurns.of(kind: "photo", state: st), "one picture: nothing to turn")
+        XCTAssertNil(TVTurns.of(kind: "media", state: MediaStatePayload(state: "playing")))
     }
 
     // MARK: - pictures

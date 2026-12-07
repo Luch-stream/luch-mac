@@ -131,6 +131,9 @@ public struct Entry: Equatable {
     public var port: UInt16
     /// What this way does for this TV (its kind's, unless the device says less).
     public var can: [String]
+    /// Its files and links go after every other way's (an old-way AirPlay TV: its `/play` tells nothing of what plays
+    /// or when it ends), as luchd's `media_last`.
+    public var mediaLast = false
 
     public init(kind: TVKind, id: String, name: String, model: String, address: String, port: UInt16,
                 can: [String]? = nil) {
@@ -145,6 +148,20 @@ public struct Entry: Equatable {
 
     public init(_ d: Device) {
         self.init(kind: d.kind, id: d.id, name: d.name, model: d.model, address: d.address, port: d.port, can: d.can)
+        if case .airplay(let info) = d.control { mediaLast = info.oldWay }
+    }
+
+    /// Its place for files and links (luchd's and luch-win's order): Luch, Cast, AirPlay paired the HomeKit way (its
+    /// play queue tells what plays), DLNA, then a way that goes last (the old way's AirPlay).
+    var mediaRank: Int {
+        if mediaLast { return 5 }
+        switch kind {
+        case .luch: return 0
+        case .cast: return 1
+        case .airplay: return 2
+        case .dlna: return 3
+        case .miracast: return 4
+        }
     }
 }
 
@@ -172,14 +189,15 @@ public func pick(_ groups: [[Entry]], id: String, forced: TVKind?) -> Entry? {
 }
 
 /// The way to play a link, a file or photos on a row: the one of kind `forced`, else the TV's best way that plays it
-/// (`need` "media" or "photo"; nil: either). A way that shows the screen only (Miracast) is passed by, and so is one
-/// that does not do the `need` (an AirPlay TV of the old way shows no photos). So Cast and DLNA go ahead of that
-/// AirPlay, which says nothing of what it plays. Nil when it has none that does, or not the one forced.
+/// (`need` "media" or "photo"; nil: either) in the order of `Entry.mediaRank`: Luch, Cast, a paired AirPlay, DLNA, an
+/// old-way AirPlay (which says nothing of what it plays). A way that shows the screen only (Miracast) is passed by,
+/// and so is one that does not do the `need` (an AirPlay speaker). Nil when it has none that does, or not the one
+/// forced.
 public func pickMedia(_ groups: [[Entry]], id: String, forced: TVKind?, need: String? = nil) -> Entry? {
     guard let g = groups.first(where: { $0.contains { $0.id == id } }) else { return nil }
     let plays = { (e: Entry) in need.map { e.can.contains($0) } ?? (e.can.contains("media") || e.can.contains("photo")) }
     if let forced { return g.first { $0.kind == forced && plays($0) } }
-    return g.first(where: plays)
+    return g.filter(plays).min { $0.mediaRank < $1.mediaRank }
 }
 
 /// The way to show this screen on a row: the one of kind `forced`, else the first of `TVKind.mirrorOrder` the TV has.
@@ -216,10 +234,14 @@ public struct Media: Equatable {
     public var subs: [Sub] = []
     /// A picture rather than something that plays.
     public var photo = false
-    /// All the pictures of a `photo` message (an album), `url` the one at `photoIndex`: an AirPlay TV of the old way
-    /// turns through them (AirPlayStill); the other TVs show the first.
-    public var photos: [String] = []
+    /// All the pictures of a `photo` message (an album) or a PDF's pages, `url` the one at `photoIndex`: every way
+    /// turns through them (Album.swift).
+    public var photos: [Media] = []
     public var photoIndex = 0
+    /// A slideshow: the album turns by itself every so many seconds.
+    public var interval: Double?
+    /// Makes picture `n` ready to be fetched before it is shown (a PDF's page drawn when first needed).
+    public var prepare: Prepare?
     /// Served by this Mac (a local file or relayed), so byte ranges work; otherwise the TV fetches a site itself.
     public var ours = false
 
@@ -240,13 +262,23 @@ public struct Media: Equatable {
             subs = (media.subs ?? []).map { Sub(url: $0.url ?? "", mime: $0.mime ?? "", lang: $0.lang ?? "") }
             ours = media.via == "sender"
         case let .photo(photos):
-            let items = photos.items ?? []
-            let p = items.first
-            url = p?.url ?? ""
-            mime = p?.mime ?? ""
-            title = p?.name ?? ""
+            let items = (photos.items ?? []).map { p -> Media in
+                var i = Media()
+                i.url = p.url ?? ""
+                i.mime = p.mime ?? ""
+                i.title = p.name ?? ""
+                i.photo = true
+                i.ours = true
+                return i
+            }
+            let at = min(max(photos.index ?? 0, 0), max(items.count - 1, 0))
+            let p = items.indices.contains(at) ? items[at] : Media()
+            url = p.url
+            mime = p.mime
+            title = p.title
             photo = true
-            self.photos = items.compactMap(\.url)
+            self.photos = items
+            photoIndex = at
             ours = true
         case .doc: throw TVError("this TV cannot show documents: only a Luch receiver can")
         case .openApp: throw TVError("this TV cannot open YouTube from here: only a Luch receiver can")
@@ -273,6 +305,15 @@ public enum Ask {
 
 /// A monotonic clock in seconds.
 func now() -> Double { ProcessInfo.processInfo.systemUptime }
+
+/// Makes picture `n` of an album ready to be fetched (Media.prepare); equal only to itself.
+public final class Prepare: Equatable, @unchecked Sendable {
+    let ready: (Int) throws -> Void
+
+    public init(_ ready: @escaping (Int) throws -> Void) { self.ready = ready }
+
+    public static func == (a: Prepare, b: Prepare) -> Bool { a === b }
+}
 
 /// The answer to one ask, waited for by whoever asked: the TV's volume after a `volume` ask, nothing after a command.
 final class Reply {
@@ -341,6 +382,8 @@ public final class TVSession {
     let asks = Mailbox<(Ask, Reply)>()
     let tell = Teller()
     public let device: Device
+    /// What it shows, as `cast` answered: "media", "photo" or "doc" (a PDF's pages as pictures).
+    public internal(set) var kind = "media"
 
     init(device: Device, onState: StateSink?) {
         self.device = device
@@ -391,7 +434,16 @@ final class Teller {
     private var lastSent: Double?
     private var askedAt: Double?
     private var force = false
+    /// Told with every state from now on (an album's `photos`, `photo_index`, `interval`); a change is told.
+    private var extras: [String: JSONValue] = [:]
     var onState: ((Message) -> Void)?
+
+    /// `key` told with every state from now on; nil leaves it out.
+    func with(_ key: String, _ v: JSONValue?) {
+        lock.lock()
+        extras[key] = v
+        lock.unlock()
+    }
 
     var last: MediaStatePayload {
         lock.lock()
@@ -418,12 +470,16 @@ final class Teller {
         let lastRate = lastValue.rate
         let expected = was == "playing" && since != nil ? lastPos + since! * (lastRate ?? 1) : lastPos
         let changed = was != state || lastRate != rate || abs(pos - expected) > 2.5 || lastValue.dur != dur
+            || lastValue.extra != extras
         let due = force || (state == "playing" && (since ?? 5) >= 5)
         let by = askedAt.map { now() - $0 < 3 } == true ? "sender" : "receiver"
+        let ex = extras
         lock.unlock()
         guard changed || due else { return }
-        send(MediaStatePayload(by: by, dur: dur, live: dur == nil && state != "loading" && state != "error",
-                               pos: pos, rate: rate, state: state))
+        var v = MediaStatePayload(by: by, dur: dur, live: dur == nil && state != "loading" && state != "error",
+                                  pos: pos, rate: rate, state: state)
+        v.extra = ex
+        send(v)
     }
 
     /// The end: `reason` "ended" (played to the end), "sender" (stop_cast), "receiver" (stopped on the TV), "replaced"
@@ -454,7 +510,7 @@ public typealias StateSink = (TVSession, Message) -> Void
 /// where a way needs it: an AirPlay TV of the old way, whose screensaver ends a picture at once.
 public func play(_ d: Device, _ m: Media, wake: (() throws -> Void)? = nil, onState: StateSink? = nil) throws -> TVSession {
     switch d.control {
-    case .dlna: return try DLNA.play(d, m, onState: onState)
+    case .dlna: return Album.wanted(m) ? try DLNA.showAlbum(d, m, onState: onState) : try DLNA.play(d, m, onState: onState)
     case .cast: return try CastV2.play(d, m, onState: onState)
     case .airplay(let info):
         guard m.photo ? info.can.contains("photo") || info.mirrors : info.media else {
@@ -462,9 +518,7 @@ public func play(_ d: Device, _ m: Media, wake: (() throws -> Void)? = nil, onSt
         }
         if m.photo && info.oldWay {
             // Stills keyed by FairPlay, the album with them.
-            let all = m.photos.isEmpty ? [m.url] : m.photos
-            return try AirPlayStill.showOldWay(d, info: info, photos: all, index: m.photos.isEmpty ? 0 : m.photoIndex,
-                                               wake: wake, onState: onState)
+            return try AirPlayStill.showOldWay(d, info: info, album: m, wake: wake, onState: onState)
         }
         return try AirPlayPlay.play(d, m, info: info, onState: onState)
     case .mice: throw TVError("\(d.name) shows this screen only: it plays no videos or photos from here")

@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import AppKit
 import LuchNet
+import LuchProto
 import LuchTV
 import UniformTypeIdentifiers
 
@@ -19,9 +20,9 @@ struct TVOffer: Equatable {
     /// "Show File…".
     var files: Bool { media || photo }
 
-    /// The file panel's kinds: those the TV plays; empty: any.
+    /// The file panel's kinds: those the TV plays (a PDF where it shows pictures: its pages go as such); empty: any.
     var types: [UTType] {
-        doc ? [] : (media ? [UTType.audiovisualContent] : []) + (photo ? [UTType.image] : [])
+        doc ? [] : (media ? [UTType.audiovisualContent] : []) + (photo ? [UTType.image, .pdf] : [])
     }
 
     /// `group` is the row's ways (TVs.groups); without them yet, the row's kind's.
@@ -29,6 +30,27 @@ struct TVOffer: Equatable {
         let can = group?.map(\.can) ?? [TVKind.of(row).can]
         return TVOffer(media: can.contains { $0.contains("media") }, photo: can.contains { $0.contains("photo") },
                        doc: can.contains { $0.contains("doc") })
+    }
+}
+
+/// The turns of an album or a PDF's pages playing on a TV without Luch, from its states' `photos` and `photo_index`
+/// (and `interval`, a slideshow); nil when there is one picture or none.
+struct TVTurns: Equatable {
+    var label: String
+    var prev: Bool
+    var next: Bool
+    var slideshow: Bool
+    var paused: Bool
+
+    static func of(kind: String?, state: MediaStatePayload) -> TVTurns? {
+        guard case let .int(count)? = state.extra["photos"], count > 1 else { return nil }
+        let at: Int
+        if case let .int(i)? = state.extra["photo_index"] { at = i } else { at = 0 }
+        let label = kind == "doc" ? "Document · page \(at + 1) of \(count)" : "Photos · \(at + 1) of \(count)"
+        let slideshow: Bool
+        if case .some(.null) = state.extra["interval"] { slideshow = false } else { slideshow = state.extra["interval"] != nil }
+        return TVTurns(label: label, prev: at > 0, next: at + 1 < count, slideshow: slideshow,
+                       paused: state.state == "paused")
     }
 }
 
@@ -57,6 +79,29 @@ extension AppDelegate {
 
         m.addItem(.separator())
         let state = s.state
+        if s.kind != "media" {
+            // Pictures: an album or a PDF's pages turn, a slideshow pauses; nothing to seek.
+            if let t = TVTurns.of(kind: s.kind, state: state) {
+                m.addItem(.label(t.label))
+                let doc = s.kind == "doc"
+                m.addItem(.run(doc ? "Previous Page" : "Previous Photo", enabled: t.prev, symbol: "chevron.left") { [weak self] in
+                    self?.send(["cmd": "page", "what": "prev"], to: r)
+                })
+                m.addItem(.run(doc ? "Next Page" : "Next Photo", enabled: t.next, symbol: "chevron.right") { [weak self] in
+                    self?.send(["cmd": "page", "what": "next"], to: r)
+                })
+                if t.slideshow {
+                    m.addItem(.run(t.paused ? "Go On with the Slideshow" : "Pause the Slideshow",
+                                   symbol: t.paused ? "play.fill" : "pause.fill") { [weak self] in
+                        self?.send(["cmd": "media_cmd", "media": ["do": "toggle"]], to: r)
+                    })
+                }
+            } else {
+                m.addItem(.label(s.kind == "doc" ? "Document" : "Photo"))
+            }
+            m.addItem(.run("Stop Showing", symbol: "xmark.circle") { [weak self] in self?.send(["cmd": "stop_cast"], to: r) })
+            return m
+        }
         let playing = state.state == "playing"
         var line = (state.state ?? "loading").capitalized
         if let pos = state.pos {

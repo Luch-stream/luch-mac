@@ -294,9 +294,29 @@ extension AirPlayStill {
 
     // MARK: - the session
 
-    /// Shows photo `index` of `photos` (links) on an AirPlay TV of the old way, keyed by FairPlay; `wake` wakes it
-    /// another way first (its Google Cast way), and again when it ends the picture at once.
+    /// An album of links (a test's, a convenience): photo `index` of `photos` shown first.
+    static func album(_ photos: [String], index: Int) -> Media {
+        var m = Media()
+        m.photo = true
+        m.photos = photos.map { u in
+            var i = Media()
+            i.url = u
+            i.photo = true
+            return i
+        }
+        m.photoIndex = index
+        m.url = photos.indices.contains(index) ? photos[index] : ""
+        return m
+    }
+
     static func showOldWay(_ d: Device, info: AirPlayInfo, photos: [String], index: Int, coder: Coder = .videoToolbox,
+                           wake: (() throws -> Void)?, onState: StateSink?) throws -> TVSession {
+        try showOldWay(d, info: info, album: album(photos, index: index), coder: coder, wake: wake, onState: onState)
+    }
+
+    /// Shows the pictures of `album` (one, several, a PDF's pages) on an AirPlay TV of the old way, keyed by FairPlay;
+    /// `wake` wakes it another way first (its Google Cast way), and again when it ends the picture at once.
+    static func showOldWay(_ d: Device, info: AirPlayInfo, album m: Media, coder: Coder = .videoToolbox,
                            wake: (() throws -> Void)?, onState: StateSink?) throws -> TVSession {
         let t = AirPlayDNS.oldWayTarget(d, info: info)
         // Woken before the pictures start (luchd 87d891b3): a screensaver ends them at once.
@@ -314,24 +334,24 @@ extension AirPlayStill {
             }
         }
         do {
-            return try run(d, photos: photos, index: index, coder: coder, link: link, relink: relink, onState: onState,
-                           load: { try AirPlayPlay.fetch(photos[$0]) })
+            return try run(d, album: m, coder: coder, link: link, relink: relink, onState: onState)
         } catch {
             throw AirPlayFail.from(error)
         }
     }
 
-    /// Shows photo `index` of `photos` on the TV `link` leads to, mirrored as stills made by `coder`, until stopped;
-    /// turns as asked. A TV that ends it at once is linked to again by `relink` (which wakes it) and shown it once more.
-    static func run(_ d: Device, photos: [String], index: Int, coder: Coder, link: AirPlayLink,
-                    relink: (() throws -> AirPlayLink)?, onState: StateSink?,
-                    load: @escaping (Int) throws -> [UInt8]) throws -> TVSession {
-        guard !photos.isEmpty else {
+    /// Shows the pictures of `m` on the TV `link` leads to, mirrored as stills made by `coder`, until stopped; turns
+    /// as asked (Album). A TV that ends it at once is linked to again by `relink` (which wakes it) and shown it once
+    /// more. `load` reads a picture's bytes (by its link unless given).
+    static func run(_ d: Device, album m: Media, coder: Coder, link: AirPlayLink, relink: (() throws -> AirPlayLink)?,
+                    onState: StateSink?, load: ((Media) throws -> [UInt8])? = nil) throws -> TVSession {
+        let album = Album(m)
+        guard !album.shown.url.isEmpty || load != nil else {
             link.close()
             throw TVError("no photo")
         }
-        let r = try Runner(d, count: photos.count, index: index, coder: coder, link: link, relink: relink,
-                           onState: onState, load: load)
+        let r = try Runner(d, album: album, coder: coder, link: link, relink: relink, onState: onState,
+                           load: load ?? { try AirPlayPlay.fetch($0.url) })
         Thread.detachNewThread { r.run() }
         return r.session
     }
@@ -340,14 +360,13 @@ extension AirPlayStill {
     final class Runner: @unchecked Sendable {
         let session: TVSession
         let device: Device
-        let count: Int
+        let album: Album
         let coder: Coder
         let relink: (() throws -> AirPlayLink)?
-        let load: (Int) throws -> [UInt8]
+        let load: (Media) throws -> [UInt8]
         let options = AirPlayMirror.Options(size: (1920, 1080), audio: false, fps: 1)
         let size: (Int, Int)
         var mirror: AirPlayMirror
-        var index: Int
         var img: [[UInt8]]
         /// Which of the picture's two IDRs goes next: they take turns, also across pictures (every pair has the same
         /// two ids, so the one after the other always differs from the one sent before).
@@ -358,17 +377,17 @@ extension AirPlayStill {
         /// What the mirroring session said: a keyframe wanted, its end.
         let said = Locked<(wanted: Bool, ended: String?)>((false, nil))
 
-        init(_ d: Device, count: Int, index: Int, coder: Coder, link: AirPlayLink, relink: (() throws -> AirPlayLink)?,
-             onState: StateSink?, load: @escaping (Int) throws -> [UInt8]) throws {
+        init(_ d: Device, album: Album, coder: Coder, link: AirPlayLink, relink: (() throws -> AirPlayLink)?,
+             onState: StateSink?, load: @escaping (Media) throws -> [UInt8]) throws {
             device = d
-            self.count = count
+            self.album = album
             self.coder = coder
             self.relink = relink
             self.load = load
-            self.index = min(max(index, 0), count - 1)
             let m = try AirPlayMirror.start(link, options: options)
             do {
-                img = coder.picturesOrPCM(try decode(try load(self.index), into: m.size.0, m.size.1))
+                try album.ready(album.index)
+                img = coder.picturesOrPCM(try decode(try load(album.shown), into: m.size.0, m.size.1))
             } catch {
                 m.stop()
                 throw error
@@ -378,11 +397,7 @@ extension AirPlayStill {
             session = TVSession(device: d, onState: onState)
             hook(mirror)
             session.tell.asked()
-            session.tell.tell("playing", pos: 0, dur: nil, rate: 0)
-        }
-
-        func picture(_ n: Int) throws -> [[UInt8]] {
-            coder.picturesOrPCM(try decode(try load(n), into: size.0, size.1))
+            album.say(session.tell)
         }
 
         func hook(_ m: AirPlayMirror) {
@@ -401,12 +416,19 @@ extension AirPlayStill {
             next = now() + again
         }
 
+        /// Puts `m` on the TV: decoded, encoded, sent.
+        func show(_ m: Media) throws {
+            img = coder.picturesOrPCM(try decode(try load(m), into: size.0, size.1))
+            send()
+        }
+
         func run() {
             send()
             session.finish(loop())
         }
 
         private func loop() -> String {
+            let tell = session.tell
             while true {
                 if let e = said.withLock({ $0.ended }) {
                     if now() - began < atOnce, !woken, let relink {
@@ -425,7 +447,10 @@ extension AirPlayStill {
                     return e == "gone" ? "gone" : "receiver"
                 }
                 if said.withLock({ let w = $0.wanted; $0.wanted = false; return w }) || now() >= next { send() }
-                guard let (a, reply) = session.asks.take(until: now() + 0.2) else { continue }
+                album.tick(tell: tell) { try show($0) }
+                guard let (a, reply) = session.asks.take(until: min(now() + 0.2, album.deadline ?? .infinity)) else {
+                    continue
+                }
                 switch a {
                 case .stop, .leave:
                     mirror.stop()
@@ -433,40 +458,12 @@ extension AirPlayStill {
                     if case .leave = a { return "replaced" }
                     return "sender"
                 case .cmd(let c):
-                    session.tell.asked()
-                    reply.send(turn(c).map { _ in nil })
-                    session.tell.tell("playing", pos: 0, dur: nil, rate: 0)
+                    tell.asked()
+                    reply.send(album.answer(c, tell: tell) { try show($0) }
+                        ?? .failure(TVError("a photo takes photo_index, next and prev")))
                 case .volume:
                     reply.send(.failure(TVError("a photo has no sound")))
                 }
-            }
-        }
-
-        /// `next`, `prev`, `photo_index` (`index`) or `state`.
-        private func turn(_ c: MediaCmdPayload) -> Result<Void, TVError> {
-            var to: Int?
-            switch c.do {
-            case "photo_index":
-                switch c.extra["index"] {
-                case .int(let n)?: to = n
-                case .double(let n)?: to = Int(n)
-                default: break
-                }
-            case "next": to = min(index + 1, count - 1)
-            case "prev": to = max(index - 1, 0)
-            case "state": to = index
-            default: break
-            }
-            guard let n = to else { return .failure(TVError("a photo takes photo_index, next and prev")) }
-            guard (0..<count).contains(n) else { return .failure(TVError("photo \(n) of \(count): there is no such")) }
-            guard n != index else { return .success(()) }
-            do {
-                img = try picture(n)
-                index = n
-                send()
-                return .success(())
-            } catch {
-                return .failure(TVError(error.localizedDescription))
             }
         }
     }

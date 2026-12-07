@@ -219,7 +219,7 @@ final class CastMirrorTests: XCTestCase {
                          port: 7250)
         XCTAssertEqual(group([ap, cast, dlna]).map { $0.map(\.kind) }, [[.cast, .dlna, .airplay]])
         XCTAssertEqual(pickMedia(group([ap, cast, dlna]), id: d.id, forced: nil)?.kind, .cast)
-        XCTAssertEqual(pickMedia(group([ap, dlna]), id: d.id, forced: nil)?.kind, .dlna)
+        XCTAssertEqual(pickMedia(group([ap, dlna]), id: d.id, forced: nil)?.kind, .dlna, "the old way after DLNA")
         // Miracast shows the screen only: a link goes to the AirPlay way past it.
         XCTAssertEqual(pickMedia(group([ap, mice]), id: d.id, forced: nil)?.kind, .airplay)
         XCTAssertEqual(pickMedia(group([ap, cast]), id: "cast:p", forced: .airplay)?.kind, .airplay)

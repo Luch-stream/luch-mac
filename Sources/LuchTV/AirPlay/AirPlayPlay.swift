@@ -95,6 +95,12 @@ public enum AirPlayPlay {
 
     static func play(_ d: Device, _ m: Media, link: AirPlayLink, onState: StateSink?) throws -> TVSession {
         let f = link.features
+        if m.photo, Album.wanted(m) {
+            // Several pictures, a PDF's pages or a slideshow: mirrored as stills that turn (one `/photo` each would
+            // not tell where it is), as luch-win.
+            guard AirPlayDNS.has(f, AirPlayDNS.screenBit) else { throw AirPlayFail.other(noPhoto) }
+            return try AirPlayStill.run(d, album: m, coder: .pcm, link: link, relink: nil, onState: onState)
+        }
         if m.photo {
             let bytes = try fetch(m.url)
             if AirPlayDNS.has(f, AirPlayDNS.photo), bytes.starts(with: [0xff, 0xd8]) {
@@ -692,7 +698,8 @@ public enum AirPlayStill {
 
     /// Shows `picture` on the TV `link` is paired with, until stopped: I_PCM, as every decoder takes it.
     static func show(_ d: Device, link: AirPlayLink, picture: [UInt8], onState: StateSink?) throws -> TVSession {
-        try run(d, photos: [""], index: 0, coder: .pcm, link: link, relink: nil, onState: onState,
-                load: { _ in picture })
+        var m = Media()
+        m.photo = true
+        return try run(d, album: m, coder: .pcm, link: link, relink: nil, onState: onState, load: { _ in picture })
     }
 }
