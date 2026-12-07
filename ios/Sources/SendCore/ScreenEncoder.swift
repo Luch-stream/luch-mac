@@ -23,10 +23,13 @@ final class ScreenEncoder: @unchecked Sendable {
     private var parameterSets: [UInt8] = []
     private let width: Int
     private let height: Int
+    /// What it really encodes: the agreed codec, or the other one when that would not start here.
+    private(set) var codec: Codec
 
     init?(width: Int, height: Int, fps: Int, bitrate: Int, codec: Codec = .hevc) {
         self.width = width
         self.height = height
+        self.codec = codec
         if let session = Self.make(width: width, height: height, codec: codec) {
             self.session = session
             configure(
@@ -38,6 +41,7 @@ final class ScreenEncoder: @unchecked Sendable {
         let other: Codec = codec == .hevc ? .avc : .hevc
         guard let session = Self.make(width: width, height: height, codec: other) else { return nil }
         self.session = session
+        self.codec = other
         configure(
             session, codec: other == .hevc ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264,
             fps: fps, bitrate: bitrate)
@@ -74,13 +78,15 @@ final class ScreenEncoder: @unchecked Sendable {
         VTCompressionSessionPrepareToEncodeFrames(session)
     }
 
-    func encode(_ pixelBuffer: CVPixelBuffer, ptsUS: UInt32) {
+    /// `keyframe`: the receiver lost a frame and asked for a fresh IDR (its `keyframe` message).
+    func encode(_ pixelBuffer: CVPixelBuffer, ptsUS: UInt32, keyframe: Bool = false) {
         guard let session else { return }
         let pts = CMTime(value: CMTimeValue(ptsUS), timescale: 1_000_000)
         var flags: VTEncodeInfoFlags = []
+        let properties = keyframe ? [kVTEncodeFrameOptionKey_ForceKeyFrame: kCFBooleanTrue] as CFDictionary : nil
         VTCompressionSessionEncodeFrame(
             session, imageBuffer: pixelBuffer, presentationTimeStamp: pts, duration: .invalid,
-            frameProperties: nil, infoFlagsOut: &flags
+            frameProperties: properties, infoFlagsOut: &flags
         ) { [weak self] status, _, sampleBuffer in
             guard let self, status == noErr, let sampleBuffer else { return }
             self.handle(sampleBuffer)

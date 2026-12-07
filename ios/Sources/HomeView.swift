@@ -2,6 +2,7 @@
 // NavigationSplitView; a narrow (vertical) screen stacks them — status first, collection below.
 // Both layouts are made of standard parts: List rows for the status, an adaptive grid for devices.
 // SPDX-License-Identifier: GPL-3.0-or-later
+import LuchScreenSend
 import LuchWays
 import SwiftUI
 import UIKit
@@ -520,7 +521,9 @@ struct HomeView: View {
     /// chosen; there is no second step where the app could forget it.
     private func prepare(_ target: SendTarget) {
         SendConfig.store(target)
-        configServer.target = target
+        configServer.target = BroadcastLink.Target(id: target.id, name: target.name, host: target.host,
+                                                   port: target.port, tlsPort: target.tlsPort,
+                                                   interfaceIndex: target.interfaceIndex)
     }
 }
 
