@@ -19,11 +19,14 @@ public struct VideoCapability {
     public var lowLatency: Bool
     public var benchMs: Double?
 
-    /// Whether the decoder says it takes `width`x`height` at `fps`: within its `max` either way round, and above 1080p
-    /// its `2160p60` (or `2160p30` up to 30 frames). A decoder that does not say is not taken to.
+    /// Whether the decoder says it takes `width`x`height` at `fps` (PROTOCOL.md 5): its `max` given and the size within
+    /// it either way round; above 1080p its `2160p60` at more than 30 frames, `2160p30` up to 30; at 1080p or less its
+    /// `1080p60` at more than 30 frames, the max alone up to 30. More than 60 frames: nothing says so. A decoder that
+    /// does not say is not taken to.
     public func decodes(width: Int, height: Int, fps: Int) -> Bool {
         let (long, short) = (max(width, height), min(width, height))
-        guard max(maxWidth, maxHeight) >= long, min(maxWidth, maxHeight) >= short else { return false }
+        guard fps <= 60, maxWidth > 0, maxHeight > 0,
+              max(maxWidth, maxHeight) >= long, min(maxWidth, maxHeight) >= short else { return false }
         if long * short > 1920 * 1088 { return fps > 30 ? uhd60 : uhd30 }
         return fps > 30 ? fullHD60 : true
     }
@@ -87,11 +90,12 @@ public struct ReceiverCaps {
         prefer = w.bench?.prefer
         let display = hw?.display
         deviceType = display?.type ?? "unknown"
-        let current = (display?.current)?.split(separator: "x") ?? []
-        renderWidth = Int(current.first ?? "") ?? 0
-        renderHeight = Int(current.last?.split(separator: "@").first ?? "") ?? 0
-        if let output = display?.extra["output"]?.decode(String.self), let mode = DisplayMode(output) {
-            (outputWidth, outputHeight) = (mode.width, mode.height)
+        // One reading of a size for `current`, `output` and a decoder's `max` (Self.size).
+        let current = Self.size(display?.current)
+        renderWidth = current?.width ?? 0
+        renderHeight = current?.height ?? 0
+        if let output = Self.size(display?.extra["output"]?.decode(String.self)) {
+            (outputWidth, outputHeight) = output
         }
         refreshRate = display?.refresh ?? 0
         density = display?.density ?? 0
@@ -114,13 +118,13 @@ public struct ReceiverCaps {
         var parsed: [String: VideoCapability] = [:]
         for (mime, raw) in hw?.extra["video"]?.object ?? [:] {
             guard let entry = raw.decode(VideoEntry.self) else { continue }
-            let size = (entry.max)?.split(separator: "x") ?? []
+            let size = Self.size(entry.max)
             let benchEntry = w.bench?.extra[mime]?.decode(BenchEntry.self)
             parsed[mime] = VideoCapability(
                 mime: mime,
                 decoder: entry.decoder ?? "",
-                maxWidth: Int(size.first ?? "") ?? 0,
-                maxHeight: Int(size.last ?? "") ?? 0,
+                maxWidth: size?.width ?? 0,
+                maxHeight: size?.height ?? 0,
                 fullHD60: Self.flag(entry.p1080_60),
                 uhd60: Self.flag(entry.p2160_60),
                 uhd30: Self.flag(entry.p2160_30),
@@ -162,18 +166,44 @@ public struct ReceiverCaps {
 
     public func cap(_ codec: VideoCodec) -> VideoCapability? { video[codec.rawValue] }
 
-    /// The size to aim a picture for `mime` at `fps` at: the panel's `output` when it is bigger than `current` on
-    /// both sides in the same shape (within a percent) and the decoder says it takes that size at that rate; else
-    /// `current`, as for a receiver that does not send `output`.
-    public func screenSize(mime: String, fps: Int) -> (width: Int, height: Int) {
-        let (w, h) = (outputWidth, outputHeight)
-        guard w > renderWidth, h > renderHeight,
-              // The same shape within a percent: a mode of another shape would put bars into the picture.
-              abs(w * renderHeight - h * renderWidth) * 100 <= w * renderHeight,
-              let cap = video[mime], cap.decodes(width: w, height: h, fps: fps) else {
-            return (renderWidth, renderHeight)
-        }
+    /// A size as the welcome gives one: "WxH" or "WxH@Hz" (the rate ignored), `x` or `X`, both sides above 0; nil for
+    /// anything else. The same reading in luchd and luch-win (PROTOCOL.md 5).
+    public static func size(_ text: String?) -> (width: Int, height: Int)? {
+        guard let text else { return nil }
+        let mode = text.split(separator: "@", maxSplits: 1, omittingEmptySubsequences: false).first ?? ""
+        let sides = mode.split(omittingEmptySubsequences: false) { $0 == "x" || $0 == "X" }
+        guard sides.count == 2, sides.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isASCII) && $0.allSatisfy(\.isNumber) }),
+              let w = Int(sides[0]), let h = Int(sides[1]), w > 0, h > 0 else { return nil }
         return (w, h)
+    }
+
+    /// The biggest picture `output` is aimed at: what `2160p60` and `2160p30` vouch for (Android asks its decoder
+    /// about 3840x2160 exactly); a bigger panel gets UHD in its own shape.
+    public static let uhd = (long: 3840, short: 2160)
+
+    /// The size to aim a picture for `mime` at `fps` at (PROTOCOL.md 5): the panel's `output` when it is bigger than
+    /// `current` on both sides (long side against long side) in the same shape within a percent, fitted into UHD and
+    /// into this Mac's own screen (`own`, pixels: never more pixels than the Mac has, as luchd), at 60 frames or
+    /// fewer, and the decoder says it takes that size at that rate; else `current`, as for a receiver that does not
+    /// send `output`. Turned the way `current` stands. No `current`: no `output` either (0x0, as before).
+    public func screenSize(mime: String, fps: Int, own: (width: Int, height: Int)? = nil) -> (width: Int, height: Int) {
+        let current = (width: renderWidth, height: renderHeight)
+        guard renderWidth > 0, renderHeight > 0, outputWidth > 0, outputHeight > 0 else { return current }
+        let (cL, cS) = (max(renderWidth, renderHeight), min(renderWidth, renderHeight))
+        let (oL, oS) = (max(outputWidth, outputHeight), min(outputWidth, outputHeight))
+        // The same shape within a percent: a mode of another shape would put bars into the picture.
+        guard abs(oL * cS - oS * cL) * 100 <= oL * cS else { return current }
+        var box = Self.uhd
+        if let own, own.width > 0, own.height > 0 {
+            box = (min(box.long, max(own.width, own.height)), min(box.short, min(own.width, own.height)))
+        }
+        var (tL, tS) = (oL, oS)
+        if oL > box.long || oS > box.short {
+            (tL, tS) = oL * box.short >= oS * box.long ? (box.long, oS * box.long / oL) : (oL * box.short / oS, box.short)
+        }
+        (tL, tS) = (tL & ~1, tS & ~1)
+        guard tL > cL, tS > cS, let cap = video[mime], cap.decodes(width: tL, height: tS, fps: fps) else { return current }
+        return renderWidth < renderHeight ? (tS, tL) : (tL, tS)
     }
 
     public var canDoMirror: Bool { modes.isEmpty || modes.contains("mirror") }

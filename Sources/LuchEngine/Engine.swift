@@ -95,6 +95,12 @@ public struct MirrorOptions {
     public var width = Proto.width
     public var height = Proto.height
     public var fps = Proto.fps
+    /// The rate the person chose, when a policy lowered `fps` behind it (HeatPolicy): the TV's real mode
+    /// (`hw.display.output`) is judged at this one, so a lower rate never makes the picture bigger. nil: `fps`.
+    public var chosenFps: Int?
+    /// This Mac's screen in pixels, for a test or the parity runner; nil: the main screen's. A picture aimed at the TV's
+    /// real mode never has more pixels than this (PROTOCOL.md 5).
+    public var ownScreen: (width: Int, height: Int)?
     /// kbit/s; 0 = automatic (AutoBitrate), from the plan's size, rate and codec.
     public var bitrate = Proto.videoKbps
     /// Opus bit/s; 0 = automatic. 128 kbit/s stereo is transparent; 64 is fine on TV speakers and leaves more room

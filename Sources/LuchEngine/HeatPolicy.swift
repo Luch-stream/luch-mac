@@ -68,7 +68,11 @@ public struct HeatPolicy {
             let now = o.bitrate > 0 ? o.bitrate : Proto.videoKbps
             o.bitrate = max(3_000, Int(Double(now) * 0.6 / 1000) * 1000)
         }
-        if action == .fps || action == .both { o.fps = min(o.fps, 30) }
+        if action == .fps || action == .both {
+            // The size stays judged at the person's own rate: 30 frames must not aim a hot TV at 4K30 (PROTOCOL.md 5).
+            o.chosenFps = o.chosenFps ?? o.fps
+            o.fps = min(o.fps, 30)
+        }
         if action == .quality { o.preset = Self.stepDown(o.preset) }
     }
 

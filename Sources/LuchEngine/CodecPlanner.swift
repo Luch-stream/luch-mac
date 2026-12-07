@@ -219,12 +219,63 @@ public enum CodecPlanner {
         }
 
         // Two knobs: the size mode picks the aspect, the preset picks the height.
-        let screen = NSScreen.main?.frame.size ?? CGSize(width: 16, height: 10)
+        // This Mac's screen in pixels (`ownScreen` for a test or the parity runner): its shape, and the most pixels a
+        // picture aimed at the TV's real mode may have (PROTOCOL.md 5: never more than this Mac has, as luchd).
+        let own = options.ownScreen ?? Self.mainScreenPixels()
+        let screen = own.map { CGSize(width: $0.width, height: $0.height) }
+            ?? NSScreen.main?.frame.size ?? CGSize(width: 16, height: 10)
         let sourceAspect = Double(screen.width) / Double(max(1, screen.height))
+        // The rate the TV's real mode is judged at: the one the person chose (a hot TV's 30 frames never raise the
+        // size: HeatPolicy keeps it in `chosenFps`), within what the panel shows.
+        var sizeFps = max(fps, options.chosenFps ?? fps)
+        if caps.maxRefreshRate > 0 { sizeFps = min(sizeFps, caps.maxRefreshRate) }
+        let decided = sized(caps: caps, chosen: chosen, options: options, sourceAspect: sourceAspect, own: own,
+                            fps: sizeFps)
+        (width, height) = (decided.width, decided.height)
+        var sizeReasons = decided.reasons
+        if let cap = caps.cap(chosen), width >= 1920, height >= 1080, !cap.fullHD60 {
+            fps = min(fps, 30)
+            // Held at 30 by the decoder anyway: the real mode is judged at 30 too (`2160p30`).
+            if sizeFps > 30 {
+                let at30 = sized(caps: caps, chosen: chosen, options: options, sourceAspect: sourceAspect, own: own,
+                                 fps: 30)
+                (width, height, sizeReasons) = (at30.width, at30.height, at30.reasons)
+            }
+            sizeReasons.append("decoder has no 1080p60, capped at 30 fps")
+        }
+        reasons += sizeReasons
+        if caps.maxRefreshRate > 0, fps > caps.maxRefreshRate {
+            fps = caps.maxRefreshRate
+            reasons.append("client panel tops out at \(caps.maxRefreshRate) Hz, capped")
+        }
+        if let res = caps.benchRes, res != "\(width)x\(height)" {
+            reasons.append("benchmark measured at \(res)")
+        }
+
+        let audio = options.audio && caps.audioCodec != nil
+        if options.audio && caps.audioCodec == nil { reasons.append("receiver has no audio/opus or audio/pcm, video only") }
+
+        return CodecPlan(codec: chosen, width: width, height: height, fps: fps, audio: audio,
+                         reason: reasons.joined(separator: "; "))
+    }
+
+    /// This Mac's main screen in pixels; nil without one.
+    static func mainScreenPixels() -> (width: Int, height: Int)? {
+        guard let s = NSScreen.main else { return nil }
+        return (Int(s.frame.width * s.backingScaleFactor), Int(s.frame.height * s.backingScaleFactor))
+    }
+
+    /// The picture's size for `chosen` with the TV's screen judged at `fps` (ReceiverCaps.screenSize), held to the
+    /// decoder's max, and why.
+    static func sized(caps: ReceiverCaps, chosen: VideoCodec, options: MirrorOptions, sourceAspect: Double,
+                      own: (width: Int, height: Int)?, fps: Int) -> (width: Int, height: Int, reasons: [String]) {
+        var width = options.width
+        var height = options.height
+        var reasons: [String] = []
         // The screen the picture is for: the panel's real mode when the decoder takes it (PROTOCOL.md 5, `output`). An
         // extended desktop stays at the size the TV draws its menus at: 4K at scale 1 would make its text tiny.
         let client = options.extend ? (width: caps.renderWidth, height: caps.renderHeight)
-            : caps.screenSize(mime: chosen.rawValue, fps: fps)
+            : caps.screenSize(mime: chosen.rawValue, fps: fps, own: own)
         let clientW = max(client.width, client.height)
         let clientH = min(client.width, client.height)
         let clientAspect = clientW > 0 && clientH > 0 ? Double(clientW) / Double(clientH) : 0
@@ -278,23 +329,7 @@ public enum CodecPlanner {
                 height = max(2, Int((Double(height) * scale) / 2) * 2)
                 reasons.append("clamped to the decoder's \(maxW)x\(maxH)")
             }
-            if width >= 1920, height >= 1080, !cap.fullHD60 {
-                fps = min(fps, 30)
-                reasons.append("decoder has no 1080p60, capped at 30 fps")
-            }
         }
-        if caps.maxRefreshRate > 0, fps > caps.maxRefreshRate {
-            fps = caps.maxRefreshRate
-            reasons.append("client panel tops out at \(caps.maxRefreshRate) Hz, capped")
-        }
-        if let res = caps.benchRes, res != "\(width)x\(height)" {
-            reasons.append("benchmark measured at \(res)")
-        }
-
-        let audio = options.audio && caps.audioCodec != nil
-        if options.audio && caps.audioCodec == nil { reasons.append("receiver has no audio/opus or audio/pcm, video only") }
-
-        return CodecPlan(codec: chosen, width: width, height: height, fps: fps, audio: audio,
-                         reason: reasons.joined(separator: "; "))
+        return (width, height, reasons)
     }
 }

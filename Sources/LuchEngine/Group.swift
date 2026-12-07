@@ -404,16 +404,33 @@ public final class GroupSession: @unchecked Sendable {
         }
     }
 
-    /// The codec every picture member decodes: the first member's plan, or H.264 when another cannot decode it.
-    private func planVideo() -> CodecPlan? {
-        guard !soundOnly, let caps = parts[0].caps else { return nil }
+    /// The group's picture, one stream for every member that shows it (`members`, the first leads): the first
+    /// member's plan, in H.264 when another cannot decode its codec; at the smallest size any member's own plan in
+    /// that codec has (each member's screen, real mode and decoder: PROTOCOL.md 5), as luch-win's group does.
+    public static func planPicture(members: [ReceiverCaps], firstID: String?, options: MirrorOptions) -> CodecPlan? {
+        guard let caps = members.first else { return nil }
         var o = options
-        var plan = CodecPlanner.plan(caps: caps, receiverID: parts[0].receiver.id, options: o)
-        if parts.contains(where: { $0.role.video && $0.caps?.canDecode(plan.codec) == false }) {
+        var plan = CodecPlanner.plan(caps: caps, receiverID: firstID, options: o)
+        if members.contains(where: { !$0.canDecode(plan.codec) }) {
             o.codec = .h264
-            plan = CodecPlanner.plan(caps: caps, receiverID: parts[0].receiver.id, options: o)
+            plan = CodecPlanner.plan(caps: caps, receiverID: firstID, options: o)
+        }
+        o.codec = plan.codec == .hevc ? .hevc : .h264
+        for m in members.dropFirst() {
+            let own = CodecPlanner.plan(caps: m, receiverID: nil, options: o)
+            guard own.codec == plan.codec, own.width * own.height < plan.width * plan.height else { continue }
+            (plan.width, plan.height) = (own.width, own.height)
+            plan.fps = min(plan.fps, own.fps)
+            plan.reason += "; held to \(m.name)'s \(own.width)x\(own.height)"
         }
         return plan
+    }
+
+    /// The codec and size every picture member decodes (planPicture).
+    private func planVideo() -> CodecPlan? {
+        guard !soundOnly, parts[0].caps != nil else { return nil }
+        let shown = parts.enumerated().filter { $0.offset == 0 || $0.element.role.video }.compactMap { $0.element.caps }
+        return Self.planPicture(members: shown, firstID: parts[0].receiver.id, options: options)
     }
 
     /// The group's sound format: the person's choice for the first member with sound, when every member with sound
