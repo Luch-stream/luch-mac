@@ -256,17 +256,19 @@ receiver → {"t":"stats","decode_ms":..,"host_ms":..,"fps":..,"lost":..,"droppe
            may also carry "battery" (percent), "charging", "thermal"
            ("none|light|moderate|severe|critical|emergency|shutdown"), "power_save", "interactive"
 sender   → {"t":"sender_stats","rtt_ms":..,"host_ms":..,"fps":..,"mbps":..,"encoder":"..","res":"WxH"}
-receiver → {"t":"display","current":"WxH@Hz","output":"WxH@Hz","rotation":deg} how the picture's screen stands now: once it is up, and
-                                                                               again whenever a phone turned it the other way
+receiver → {"t":"display","current":"WxH@Hz","output":"WxH@Hz","rotation":deg}
+           how the picture's screen stands now: once it is up, and again whenever a phone turned it the other way
 ```
 
 **Turning.** On a phone or tablet the picture's screen turns with the device (as the person's auto-rotate allows); a
-TV's never does. `display` gives the screen's size the way it stands (`current` and `output`, as in the welcome's, section 5) once
-the picture is up and again each time it turns between on its side and upright. A sender that draws a screen of the
+TV's never does. `display` gives the screen's size the way it stands (`current`, and `output` where the welcome has
+it: section 5) once the picture is up and again each time it turns between on its side and upright. A sender that draws a screen of the
 receiver's own (a virtual screen at the receiver's mode) makes it again the same way up, with a new `start` on the same
 connection, once the turning has settled; a sender that shows its own screen as it is need do nothing, the receiver
 fits the picture. Until the first `display` a sender takes the receiver to be on its side: the welcome's `current` is
 how the receiver's own screens stood, which may be upright on a phone held on its side.
+`output` in `display` is for the record only: a sender sizes the picture from the welcome's (section 5) and does not
+size it again when a `display` arrives.
 
 The receiver ends a session itself with `reason` `back` (Back on the remote) or `screen_closed` (Home, another app
 on top, or the screen staying off; on Android 8+ the session first goes on without the screen, muted, and ends with
@@ -996,26 +998,39 @@ the card or used for discovery.
   `display` also carries `current` (rotated WxH@Hz), `rotation` (degrees), `refresh` (Hz), `type` (tv/tablet/phone)
   and `density` (pixels per Android dp at `current`, 2.4375 on a phone drawing at 1080x2404): a sender that draws a
   desktop for a phone or tablet makes it that many times smaller in points, the size of the phone's own apps.
-  `output` (WxH@Hz, turned like `current`; Android 6+) is the mode the screen really runs at. Many TVs draw their
-  menus at 1920x1080 and scale them up to a 3840x2160 panel: `current` is then `1920x1080@60` and `output`
-  `3840x2160@60`. The picture is a video plane, not the menus, so it is shown at `output`. Only the Android receiver
-  sends it; iOS, Mac, Windows, luch-recv and the web receivers do not, and a sender takes its absence as `output`
-  equal to `current`. A sender aims a mirror at `output` instead of `current` (luchd, luch-win and the Mac the same
-  way) only when all of these hold:
-  - both parse: "WxH" or "WxH@Hz" (the rate ignored), `x` or `X`, both sides above 0. No `current`: no `output` either;
-  - long side against long side, `output` is the same shape as `current` within a percent
-    (|oL*cS - oS*cL| * 100 <= oL*cS);
-  - `output` fitted, its shape kept, into 3840x2160 (all `2160p60` and `2160p30` vouch for: Android asks its decoder
-    about 3840x2160) and into the sender's own screen (never more pixels than it has), even sides, is still bigger
-    than `current` on both sides;
-  - the session's rate is 60 frames or fewer, and `hw.video[codec]` of the codec sent says it takes that size: its
-    `max` given and the size within it either way round; above 1920x1088 pixels `2160p60` at more than 30 frames,
-    `2160p30` up to 30; at 1080p or less `1080p60` at more than 30 frames, the `max` alone up to 30.
-  A lower rate chosen for a hot TV never makes the picture bigger. An encoder that steps down to another codec sizes
-  the picture again for that codec's decoder; H.264 on the processor never goes above `current` or 1920x1080. An
-  extended desktop (a screen of the sender's own) stays at `current`: 4K at scale 1 would make its text tiny. A
-  receiver of any `type` that sends `output` is taken the same way. Senders read `output` from the welcome; the
-  `display` message's is for information (none sizes the picture again on it).
+  `output` (WxH@Hz, turned like `current`) is the mode the screen really runs at. Many TVs draw their menus at
+  1920x1080 and scale them up to a 3840x2160 panel: `current` is then `1920x1080@60` and `output` `3840x2160@60`.
+  The picture is a video plane, not the menus, so it is shown at every pixel of `output`. Only the Android receiver
+  sends it (Android 6+); the iOS, Mac and Windows receivers, luch-recv and the web receivers do not, and a welcome
+  without it is read as `output` equal to `current`. Every sender (luchd, luch-win, the Mac app) aims at it by one
+  rule, and parity's `spec/screen.json` holds them to it:
+
+  1. Sizes and modes (`current`, `output`, a decoder's `max`) are `WxH` or `WxH@Hz`, the rate optional and not
+     read, `x` or `X` between, both sides whole numbers above 0; anything else counts as not said. Without a
+     `current` that reads, `output` is not taken.
+  2. Sides are compared long side first, so a phone's mode in its natural orientation still matches.
+  3. The same shape within a percent: |oL·cS − oS·cL| · 100 ≤ oL·cS (o: output, c: current, L/S: long and short
+     side). Another shape would put bars into the picture.
+  4. Fitted, its shape kept and never enlarged, into 3840x2160 and into the sender's own screen in pixels (never
+     more pixels than the sender has: a bigger picture would be scaled up there and down here), even sides. The
+     `2160p` flags vouch for 3840x2160 only, so a 5K or 8K panel gets UHD in its own shape. Integer arithmetic: when
+     it does not fit the box B, it becomes (BL, oS·BL/oL) if oL·BS ≥ oS·BL, else (oL·BS/oS, BS).
+  5. Taken only when that is bigger than `current` on both sides, at no more than 60 frames a second, and when
+     `hw.video[codec]` (the codec the picture goes in) says its decoder takes it: its `max` (either way round) holds
+     it, and
+     | size (long x short)         | over 30 fps    | up to 30 fps   |
+     |-----------------------------|----------------|----------------|
+     | more pixels than 1920x1088  | `2160p60` true | `2160p30` true |
+     | up to 1920x1088             | `1080p60` true | `max` alone    |
+     No entry for the codec, or one without `max`, takes nothing.
+  6. Taken, it stands as `current` stands (upright when `current` is); else `current` is the size, as before.
+
+  The size belongs to the codec: when an encoder refuses and the sender steps to another codec, the size is found
+  again for that codec. H.264 encoded on the processor (the last resort) is never raised, and at most 1920x1080 in
+  its shape. A frame rate lowered because the TV runs hot never raises the size: the size is judged at the rate the
+  person chose. An extended desktop or virtual screen (the sender's own screen at the receiver's size) stays at
+  `current`: 4K at scale 1 would make its text tiny. `type` is not read: a phone whose person lowered its
+  resolution draws below its panel too, and its decoder's flags still have to vouch for the size.
 
 - `bench`: measured, or `null` until done. Per video MIME type `{ms, p95, frames, decoder}` (or `{error}`): decode
   latency at 1920x1080, 60 fps, low-latency configuration, queueInputBuffer → output. `prefer`: the MIME type to
