@@ -662,8 +662,9 @@ public struct HardwareDisplay: Codable, Sendable, Equatable {
     public var rotation: Int?
     public var hdr: Bool?
     public var game_mode: Bool?
+    public var output: String?
     public var extra: [String: JSONValue] = [:]
-    public init(type: String? = nil, current: String? = nil, refresh: Int? = nil, density: Double? = nil, modes: [String]? = nil, rotation: Int? = nil, hdr: Bool? = nil, game_mode: Bool? = nil) {
+    public init(type: String? = nil, current: String? = nil, refresh: Int? = nil, density: Double? = nil, modes: [String]? = nil, rotation: Int? = nil, hdr: Bool? = nil, game_mode: Bool? = nil, output: String? = nil) {
         self.type = type
         self.current = current
         self.refresh = refresh
@@ -672,8 +673,9 @@ public struct HardwareDisplay: Codable, Sendable, Equatable {
         self.rotation = rotation
         self.hdr = hdr
         self.game_mode = game_mode
+        self.output = output
     }
-    private static let known: Set<String> = ["type", "current", "refresh", "density", "modes", "rotation", "hdr", "game_mode"]
+    private static let known: Set<String> = ["type", "current", "refresh", "density", "modes", "rotation", "hdr", "game_mode", "output"]
     public var dictionary: [String: JSONValue] {
         var d = extra
         if let v = type { d["type"] = .string(v) }
@@ -684,6 +686,7 @@ public struct HardwareDisplay: Codable, Sendable, Equatable {
         if let v = rotation { d["rotation"] = .int(v) }
         if let v = hdr { d["hdr"] = .bool(v) }
         if let v = game_mode { d["game_mode"] = .bool(v) }
+        if let v = output { d["output"] = .string(v) }
         return d
     }
     public init(from decoder: Decoder) throws {
@@ -698,6 +701,7 @@ public struct HardwareDisplay: Codable, Sendable, Equatable {
         self.rotation = d["rotation"]?.decode(Int.self)
         self.hdr = d["hdr"]?.decode(Bool.self)
         self.game_mode = d["game_mode"]?.decode(Bool.self)
+        self.output = d["output"]?.decode(String.self)
     }
     public func encode(to encoder: Encoder) throws {
         var c = encoder.singleValueContainer()
@@ -1309,17 +1313,20 @@ public struct DisplayPayload: Codable, Sendable, Equatable {
     /// Unknown keys the peer sent, kept for a round trip.
     public var extra: [String: JSONValue] = [:]
     public var current: String?
+    public var output: String?
     public var rotation: JSONValue?
-    public init(current: String? = nil, rotation: JSONValue? = nil) {
+    public init(current: String? = nil, output: String? = nil, rotation: JSONValue? = nil) {
         self.current = current
+        self.output = output
         self.rotation = rotation
     }
 
-    private static let known: Set<String> = ["current", "rotation"]
+    private static let known: Set<String> = ["current", "output", "rotation"]
 
     public var dictionary: [String: JSONValue] {
         var d = extra
         if let v = current { d["current"] = .string(v) }
+        if let v = output { d["output"] = .string(v) }
         if let v = rotation { d["rotation"] = v }
         return d
     }
@@ -1329,6 +1336,7 @@ public struct DisplayPayload: Codable, Sendable, Equatable {
         let d = try c.decode([String: JSONValue].self)
         self.extra = d.filter { !Self.known.contains($0.key) && $0.key != "t" }
         self.current = d["current"]?.decode(String.self)
+        self.output = d["output"]?.decode(String.self)
         self.rotation = d["rotation"]?.decode(JSONValue.self)
     }
 

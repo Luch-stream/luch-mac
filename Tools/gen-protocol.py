@@ -30,6 +30,8 @@ OVERRIDES = {
     ("hello", "want"): "[String]",
     ("start", "video"): "StartVideo",
     ("start", "audio"): "StartAudio",
+    # The mode the screen really shows (PROTOCOL.md 4a, 5), as `current`.
+    ("display", "output"): "String",
     # `n` is the ping counter, but the pairing nonce on pair_open (luchd/src/pair.rs: as_str + unhex).
     ("ping", "n"): "Int",
     ("pong", "n"): "Int",
@@ -154,7 +156,8 @@ STRUCTS = {
     # The `welcome`'s blocks: hardware, the benchmarks behind it, what works worse, group sync, volume.
     "Hardware": [("audio", "[String]"), ("display", "HardwareDisplay"), ("device", "HardwareDevice")],
     "HardwareDisplay": [("type", "String"), ("current", "String"), ("refresh", "Int"), ("density", "Double"),
-                        ("modes", "[String]"), ("rotation", "Int"), ("hdr", "Bool"), ("game_mode", "Bool")],
+                        ("modes", "[String]"), ("rotation", "Int"), ("hdr", "Bool"), ("game_mode", "Bool"),
+                        ("output", "String")],
     "HardwareDevice": [("battery", "Int"), ("charging", "Bool"), ("thermal", "String"), ("power_save", "Bool")],
     "Bench": [("res", "String"), ("prefer", "String")],
     "Limits": [("limits", "[String]")],

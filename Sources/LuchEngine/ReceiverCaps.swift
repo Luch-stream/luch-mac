@@ -94,7 +94,7 @@ public struct ReceiverCaps {
         let current = Self.size(display?.current)
         renderWidth = current?.width ?? 0
         renderHeight = current?.height ?? 0
-        if let output = Self.size(display?.extra["output"]?.decode(String.self)) {
+        if let output = Self.size(display?.output) {
             (outputWidth, outputHeight) = output
         }
         refreshRate = display?.refresh ?? 0

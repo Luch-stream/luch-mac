@@ -256,12 +256,12 @@ receiver → {"t":"stats","decode_ms":..,"host_ms":..,"fps":..,"lost":..,"droppe
            may also carry "battery" (percent), "charging", "thermal"
            ("none|light|moderate|severe|critical|emergency|shutdown"), "power_save", "interactive"
 sender   → {"t":"sender_stats","rtt_ms":..,"host_ms":..,"fps":..,"mbps":..,"encoder":"..","res":"WxH"}
-receiver → {"t":"display","current":"WxH@Hz","rotation":deg} how the picture's screen stands now: once it is up, and
-                                                             again whenever a phone turned it the other way
+receiver → {"t":"display","current":"WxH@Hz","output":"WxH@Hz","rotation":deg} how the picture's screen stands now: once it is up, and
+                                                                               again whenever a phone turned it the other way
 ```
 
 **Turning.** On a phone or tablet the picture's screen turns with the device (as the person's auto-rotate allows); a
-TV's never does. `display` gives the screen's size the way it stands (`current`, as in the welcome's, section 5) once
+TV's never does. `display` gives the screen's size the way it stands (`current` and `output`, as in the welcome's, section 5) once
 the picture is up and again each time it turns between on its side and upright. A sender that draws a screen of the
 receiver's own (a virtual screen at the receiver's mode) makes it again the same way up, with a new `start` on the same
 connection, once the turning has settled; a sender that shows its own screen as it is need do nothing, the receiver
@@ -996,6 +996,26 @@ the card or used for discovery.
   `display` also carries `current` (rotated WxH@Hz), `rotation` (degrees), `refresh` (Hz), `type` (tv/tablet/phone)
   and `density` (pixels per Android dp at `current`, 2.4375 on a phone drawing at 1080x2404): a sender that draws a
   desktop for a phone or tablet makes it that many times smaller in points, the size of the phone's own apps.
+  `output` (WxH@Hz, turned like `current`; Android 6+) is the mode the screen really runs at. Many TVs draw their
+  menus at 1920x1080 and scale them up to a 3840x2160 panel: `current` is then `1920x1080@60` and `output`
+  `3840x2160@60`. The picture is a video plane, not the menus, so it is shown at `output`. Only the Android receiver
+  sends it; iOS, Mac, Windows, luch-recv and the web receivers do not, and a sender takes its absence as `output`
+  equal to `current`. A sender aims a mirror at `output` instead of `current` (luchd, luch-win and the Mac the same
+  way) only when all of these hold:
+  - both parse: "WxH" or "WxH@Hz" (the rate ignored), `x` or `X`, both sides above 0. No `current`: no `output` either;
+  - long side against long side, `output` is the same shape as `current` within a percent
+    (|oL*cS - oS*cL| * 100 <= oL*cS);
+  - `output` fitted, its shape kept, into 3840x2160 (all `2160p60` and `2160p30` vouch for: Android asks its decoder
+    about 3840x2160) and into the sender's own screen (never more pixels than it has), even sides, is still bigger
+    than `current` on both sides;
+  - the session's rate is 60 frames or fewer, and `hw.video[codec]` of the codec sent says it takes that size: its
+    `max` given and the size within it either way round; above 1920x1088 pixels `2160p60` at more than 30 frames,
+    `2160p30` up to 30; at 1080p or less `1080p60` at more than 30 frames, the `max` alone up to 30.
+  A lower rate chosen for a hot TV never makes the picture bigger. An encoder that steps down to another codec sizes
+  the picture again for that codec's decoder; H.264 on the processor never goes above `current` or 1920x1080. An
+  extended desktop (a screen of the sender's own) stays at `current`: 4K at scale 1 would make its text tiny. A
+  receiver of any `type` that sends `output` is taken the same way. Senders read `output` from the welcome; the
+  `display` message's is for information (none sizes the picture again on it).
 
 - `bench`: measured, or `null` until done. Per video MIME type `{ms, p95, frames, decoder}` (or `{error}`): decode
   latency at 1920x1080, 60 fps, low-latency configuration, queueInputBuffer → output. `prefer`: the MIME type to
