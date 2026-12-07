@@ -121,6 +121,8 @@ public struct MirrorOptions {
     public var warmth: Double = 0
     public var seconds: Double = 0
     public var synthetic = false
+    /// The test switch that makes encoders refuse or break (LUCH_ENCODER, EncoderFault): the ladder without a bad GPU.
+    public var encoderFault = EncoderFault.fromEnvironment
     /// With `synthetic`: a steady sine of this many Hz as the sound (picture and sound both, or sound only), for a
     /// test that records what the receiver plays; nil sends silence in sound only and no sound with a picture.
     public var toneHz: Double?
@@ -259,6 +261,16 @@ public final class Engine: @unchecked Sendable {
     private var videoTx: UdpSender?
     private var audioTx: UdpSender?
     private var encoder: VideoEncoder?
+    /// The encoder's rung of the show's ladder (EncoderLadder), the ladder's climb, and the rungs that refused or
+    /// broke in this session, which it does not try again.
+    private var rung: EncoderRung?
+    private var climb = EncoderClimb([])
+    private var failedRungs = Set<EncoderRung>()
+    /// The last start sent: a step to another codec sends it again with that codec.
+    private var lastStart: StartPayload?
+    /// One step down the ladder at a time: a broken encoder may say so from several frames at once.
+    private let stepLock = NSLock()
+    private var stepping = false
     private var audio: OpusAudio?
     private var capture: ScreenCapture?
     private var statsTimer: DispatchSourceTimer?
@@ -328,6 +340,8 @@ public final class Engine: @unchecked Sendable {
         log(caps.describe())
         input?.welcome(welcome, name: caps.name)
         self.caps = caps
+        failedRungs = []
+        lastStart = nil
         if options.soundOnly {
             try await startSound(ctl, caps: caps, receiver: r)
             return
@@ -370,6 +384,7 @@ public final class Engine: @unchecked Sendable {
         await capture?.stop()
         self.capture = nil
         encoder = nil
+        rung = nil
         videoTx = nil
         audioTx = nil
         audio = nil
@@ -422,9 +437,24 @@ public final class Engine: @unchecked Sendable {
             (plan.width, plan.height) = (plan.height, plan.width)
             plan.reason += ", upright"
         }
-        self.plan = plan
         deviceOnBattery = options.watchDevice && caps.onBattery
         log("plan: \(plan.codec.label) \(plan.width)x\(plan.height)@\(plan.fps) audio=\(plan.audio) — \(plan.reason)")
+        // The encoder before the start: one that will not open is passed over, and the start names the codec of the
+        // one that did.
+        let (w, h) = (plan.width, plan.height)
+        let ladder = EncoderLadder.build(first: plan.codec, chosen: options.codec != .auto,
+                                         shows: { caps.canDecode($0) && CodecPlanner.macSupports($0, width: w, height: h) },
+                                         hardware: { VideoEncoder.hasHardwareEncoder($0.cmType) })
+        climb = EncoderClimb(ladder, skipping: failedRungs)
+        // Every rung failed before in this session: all of them again (it may have been the moment's).
+        if climb.rung == nil { climb = EncoderClimb(ladder) }
+        log("encoders: " + climb.rungs.map(\.description).joined(separator: ", "))
+        let (rung, encoder) = try openRung(plan).get()
+        if rung.codec != plan.codec {
+            plan.codec = rung.codec
+            plan.reason += ", \(rung.codec.label) as the encoder of the pick would not open"
+        }
+        self.plan = plan
         if options.extend || options.ultra != nil {
             // This Mac's own screen, taken before the TV's appears: macOS may make the new one the main display
             // (it keeps each TV's screen arrangement by its serial), and the main display would then be the TV's.
@@ -470,31 +500,14 @@ public final class Engine: @unchecked Sendable {
         }
         // Sent only when asked for: the receiver keeps a badge fresh for it (PROTOCOL.md 5).
         if options.watchDevice { start.watch_device = true }
+        // A screen made again (switched, or a phone turned) is a start again on the same connection.
+        if lastStart != nil { log("start again with \(plan.codec.rawValue) \(plan.width)x\(plan.height): new size") }
         let ready = try await startWhenAllowed(ctl, .start(start))
-        guard let videoPort = ready.video_port.map({ UInt16(truncatingIfNeeded: $0) }), videoPort > 0 else {
-            throw EngineError.noReady
-        }
-        log("ready: video port \(videoPort), audio port \(ready.audio_port ?? 0)")
-
-        // Over TLS the receiver gives this session's media key: every frame is sealed with it (PROTOCOL.md 4).
-        let seal = try MediaSeal.key(ready: ready).flatMap { MediaSeal(key: $0) }
-        guard let vtx = UdpSender.open(kind: .video, ip: r.address, port: videoPort,
-                                       interfaceIndex: r.interfaceIndex, dscp: 40, seal: seal) else {
-            throw EngineError.socket
-        }
+        lastStart = start
+        let (vtx, atx) = try openSockets(ready, r, audio: start.audio != nil)
         videoTx = vtx
-        if plan.audio, let audioPort = ready.audio_port.map({ UInt16(truncatingIfNeeded: $0) }), audioPort > 0 {
-            audioTx = UdpSender.open(kind: .audio, ip: r.address, port: audioPort,
-                                     interfaceIndex: r.interfaceIndex, dscp: 48, seal: seal)
-        } else if plan.audio {
-            log("audio: receiver gave no audio port, continuing without sound")
-        }
-
-        let kbps = options.videoKbps(plan)
-        guard let encoder = VideoEncoder(codec: plan.codec, width: plan.width, height: plan.height,
-                                         fps: plan.fps, kbps: kbps, profile: options.profile) else {
-            throw EngineError.encoder
-        }
+        audioTx = atx
+        self.rung = rung
         self.encoder = encoder
         wireVideo(encoder)
 
@@ -507,9 +520,7 @@ public final class Engine: @unchecked Sendable {
         running = true
         streaming = true
         try await startMedia()
-        let frame = CGSize(width: plan.width, height: plan.height)
-        input?.started(video: vtx, geometry: { [weak self] in InputGeometry.of(self?.capture?.shown, frame: frame) },
-                       key: try? MediaSeal.key(ready: ready), send: { message in Task { await ctl.send(message) } })
+        startInput(vtx, ready, ctl)
         startTimers()
         watchNowPlaying()
         log("streaming; Ctrl-C to stop")
@@ -523,6 +534,113 @@ public final class Engine: @unchecked Sendable {
             log("audio: \(caps.name) does not play \(chosen), sending \(codec ?? "no sound")")
         }
         return codec
+    }
+
+    /// Opens the first rung of the climb that opens, each that does not said and passed over for the session; the
+    /// words of every failure when none does.
+    private func openRung(_ plan: CodecPlan) -> Result<(EncoderRung, VideoEncoder), EngineError> {
+        while let r = climb.rung {
+            var p = plan
+            p.codec = r.codec
+            if let e = VideoEncoder(codec: r.codec, width: p.width, height: p.height, fps: p.fps,
+                                    kbps: options.videoKbps(p), profile: options.profile, modes: [r.mode],
+                                    fault: options.encoderFault) {
+                return .success((r, e))
+            }
+            failedRungs.insert(r)
+            let step = climb.failed("did not open")
+            log(EncoderClimb.failureLine(r, "did not open", midShow: false, next: climb.rung))
+            if case let .end(words) = step { return .failure(.refused(words)) }
+        }
+        return .failure(.refused(climb.endWords))
+    }
+
+    /// The media sockets of a `ready`: the picture's, and the sound's when the start had sound and the receiver gave
+    /// it a port.
+    private func openSockets(_ ready: ReadyPayload, _ r: Receiver, audio: Bool) throws -> (UdpSender, UdpSender?) {
+        guard let videoPort = ready.video_port.map({ UInt16(truncatingIfNeeded: $0) }), videoPort > 0 else {
+            throw EngineError.noReady
+        }
+        log("ready: video port \(videoPort), audio port \(ready.audio_port ?? 0)")
+        // Over TLS the receiver gives this session's media key: every frame is sealed with it (PROTOCOL.md 4).
+        let seal = try MediaSeal.key(ready: ready).flatMap { MediaSeal(key: $0) }
+        guard let vtx = UdpSender.open(kind: .video, ip: r.address, port: videoPort,
+                                       interfaceIndex: r.interfaceIndex, dscp: 40, seal: seal) else {
+            throw EngineError.socket
+        }
+        var atx: UdpSender?
+        if audio, let audioPort = ready.audio_port.map({ UInt16(truncatingIfNeeded: $0) }), audioPort > 0 {
+            atx = UdpSender.open(kind: .audio, ip: r.address, port: audioPort,
+                                 interfaceIndex: r.interfaceIndex, dscp: 48, seal: seal)
+        } else if audio {
+            log("audio: receiver gave no audio port, continuing without sound")
+        }
+        return (vtx, atx)
+    }
+
+    /// The receiver's input over the picture's socket (PROTOCOL.md 4i), with the key of its `ready`.
+    private func startInput(_ vtx: UdpSender, _ ready: ReadyPayload, _ ctl: AsyncControlChannel) {
+        let frame = CGSize(width: plan?.width ?? options.width, height: plan?.height ?? options.height)
+        input?.started(video: vtx, geometry: { [weak self] in InputGeometry.of(self?.capture?.shown, frame: frame) },
+                       key: try? MediaSeal.key(ready: ready), send: { message in Task { await ctl.send(message) } })
+    }
+
+    /// The encoder in use refused at its first frames or broke in the middle of the show (EncoderHealth): the show
+    /// goes on with the next rung of its ladder. Another codec is a new start on the same connection, whose ready
+    /// brings new sockets and key; the same codec only a keyframe. No rung left: the show ends, naming each failure.
+    /// `broken` names the encoder that broke (a frame of the one before may still say so) and `midShow` whether a
+    /// frame of it came out.
+    private func stepDown(from broken: ObjectIdentifier, started midShow: Bool, _ why: String) async {
+        let mine = stepLock.withLock { () -> Bool in
+            guard !stepping, let encoder, broken == ObjectIdentifier(encoder) else { return false }
+            stepping = true
+            return true
+        }
+        guard mine else { return }
+        defer { stepLock.withLock { stepping = false } }
+        guard running, !stopping, let was = rung, var plan, let ctl = control, let r = receiver else { return }
+        encoder = nil
+        failedRungs.insert(was)
+        _ = climb.failed(why)
+        log(EncoderClimb.failureLine(was, why, midShow: midShow, next: climb.rung))
+        let next: EncoderRung
+        let fresh: VideoEncoder
+        switch openRung(plan) {
+        case let .success((n, e)): (next, fresh) = (n, e)
+        case let .failure(e):
+            await stop(reason: e.localizedDescription)
+            return
+        }
+        plan.codec = next.codec
+        if next.codec == was.codec {
+            log(EncoderClimb.goesOnLine(next))
+        } else {
+            log(EncoderClimb.startAgainLine(next, width: plan.width, height: plan.height, after: was, midShow: midShow))
+            guard var start = lastStart else { return }
+            start.video?.codec = next.codec.rawValue
+            do {
+                let ready = try await startWhenAllowed(ctl, .start(start))
+                let (vtx, atx) = try openSockets(ready, r, audio: start.audio != nil)
+                lastStart = start
+                // What was encoded in the old codec is not repeated to the new decoder.
+                lastAU = nil
+                videoTx = vtx
+                audioTx = atx
+                if let atx, let caps { redundancy(atx, caps: caps) }
+                input?.ended()
+                startInput(vtx, ready, ctl)
+            } catch {
+                await stop(reason: "start again with \(next.codec.rawValue): \(error.localizedDescription)")
+                return
+            }
+        }
+        guard running, !stopping else { return }
+        self.plan = plan
+        rung = next
+        wireVideo(fresh)
+        needHead.set()
+        wantIDR.set()
+        encoder = fresh
     }
 
     /// Copies of earlier frames in each sound packet, for a receiver that reads them (PROTOCOL.md 4, `hw.audio_red`).
@@ -662,6 +780,11 @@ public final class Engine: @unchecked Sendable {
     // MARK: - wiring
 
     private func wireVideo(_ encoder: VideoEncoder) {
+        encoder.onBroken = { [weak self, weak encoder] why in
+            guard let self, let encoder else { return }
+            let (which, started) = (ObjectIdentifier(encoder), encoder.started)
+            Task { await self.stepDown(from: which, started: started, why) }
+        }
         encoder.onPacket = { [weak self] data, idr, pts in
             guard let self, let tx = self.videoTx else { return }
             if idr { self.needHead.set() }
@@ -973,7 +1096,7 @@ public final class Engine: @unchecked Sendable {
         lastStats = snapshot
         onStats?(snapshot)
         await control?.send(.senderStats(SenderStatsPayload(
-            encoder: encoder?.codec == .hevc ? "hevc_videotoolbox" : "h264_videotoolbox",
+            encoder: rung?.name ?? "h264_videotoolbox",
             fps: Int(df), host_ms: (hostMs * 10).rounded() / 10, mbps: (mbps * 10).rounded() / 10,
             res: "\(plan?.width ?? options.width)x\(plan?.height ?? options.height)",
             rtt_ms: (rtt * 10).rounded() / 10)))

@@ -168,6 +168,23 @@ receives AV1 but cannot send it. A receiver that prefers AV1 (`video/av01`) gets
 says why: `(receiver preferred AV1; VideoToolbox has no AV1 encoder on this Mac)`. `luch hw` lists the AV1 decoder
 and the missing encoder; `luch caps` lists the receiver's AV1 decoder as not sent.
 
+**When an encoder fails.** A show has a ladder of encoders, as luchd's: the codec picked in hardware, the other
+codec the receiver shows in hardware (not when the person chose the codec), and H.264 in software last (Apple has no
+software HEVC encoder). One that will not open is passed over before the start. One that refuses at its first frames
+or breaks in the middle of the show (the session invalidated under it, three failed frames in a row, or nothing out
+for 2 s while frames go in) is left for the next rung: another codec is a new `start` on the same connection
+(PROTOCOL.md 4, "A start again"), the same codec only a keyframe. A rung that failed is not tried again in the
+session; when none is left the show ends naming each failure. The log says each step:
+
+```
+encoder video/hevc hevc_videotoolbox broke mid-show: encode failed: -12903 (the session is no longer valid); next video/avc h264_videotoolbox
+start again with video/avc 1920x1080: hevc_videotoolbox broke mid-show
+viewer: start again in this session: video/hevc 1920x1080 -> video/avc 1920x1080; decoder reopened   (the receiver)
+```
+
+`LUCH_ENCODER=fail-after:N` breaks each encoder after N frames out (`fail-after:N:video/hevc` or
+`:h264_videotoolbox` only that one), `refuse:video/hevc` makes one refuse to open: the ladder without a bad GPU.
+
 `luch caps "<receiver>"` prints the grading and the plan:
 
 ```

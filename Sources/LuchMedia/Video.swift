@@ -58,6 +58,8 @@ public enum EncoderMode: String, CaseIterable, Sendable {
     case hardware
     /// Whatever VideoToolbox picks, software included.
     case any
+    /// Apple's software encoder: the last rung of a show's ladder, when no hardware encoder will go on.
+    case software
 
     /// The default order: the hardware encoder, else anything.
     public static let standard: [EncoderMode] = [.hardware, .any]
@@ -71,6 +73,8 @@ public enum EncoderMode: String, CaseIterable, Sendable {
             return [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true] as CFDictionary
         case .any:
             return nil
+        case .software:
+            return [kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: false] as CFDictionary
         }
     }
 }
@@ -78,6 +82,8 @@ public enum EncoderMode: String, CaseIterable, Sendable {
 public final class VideoEncoder {
     /// Called with one Annex-B access unit: (data, isIRAP, pts).
     public var onPacket: ((Data, Bool, CMTime) -> Void)?
+    /// Called once when the session breaks (EncoderHealth), with why; nothing goes in or out after it.
+    public var onBroken: ((String) -> Void)?
 
     public let codec: VideoCodec
     /// The encoder that opened (the first of the modes asked for that did).
@@ -88,6 +94,20 @@ public final class VideoEncoder {
     private var paramSets: [Data] = []
     private var nalLengthSize: Int32 = 4
     private var packets = 0
+    private var health = EncoderHealth()
+    private let healthLock = NSLock()
+    /// After how many frames out the test switch breaks this encoder (EncoderFault).
+    private var breaksAfter: Int?
+
+    /// The encoder's name in logs and `sender_stats`, FFmpeg's way: hevc_videotoolbox, h264_videotoolbox_sw.
+    public static func name(_ codec: VideoCodec, _ mode: EncoderMode) -> String {
+        (codec == .hevc ? "hevc_videotoolbox" : "h264_videotoolbox") + (mode == .software ? "_sw" : "")
+    }
+
+    public var name: String { Self.name(codec, mode) }
+
+    /// Whether a frame came out yet: a failure before that is a refusal at the start, after it a break mid-show.
+    public var started: Bool { healthLock.withLock { packets > 0 } }
 
     /// Is there a hardware (or any) encoder for this codec at this size on this machine?
     public static func supports(_ codec: VideoCodec, width: Int, height: Int) -> Bool {
@@ -116,7 +136,7 @@ public final class VideoEncoder {
     }
 
     public init?(codec: VideoCodec, width: Int, height: Int, fps: Int, kbps: Int, profile: VideoProfile? = nil,
-                 modes: [EncoderMode] = EncoderMode.standard) {
+                 modes: [EncoderMode] = EncoderMode.standard, fault: EncoderFault? = nil) {
         self.codec = codec
         self.width = width
         self.height = height
@@ -129,6 +149,10 @@ public final class VideoEncoder {
         ]
 
         for m in modes {
+            if let fault, fault.refuses(codec, Self.name(codec, m)) {
+                log("encoder: \(codec.label) \(m.rawValue) refused by LUCH_ENCODER, trying the next")
+                continue
+            }
             guard let made = Self.open(codec: codec, width: width, height: height, attrs: attrs as CFDictionary,
                                        spec: m.specification) else {
                 log("encoder: \(codec.label) \(m.rawValue) did not open, trying the next")
@@ -142,6 +166,7 @@ public final class VideoEncoder {
             log("encoder: \(codec.label) \(m.rawValue) would not prepare, trying the next")
         }
         guard session != nil else { return nil }
+        breaksAfter = fault?.breaks(codec, name)
         log("encoder: \(codec.label) \(mode.rawValue) encoder \(encoderID ?? "?")")
     }
 
@@ -227,6 +252,15 @@ public final class VideoEncoder {
 
     public func encode(_ buffer: CVPixelBuffer, pts: CMTime, forceIDR: Bool) {
         guard let session else { return }
+        let (fed, faulty) = healthLock.withLock { () -> (String?, Bool) in
+            guard health.broken == nil else { return (nil, true) }
+            return (health.fed(at: ProcessInfo.processInfo.systemUptime), breaksAfter.map { packets >= $0 } ?? false)
+        }
+        if let fed { return broke(fed) }
+        if faulty {
+            // The test switch: as if the session had been invalidated under it (a GPU reset).
+            return failed(kVTInvalidSessionErr)
+        }
         var props: [CFString: Any] = [:]
         if forceIDR {
             props[kVTEncodeFrameOptionKey_ForceKeyFrame] = true
@@ -236,12 +270,28 @@ public final class VideoEncoder {
             session, imageBuffer: buffer, presentationTimeStamp: pts, duration: .invalid,
             frameProperties: props.isEmpty ? nil : (props as CFDictionary), infoFlagsOut: &flagsOut
         ) { [weak self] status, _, sampleBuffer in
-            guard status == noErr, let sampleBuffer else { return }
-            self?.emit(sampleBuffer)
+            guard let self else { return }
+            guard status == noErr else { return self.failed(status) }
+            self.healthLock.withLock { self.health.answered() }
+            if let sampleBuffer { self.emit(sampleBuffer) }
         }
         if status != noErr {
-            logFailure("encoder", "encode failed: \(status)")
+            failed(status)
         }
+    }
+
+    /// A frame failed: said, and the end of this session when it shows it broke.
+    private func failed(_ status: OSStatus) {
+        guard let why = healthLock.withLock({ health.failed(status) }) else {
+            if healthLock.withLock({ health.broken == nil }) { log("encoder: \(name) encode failed: \(status)") }
+            return
+        }
+        broke(why)
+    }
+
+    private func broke(_ why: String) {
+        logFailure("encoder", "\(name) broke: \(why)")
+        onBroken?(why)
     }
 
     private func emit(_ sampleBuffer: CMSampleBuffer) {
@@ -271,7 +321,7 @@ public final class VideoEncoder {
         let isIRAP = nals.contains { codec.isIRAP($0) }
         let annexB = Self.annexB(nals: nals, paramSets: paramSets, isIDR: isIRAP)
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-        packets += 1
+        healthLock.withLock { packets += 1 }
         if isIRAP {
             log("encoder: \(codec.label) key frame #\(packets) \(annexB.count) bytes, parameter sets \(paramSets.count)")
         }
