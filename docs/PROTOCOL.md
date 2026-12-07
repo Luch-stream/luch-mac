@@ -1018,10 +1018,12 @@ the card or used for discovery.
   5. Taken only when that is bigger than `current` on both sides, at no more than 60 frames a second, and when
      `hw.video[codec]` (the codec the picture goes in) says its decoder takes it: its `max` (either way round) holds
      it, and
+
      | size (long x short)         | over 30 fps    | up to 30 fps   |
      |-----------------------------|----------------|----------------|
      | more pixels than 1920x1088  | `2160p60` true | `2160p30` true |
      | up to 1920x1088             | `1080p60` true | `max` alone    |
+
      No entry for the codec, or one without `max`, takes nothing.
   6. Taken, it stands as `current` stands (upright when `current` is); else `current` is the size, as before.
 
