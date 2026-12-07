@@ -147,7 +147,15 @@ function reset() {
 
 function ctrl(m) {
   switch (m.t) {
-    case 'start':
+    case 'start': {
+      // A start again in the same show (PROTOCOL.md 4): the sender changed its encoder or size; a new decoder takes
+      // the new stream from its keyframe.
+      const v = m.video ? `${m.video.codec} ${m.video.width}x${m.video.height}` : null;
+      if (shown && v) {
+        console.log(`Luch: start again in this session: ${shown} -> ${v}; decoder reopened`);
+        dropDecoder(); sps = null;
+      }
+      shown = v;
       setStreaming(true);
       sound = m.audio?.codec || 'audio/opus';
       // How far back the last copy of a frame comes (PROTOCOL.md 4): n−4 with 5 ms frames, n−2 with 10, else n−1.
@@ -159,6 +167,7 @@ function ctrl(m) {
       lastKf = Date.now();
       send({t: 'keyframe'});                      // begin with a clean IDR
       break;
+    }
     // The first visit: the computer asks its person, showing the same code as here.
     case 'confirm': msg(m.code, T.confirm, false); break;
     // Allowed: the token becomes a cookie the page cannot read, so the next visit is let straight in.
@@ -169,7 +178,7 @@ function ctrl(m) {
     case 'denied': stopping = true; msg(T.denied, m.reason || '', true); break;
     case 'ping': send({t: 'pong', n: m.n}); break;
     case 'sender_stats': stat = m; break;
-    case 'stop': case 'bye': setStreaming(false); stopping = true; msg(T.stop, '', false); ws.close(); break;
+    case 'stop': case 'bye': shown = null; setStreaming(false); stopping = true; msg(T.stop, '', false); ws.close(); break;
     case 'error': setStreaming(false); msg(T.err, m.msg || m.code || '', true); break;
   }
 }
@@ -186,6 +195,7 @@ function media(b) {
 // (WebCodecs' AVC registration: without a `description` the chunks are Annex B and a key chunk carries its parameter
 // sets.)
 let sps = null;
+let shown = null;                                  // the running show's picture: codec and size
 let needKey = false;                              // the decoder takes nothing but a keyframe now
 function codecOf(d) {                             // find the first SPS NAL, read profile/constraint/level
   for (let i = 0; i < d.length - 7; i++) {
