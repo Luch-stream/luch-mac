@@ -331,6 +331,21 @@ public enum CastV2 {
         }
     }
 
+    /// Wakes the TV: the Default Media Receiver launched and stopped again, so nothing of it stays on the screen. An
+    /// Android TV's screensaver goes with the launch (and ends AirPlay pictures at once while it shows: AirPlayStill),
+    /// as luch-win's castv2.rs `wake`.
+    public static func wake(_ d: Device) throws {
+        let l = try launch(d, app: defaultMediaReceiver)
+        if let id = l.ch.request(platform, nsReceiver, ["type": "STOP", "sessionId": l.appSession]) {
+            _ = try? l.ch.answer(id, within: 3)
+        }
+        l.ch.send(l.transport, nsConnection, ["type": "CLOSE"])
+        l.ch.send(platform, nsConnection, ["type": "CLOSE"])
+        l.ch.stream.close()
+        // An XGIMI takes the next AirPlay picture into no window while the Cast app is still closing.
+        Thread.sleep(forTimeInterval: 2)
+    }
+
     /// Launches the Default Media Receiver on `d` and loads `m`; returns once it plays or buffers.
     static func play(_ d: Device, _ m: Media, onState: StateSink?) throws -> TVSession {
         let l = try launch(d, app: defaultMediaReceiver)

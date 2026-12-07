@@ -6,8 +6,14 @@
 // header checked, codec packets kept, frames opened with the key from the pairing and the header as AAD, heartbeats
 // counted. As a "media first" TV it answers 455 to a mirroring SETUP without streams and to RECORD before the picture.
 // The play queue (type 130, `/command`s) and `/photo` are taken too. As an "old way" receiver (XGIMI's APS, AirPlay
-// 1 on its `_airplay._tcp` port, keyed by FairPlay) it takes `/play`, `/rate`, `/scrub` and `/stop` unpaired, refuses
-// every pairing, and its `/playback-info` says only `readyToPlay` 0. Everything it got is in its `Log`.
+// 1 on its `_airplay._tcp` port, keyed by FairPlay) it takes `/play`, `/rate`, `/scrub` and `/stop` unpaired, answers
+// anything else there with a bare 200 (no CSeq) as XGIMI's web server does, and its `/playback-info` says only
+// `readyToPlay` 0; on a second port, its `_raop._tcp` one (`raopPort`), it is the old way's RTSP as luch-win's fake.rs
+// has it: `/info`, the raw pair-setup and pair-verify (`X-Apple-PD: 1` checked; feature 27, `rawPairing`), FairPlay's
+// `/fp-setup` (m1 checked, m2 of its own SAP, m3's exchange value checked, m4), the session's SETUP with `ekey`, `eiv`
+// and `et` 32 (the key unwrapped and its HMAC checked), no `shk` anywhere, the picture opened with the stream's
+// AES-CTR, the events plain; `endsAtOnce` mirroring sessions it ends after their first frame (a TV behind its
+// screensaver). Everything it got is in its `Log`.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
 @testable import LuchTV
@@ -34,6 +40,12 @@ final class FakeAppleTV: @unchecked Sendable {
         var photo = true
         /// XGIMI's projector receiver: AirPlay 1's web server, no HomeKit pairing (its screen needs FairPlay).
         var oldWay = false
+        /// The old way with the raw pairing (feature 27); without it, the key from `ekey` is used as it is.
+        var rawPairing = true
+        /// The FairPlay mode its m2 picks.
+        var fpMode: UInt8 = 3
+        /// The first this many mirroring sessions end after their first frame.
+        var endsAtOnce = 0
     }
 
     final class Log: @unchecked Sendable {
@@ -60,6 +72,16 @@ final class FakeAppleTV: @unchecked Sendable {
         var commands: [[String: Any]] = []
         var photos: [[UInt8]] = []
         var plays: [[String: Any]] = []
+        /// The old way: what came on its RTSP (RAOP) port, the raw pairing done, the media's key and IV.
+        var rtspRequests: [String] = []
+        var rawPaired = false
+        var fair: (key: [UInt8], iv: [UInt8])?
+        var fpSetups = 0
+        /// Mirroring sessions (picture connections) so far, and the frames of each.
+        var mirrorSessions = 0
+        var sessionFrames: [Int] = []
+
+        func framesOf(session n: Int) -> Int { n >= 1 && n <= sessionFrames.count ? sessionFrames[n - 1] : 0 }
 
         func with<T>(_ f: (Log) -> T) -> T { lock.withLock { f(self) } }
     }
@@ -67,9 +89,12 @@ final class FakeAppleTV: @unchecked Sendable {
     let cfg: Config
     let log = Log()
     let port: UInt16
+    /// The old way's RTSP port (its `_raop._tcp` one); 0 otherwise.
+    let raopPort: UInt16
     let id = Array("AA:BB:CC:00:11:22".utf8)
     private let seed = HAP.random(32)
     private let listener: TCPListener
+    private let raopListener: TCPListener?
     private var stopped = false
     private var sockets: [AnyObject] = []
     private let lock = NSLock()
@@ -84,11 +109,15 @@ final class FakeAppleTV: @unchecked Sendable {
         self.cfg = cfg
         listener = try TCPListener(host: "127.0.0.1")
         port = listener.port
-        Thread.detachNewThread { [weak self] in
-            while let self, !self.isStopped {
-                guard let c = self.listener.accept(timeout: 0.2) else { continue }
-                self.keep(c)
-                Thread.detachNewThread { Conn(fake: self).serve(c) }
+        raopListener = cfg.oldWay ? try TCPListener(host: "127.0.0.1") : nil
+        raopPort = raopListener?.port ?? 0
+        for (l, raop) in [(listener, false)] + (raopListener.map { [($0, true)] } ?? []) {
+            Thread.detachNewThread { [weak self] in
+                while let self, !self.isStopped {
+                    guard let c = l.accept(timeout: 0.2) else { continue }
+                    self.keep(c)
+                    Thread.detachNewThread { Conn(fake: self, raop: raop).serve(c) }
+                }
             }
         }
     }
@@ -160,9 +189,19 @@ final class FakeAppleTV: @unchecked Sendable {
         var theirControl: UInt16 = 0
         var events: TCPConn?
         var eventsChan: HAP.Channel?
+        /// The old way's RTSP port; its raw pairing, its FairPlay SAP, the media's key and IV once `ekey` came.
+        let raop: Bool
+        let raw: AirPlayRawPairing.Server
+        let fp: FairPlay.DeviceSap
+        var fair: (key: [UInt8], iv: [UInt8])?
+        /// AirPlay 1's web server (the old way's `_airplay._tcp` port).
+        var web: Bool { cfg.oldWay && !raop }
 
-        init(fake: FakeAppleTV) {
+        init(fake: FakeAppleTV, raop: Bool = false) {
             self.fake = fake
+            self.raop = raop
+            raw = AirPlayRawPairing.Server(seed: fake.seed)
+            fp = FairPlay.DeviceSap(mode: fake.cfg.fpMode)
             var code = Array("0000".utf8)
             if case .code(let c) = fake.cfg.pairing { code = Array(c.utf8) }
             setup = AirPlayDevice.SetupServer(code: code, id: fake.id, seed: fake.seed)
@@ -188,11 +227,15 @@ final class FakeAppleTV: @unchecked Sendable {
                 while let (m, used) = (try? AirPlayRTSP.parse(plain)) ?? nil {
                     plain.removeFirst(used)
                     let (method, target) = m.method
-                    log.with { $0.requests.append("\(method) \(target)") }
+                    log.with {
+                        if raop { $0.rtspRequests.append("\(method) \(target)") } else { $0.requests.append("\(method) \(target)") }
+                    }
                     let (code, body, sealAfter) = answer(m, method, target, s)
                     let reason = code == 200 ? "OK" : "Error"
-                    let out = AirPlayRTSP.write("RTSP/1.0 \(code) \(reason)",
-                                                [("CSeq", m.header("CSeq") ?? "0"), ("Server", "AirTunes/fake")], body)
+                    // XGIMI's web server answers as HTTP, without CSeq.
+                    let out = web ? AirPlayRTSP.write("HTTP/1.1 \(code) \(reason)", [("Server", "AirTunes/fake")], body)
+                        : AirPlayRTSP.write("RTSP/1.0 \(code) \(reason)",
+                                            [("CSeq", m.header("CSeq") ?? "0"), ("Server", "AirTunes/fake")], body)
                     guard s.write(Data(chan.map { $0.seal(out) } ?? out)) else { return }
                     if let k = sealAfter {
                         chan = HAP.Channel(secret: k, device: true)
@@ -207,6 +250,7 @@ final class FakeAppleTV: @unchecked Sendable {
 
         func answer(_ m: AirPlayRTSP.Message, _ method: String, _ target: String,
                     _ s: TCPConn) -> (Int, [UInt8], [UInt8]?) {
+            if raop { return oldWayRTSP(m, method, target, s) }
             if cfg.oldWay { return oldWay(m, method, target) }
             switch (method, target) {
             case ("GET", "/info"):
@@ -346,7 +390,82 @@ final class FakeAppleTV: @unchecked Sendable {
             case ("POST", let t) where t.hasPrefix("/rate?") || t.hasPrefix("/scrub?"):
                 return (200, [], nil)
             default:
-                // Its pairing is FairPlay's, on its RAOP port: nothing here pairs.
+                // Its pairing is FairPlay's, on its RAOP port: nothing here pairs; anything else gets a bare 200.
+                return (200, [], nil)
+            }
+        }
+
+        /// The old way's RTSP (luch-win's fake.rs, UxPlay's handlers): plain throughout, keyed by FairPlay.
+        func oldWayRTSP(_ m: AirPlayRTSP.Message, _ method: String, _ target: String,
+                        _ s: TCPConn) -> (Int, [UInt8], [UInt8]?) {
+            switch (method, target) {
+            case ("GET", "/info"):
+                return (200, plist([
+                    "statusFlags": 4, "name": "Projector", "model": "AppleTV3,2", "sourceVersion": "220.68",
+                    "features": cfg.rawPairing ? 0x1E_5A7F_FFF7 : 0x1E_527F_FFF7,
+                    "displays": [["widthPixels": 1280, "heightPixels": 720, "maxFPS": 30]],
+                ]), nil)
+            case ("POST", "/pair-setup"):
+                guard cfg.rawPairing else { return (404, [], nil) }
+                guard let out = try? raw.setup(m.body) else { return (400, [], nil) }
+                return (200, out, nil)
+            case ("POST", "/pair-verify"):
+                precondition(m.header("X-Apple-PD") == "1", "a raw pair-verify without X-Apple-PD")
+                guard let out = try? raw.verify(m.body) else { return (470, [], nil) }
+                if raw.secret != nil { log.with { $0.rawPaired = true } }
+                return (200, out, nil)
+            case ("POST", "/fp-setup"):
+                precondition(m.header("X-Apple-ET") == "32", "fp-setup without X-Apple-ET: 32")
+                do {
+                    switch m.body.count {
+                    case 16: return (200, try fp.m2(m.body), nil)
+                    case 164:
+                        let m4 = try fp.m4(m.body)
+                        log.with { $0.fpSetups += 1 }
+                        return (200, m4, nil)
+                    default: return (400, [], nil)
+                    }
+                } catch {
+                    preconditionFailure("fp-setup: \(error)")
+                }
+            case ("SETUP", _):
+                let p = m.plist ?? [:]
+                let st = PL.dict(PL.array(p["streams"])?.first)
+                switch PL.int(st?["type"]) {
+                case 110: return (200, video(p), nil)
+                case 96:
+                    precondition(st?["shk"] == nil, "the old way's sound has no key of its own on the plain connection")
+                    let data = try! UDPSocket(host: "127.0.0.1")
+                    let control = try! UDPSocket(host: "127.0.0.1")
+                    fake.keep(data)
+                    fake.keep(control)
+                    log.with { $0.setupStream = p }
+                    return (200, plist(["streams": [["type": 96, "dataPort": Int(data.local!.port),
+                                                     "controlPort": Int(control.local!.port)]]]), nil)
+                default:
+                    for k in ["deviceID", "sessionUUID", "timingPort", "timingProtocol", "ekey", "eiv", "et"] {
+                        precondition(p[k] != nil, "an old way's session SETUP without \(k)")
+                    }
+                    precondition(PL.int(p["et"]) == 32)
+                    let ekey = PL.data(p["ekey"])!, eiv = PL.data(p["eiv"])!
+                    precondition(eiv.count == 16)
+                    let raw = try! fp.unwrap(ekey)
+                    let f = (key: FairPlay.streamKey(raw, secret: self.raw.secret), iv: eiv)
+                    fair = f
+                    theirTiming = UInt16(PL.int(p["timingPort"])!)
+                    log.with {
+                        $0.setupSession = p
+                        $0.fair = f
+                    }
+                    return (200, plist(["eventPort": Int(openEvents()), "timingPort": 0]), nil)
+                }
+            case ("RECORD", _), ("POST", "/feedback"), ("TEARDOWN", _), ("GET_PARAMETER", _):
+                return (200, [], nil)
+            case ("SET_PARAMETER", _):
+                let v = String(decoding: m.body, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                log.with { $0.volumes.append(v) }
+                return (200, [], nil)
+            default:
                 return (404, [], nil)
             }
         }
@@ -355,15 +474,16 @@ final class FakeAppleTV: @unchecked Sendable {
         func openEvents() -> UInt16 {
             let l = try! TCPListener(host: "127.0.0.1")
             let port = l.port
-            let secret = secret!
+            // The old way's events come plain.
+            let ch = raop ? nil : HAP.Channel.events(secret: secret!, device: true)
             Thread.detachNewThread { [self] in
                 guard let c = l.accept(timeout: 5) else { return }
                 fake.keep(c)
-                let ch = HAP.Channel.events(secret: secret, device: true)
                 events = c
                 eventsChan = ch
                 let first = cfg.tv ? plist(["type": "forceKeyFrame"]) : []
-                _ = c.write(Data(ch.seal(AirPlayRTSP.write("POST /command RTSP/1.0", [("CSeq", "1")], first))))
+                let out = AirPlayRTSP.write("POST /command RTSP/1.0", [("CSeq", "1")], first)
+                _ = c.write(Data(ch?.seal(out) ?? out))
                 var plain: [UInt8] = []
                 while true {
                     switch c.read(timeout: 0.5) {
@@ -371,7 +491,7 @@ final class FakeAppleTV: @unchecked Sendable {
                         if fake.isStopped { return }
                     case .closed: return
                     case .data(let d):
-                        guard let o = try? ch.open(Array(d)) else { return }
+                        guard let o = ch == nil ? Array(d) : try? ch?.open(Array(d)) else { return }
                         plain += o
                         while let (m, used) = (try? AirPlayRTSP.parse(plain)) ?? nil {
                             plain.removeFirst(used)
@@ -424,15 +544,34 @@ final class FakeAppleTV: @unchecked Sendable {
             for k in ["streamConnectionID", "latencyMs", "timestampInfo"] {
                 precondition(st[k] != nil, "a picture SETUP without \(k)")
             }
-            for k in ["shk", "shiv"] { precondition(PL.data(st[k])?.count == 16, "\(k) is 16 bytes") }
             let id = PL.u64(st["streamConnectionID"])!
             log.with { $0.setupVideo = p }
-            let key = AirPlayScreen.pictureKey(secret!, streamID: id)
+            // The old way: no shk on the plain connection, eiv as shiv, one AES-CTR keystream of the session's key.
+            var ctr: FairPlay.Ctr?
+            var key: [UInt8] = []
+            if let f = fair {
+                precondition(st["shk"] == nil, "no shk on the old way's plain connection")
+                precondition(PL.data(st["shiv"]) == f.iv, "the old way's shiv is eiv")
+                let (k, iv) = FairPlay.videoKeys(f.key, id: id)
+                ctr = FairPlay.Ctr(key: k, iv: iv)
+            } else {
+                for k in ["shk", "shiv"] { precondition(PL.data(st[k])?.count == 16, "\(k) is 16 bytes") }
+                key = AirPlayScreen.pictureKey(secret!, streamID: id)
+            }
             let l = try! TCPListener(host: "127.0.0.1")
             let port = l.port
+            let endsAtOnce = cfg.endsAtOnce
+            let (ctr0, key0) = (ctr, key)
             Thread.detachNewThread { [fake, log] in
+                var ctr = ctr0
+                let key = key0
                 guard let c = l.accept(timeout: 5) else { return }
                 fake.keep(c)
+                let session = log.with { l -> Int in
+                    l.mirrorSessions += 1
+                    l.sessionFrames.append(0)
+                    return l.mirrorSessions
+                }
                 var buf: [UInt8] = []
                 var n: UInt64 = 0
                 while let h = FakeAppleTV.readExact(c, &buf, 128) {
@@ -444,11 +583,20 @@ final class FakeAppleTV: @unchecked Sendable {
                             if h[6] != 0 || h[7] != 0 || h[40..<48].contains(where: { $0 != 0 }) {
                                 l.badFrames.append("a frame header")
                             }
-                            if let au = try? HAP.open(key, HAP.le(n), aad: h, body) {
+                            if var c = ctr {
+                                var au = body
+                                c.apply(&au)
+                                ctr = c
+                                // A frame that opened: AVCC units whose lengths add up.
+                                var at = 0
+                                while at + 4 <= au.count { at += 4 + Int(AirPlayRTP.u32(au, at)) }
+                                if at == au.count { l.frames.append((h, au)) } else { l.badFrames.append("frame \(n) does not open") }
+                            } else if let au = try? HAP.open(key, HAP.le(n), aad: h, body) {
                                 l.frames.append((h, au))
                             } else {
                                 l.badFrames.append("frame \(n) does not open")
                             }
+                            l.sessionFrames[session - 1] += 1
                             n += 1
                         case 1:
                             if ![0x16, 0x1e].contains(h[6]) || h[7] != 1 { l.badFrames.append("a codec header") }
@@ -458,6 +606,11 @@ final class FakeAppleTV: @unchecked Sendable {
                         default:
                             l.badFrames.append("a packet of type \(h[4])")
                         }
+                    }
+                    // A TV behind its screensaver ends the picture at once.
+                    if session <= endsAtOnce, log.with({ $0.framesOf(session: session) }) >= 1 {
+                        c.close()
+                        return
                     }
                 }
             }

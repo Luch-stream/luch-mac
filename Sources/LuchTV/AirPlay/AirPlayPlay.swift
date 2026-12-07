@@ -690,56 +690,9 @@ public enum AirPlayStill {
         return I420(w: w, h: h, data: out)
     }
 
-    static let again = 10.0
-
-    /// Shows `picture` on the TV `link` is paired with, until stopped.
+    /// Shows `picture` on the TV `link` is paired with, until stopped: I_PCM, as every decoder takes it.
     static func show(_ d: Device, link: AirPlayLink, picture: [UInt8], onState: StateSink?) throws -> TVSession {
-        let mirror = try AirPlayMirror.start(link, options: .init(size: (1920, 1080), audio: false, fps: 1))
-        let img: I420
-        do {
-            img = try decode(picture, into: mirror.size.0, mirror.size.1)
-        } catch {
-            mirror.stop()
-            throw error
-        }
-        let session = TVSession(device: d, onState: onState)
-        let wanted = Locked(false)
-        let ended = Locked<String?>(nil)
-        mirror.onKeyframe = { wanted.withLock { $0 = true } }
-        mirror.onEnd = { why in ended.withLock { $0 = why } }
-        session.tell.asked()
-        session.tell.tell("playing", pos: 0, dur: nil, rate: 0)
-        Thread.detachNewThread {
-            var idr: UInt32 = 0
-            var next = 0.0
-            let why: String = {
-                while true {
-                    if let e = ended.withLock({ $0 }) { return e == "gone" ? "gone" : "receiver" }
-                    if wanted.withLock({ let w = $0; $0 = false; return w }) || now() >= next {
-                        idr = (idr + 1) % 2
-                        mirror.video(Data(pcmIDR(img, idrID: idr)), key: true, ptsUS: hostMicros())
-                        next = now() + again
-                    }
-                    guard let (a, reply) = session.asks.take(until: now() + 0.2) else { continue }
-                    switch a {
-                    case .stop, .leave:
-                        mirror.stop()
-                        reply.send(.success(nil))
-                        if case .leave = a { return "replaced" }
-                        return "sender"
-                    case .cmd(let c) where c.do == "state":
-                        session.tell.asked()
-                        session.tell.tell("playing", pos: 0, dur: nil, rate: 0)
-                        reply.send(.success(nil))
-                    case .cmd:
-                        reply.send(.failure(TVError("a photo has nothing to play")))
-                    case .volume:
-                        reply.send(.failure(TVError("a photo has no sound")))
-                    }
-                }
-            }()
-            session.finish(why)
-        }
-        return session
+        try run(d, photos: [""], index: 0, coder: .pcm, link: link, relink: nil, onState: onState,
+                load: { _ in picture })
     }
 }

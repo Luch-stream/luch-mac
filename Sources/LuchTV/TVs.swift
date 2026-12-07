@@ -191,8 +191,11 @@ public final class TVs {
                 let need = !items.isEmpty && items.allSatisfy { Cast.kind($0) == .image } ? "photo" : "media"
                 let way = pickMedia(groups, id: row, forced: forced, need: need) ?? way
                 guard let id = way?.id, let d = device(id) else { return ["error": .string("the TV went away")] }
+                // The TV's Google Cast way wakes it for a way that needs it (an old-way AirPlay TV's stills).
+                let castWay = groups.first { $0.contains { $0.id == row } }?.first { $0.kind == .cast }
+                let wake = castWay.flatMap { device($0.id) }.map { c in { try CastV2.wake(c) } }
                 return ["ok": .bool(true), "kind": .string(try cast(row: row, device: d, request: request,
-                                                                    files: try files()))]
+                                                                    files: try files(), wake: wake))]
             case "media_cmd":
                 guard let s = playing else {
                     return isTV ? ["error": .string("nothing plays there for us")] : nil
@@ -264,7 +267,8 @@ public final class TVs {
     }
 
     /// `cast` to a TV without Luch: the same message a Luch receiver would get, played through the TV's own way.
-    func cast(row: String, device d: Device, request: [String: Any], files server: FileServer) throws -> String {
+    func cast(row: String, device d: Device, request: [String: Any], files server: FileServer,
+              wake: (() throws -> Void)? = nil) throws -> String {
         let items = request["items"] as? [String] ?? []
         if items.contains(where: { Cast.kind($0) == .document }) {
             throw TVError("this TV cannot show documents: only a Luch receiver can")
@@ -283,7 +287,7 @@ public final class TVs {
         case .cast: CastV2.prepare(server, &m)
         case .luch, .miracast, .airplay: break
         }
-        let s = try play(d, m) { [weak self] s, v in
+        let s = try play(d, m, wake: wake) { [weak self] s, v in
             guard let self else { return }
             // A session something newer replaced on this TV is no longer news, and its files stay for the new one.
             self.lock.lock()

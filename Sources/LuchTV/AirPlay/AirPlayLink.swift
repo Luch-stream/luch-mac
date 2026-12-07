@@ -105,18 +105,34 @@ public final class AirPlayLink: @unchecked Sendable {
     let secret: [UInt8]
     /// The device's `/info`, asked before pairing (empty when it had none).
     let info: [String: Any]
-    /// "paired", "transient" or "plain" (unpaired, the old way's AirPlay 1).
+    /// "paired", "transient", "plain" (unpaired, the old way's AirPlay 1), or the old way's "fairplay" (with its raw
+    /// pairing, "fairplay+pairing").
     public let how: String
     let target: AirPlayTarget
+    /// The old way's keys: the RTSP is not sealed then, and the media are keyed by these.
+    let fair: Fair?
     /// When it was made: a link left idle too long is made again (a device may close it).
     let madeAt = now()
 
-    init(rtsp: AirPlayRTSP.Client, secret: [UInt8], info: [String: Any], how: String, target: AirPlayTarget) {
+    init(rtsp: AirPlayRTSP.Client, secret: [UInt8], info: [String: Any], how: String, target: AirPlayTarget,
+         fair: Fair? = nil) {
         self.rtsp = rtsp
         self.secret = secret
         self.info = info
         self.how = how
         self.target = target
+        self.fair = fair
+    }
+
+    /// What FairPlay's setup gave a session of the old way: `ekey` and `eiv` for the session's `SETUP`, and the key
+    /// the device decrypts with (ours, or hashed with the raw pairing's secret).
+    struct Fair {
+        let ekey: [UInt8]
+        let eiv: [UInt8]
+        let key: [UInt8]
+
+        /// The session root's keys of the old way.
+        var root: [String: Any] { ["ekey": Data(ekey), "eiv": Data(eiv), "et": 32] }
     }
 
     /// The device's feature bits: its `/info`, else what it announced.
@@ -195,6 +211,77 @@ public final class AirPlayLink: @unchecked Sendable {
     /// `/stop`), unpaired: XGIMI's takes its videos there (luch-win's `session::web_link`).
     static func plain(_ t: AirPlayTarget) throws -> AirPlayLink {
         AirPlayLink(rtsp: try connect(t), secret: [], info: [:], how: plainHow, target: t)
+    }
+
+    static let fairPlayHow = "fairplay"
+
+    /// The link of the old way (luch-win's `session::legacy_link`): `/info`, the raw pairing where the device has it
+    /// (feature 27, AirPlayRawPairing), FairPlay's setup (`/fp-setup` m1-m4) and our key wrapped for it. The
+    /// connection stays plain. `t.port` is the device's RTSP: its `_raop._tcp` port (a projector's `_airplay._tcp`
+    /// one is AirPlay 1's web server; an Apple TV 3 has one port for both).
+    static func fairPlay(_ t: AirPlayTarget) throws -> AirPlayLink {
+        let c = try connect(t)
+        do {
+            let r = try c.request("GET", "/info")
+            let info = r.plist
+            if info == nil && r.header("CSeq") == nil {
+                // XGIMI's port 7000 (its `_airplay._tcp` one) is AirPlay 1's web server: a bare 200 to everything.
+                throw AirPlayFail.other("its port \(t.port) answers as AirPlay 1's web server, not as AirPlay's RTSP; its "
+                                        + "_raop._tcp announcement (with the right port) has not been heard yet: try "
+                                        + "again in a moment")
+            }
+            let flags = PL.u64(info?["statusFlags"]) ?? t.flags
+            if flags & AirPlayFlags.busy != 0 { throw AirPlayFail.busy }
+            if flags & (AirPlayFlags.password | AirPlayFlags.pin) != 0 {
+                throw AirPlayFail.refused("it asks for a code or a password, which Luch does not send the old "
+                                          + "(FairPlay) way yet: turn it off in its AirPlay settings")
+            }
+            let features = (PL.u64(info?["features"]) ?? 0) | t.features
+            var how = fairPlayHow
+            var secret: [UInt8] = []
+            if AirPlayDNS.has(features, AirPlayDNS.legacyPairing), let s = try rawPair(c) {
+                secret = s
+                how += "+pairing"
+            }
+            let sap = FairPlay.Sap()
+            let et = [("X-Apple-ET", "32")]
+            let octets = "application/octet-stream"
+            func fp<T>(_ f: () throws -> T) throws -> T {
+                do { return try f() } catch { throw AirPlayFail.other("FairPlay: \(AirPlayFail.from(error).localizedDescription)") }
+            }
+            var r2 = try c.request("POST", "/fp-setup", headers: et, type: octets, body: sap.m1)
+            guard r2.code == 200 else { throw codeFail(r2.code, "FairPlay's setup") }
+            let m3 = try fp { try sap.m3(r2.body) }
+            r2 = try c.request("POST", "/fp-setup", headers: et, type: octets, body: m3)
+            guard r2.code == 200 else { throw codeFail(r2.code, "FairPlay's setup") }
+            try fp { try sap.m4(r2.body) }
+            let raw = HAP.random(16)
+            let fair = Fair(ekey: try fp { try sap.wrap(raw) }, eiv: HAP.random(16),
+                            key: FairPlay.streamKey(raw, secret: secret))
+            return AirPlayLink(rtsp: c, secret: secret, info: info ?? [:], how: how, target: t, fair: fair)
+        } catch {
+            c.close()
+            throw AirPlayFail.from(error)
+        }
+    }
+
+    /// The raw pairing with a key of this session: the X25519 secret, or nil when the device takes no pair-setup
+    /// (its key is then used as it is).
+    static func rawPair(_ c: AirPlayRTSP.Client) throws -> [UInt8]? {
+        let seed = HAP.random(32)
+        let octets = "application/octet-stream"
+        var r = try c.request("POST", "/pair-setup", type: octets, body: AirPlayRawPairing.publicKey(seed: seed))
+        guard r.code == 200, r.body.count == 32 else { return nil }
+        let theirs = r.body
+        // Apple's senders ask for the key's mixture with X-Apple-PD: 1 (doubletake), which the device then does.
+        let h = [("X-Apple-PD", "1"), ("X-Apple-ProtocolVersion", "1")]
+        let v = AirPlayRawPairing.Verify(seed: seed)
+        r = try c.request("POST", "/pair-verify", headers: h, type: octets, body: v.m1)
+        guard r.code == 200 else { throw codeFail(r.code, "the raw pair-verify") }
+        let (m3, shared) = try v.m3(r.body, theirKey: theirs)
+        r = try c.request("POST", "/pair-verify", headers: h, type: octets, body: m3)
+        guard r.code == 200 else { throw codeFail(r.code, "the raw pair-verify") }
+        return shared
     }
 
     /// Transient pair-setup: the session's secret. `X-Apple-HKP` 4 as Apple's senders use with Apple devices; a TV of
@@ -295,10 +382,11 @@ public final class AirPlayPendingCode: @unchecked Sendable {
 /// "Events" keys. Every request is answered 200 at once, as Apple's senders do; what it said is the caller's.
 final class AirPlayEvents: @unchecked Sendable {
     private let conn: TCPConn
-    private let ch: HAP.Channel
+    /// Nil the old way: its events come plain.
+    private let ch: HAP.Channel?
     private var plain: [UInt8] = []
 
-    private init(conn: TCPConn, ch: HAP.Channel) {
+    private init(conn: TCPConn, ch: HAP.Channel?) {
         self.conn = conn
         self.ch = ch
     }
@@ -308,7 +396,8 @@ final class AirPlayEvents: @unchecked Sendable {
         for _ in 0..<3 {
             if let c = try? TCPConn.connect(SockAddr(host: link.rtsp.peer.host, port: port), timeout: 2,
                                             interface: link.target.interface) {
-                return AirPlayEvents(conn: c, ch: HAP.Channel.events(secret: link.secret, device: false))
+                return AirPlayEvents(conn: c, ch: link.fair == nil ? HAP.Channel.events(secret: link.secret, device: false)
+                                     : nil)
             }
             Thread.sleep(forTimeInterval: 0.5)
         }
@@ -329,14 +418,14 @@ final class AirPlayEvents: @unchecked Sendable {
             if let (m, used) = (try? AirPlayRTSP.parse(plain)) ?? nil {
                 plain.removeFirst(used)
                 let ok = AirPlayRTSP.write("RTSP/1.0 200 OK", [("CSeq", m.header("CSeq") ?? "0")], [])
-                guard conn.write(Data(ch.seal(ok))) else { return .closed }
+                guard conn.write(Data(ch?.seal(ok) ?? ok)) else { return .closed }
                 return .message(m)
             }
             switch conn.read(timeout: max(0, until - now())) {
             case .timeout: return .timeout
             case .closed: return .closed
             case .data(let d):
-                guard let opened = try? ch.open(Array(d)) else { return .closed }
+                guard let opened = ch == nil ? Array(d) : try? ch?.open(Array(d)) else { return .closed }
                 plain += opened
             }
         }

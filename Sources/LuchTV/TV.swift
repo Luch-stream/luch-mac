@@ -216,6 +216,10 @@ public struct Media: Equatable {
     public var subs: [Sub] = []
     /// A picture rather than something that plays.
     public var photo = false
+    /// All the pictures of a `photo` message (an album), `url` the one at `photoIndex`: an AirPlay TV of the old way
+    /// turns through them (AirPlayStill); the other TVs show the first.
+    public var photos: [String] = []
+    public var photoIndex = 0
     /// Served by this Mac (a local file or relayed), so byte ranges work; otherwise the TV fetches a site itself.
     public var ours = false
 
@@ -236,11 +240,13 @@ public struct Media: Equatable {
             subs = (media.subs ?? []).map { Sub(url: $0.url ?? "", mime: $0.mime ?? "", lang: $0.lang ?? "") }
             ours = media.via == "sender"
         case let .photo(photos):
-            let p = (photos.items ?? []).first
+            let items = photos.items ?? []
+            let p = items.first
             url = p?.url ?? ""
             mime = p?.mime ?? ""
             title = p?.name ?? ""
             photo = true
+            self.photos = items.compactMap(\.url)
             ours = true
         case .doc: throw TVError("this TV cannot show documents: only a Luch receiver can")
         case .openApp: throw TVError("this TV cannot open YouTube from here: only a Luch receiver can")
@@ -444,17 +450,21 @@ final class Teller {
 /// Every media_state of a session, the last one `stopped`; called on the session's thread, from the first one on.
 public typealias StateSink = (TVSession, Message) -> Void
 
-/// Starts playing `m` on `d`; returns once the TV has taken it.
-public func play(_ d: Device, _ m: Media, onState: StateSink? = nil) throws -> TVSession {
+/// Starts playing `m` on `d`; returns once the TV has taken it. `wake` wakes the TV another way (its Google Cast way)
+/// where a way needs it: an AirPlay TV of the old way, whose screensaver ends a picture at once.
+public func play(_ d: Device, _ m: Media, wake: (() throws -> Void)? = nil, onState: StateSink? = nil) throws -> TVSession {
     switch d.control {
     case .dlna: return try DLNA.play(d, m, onState: onState)
     case .cast: return try CastV2.play(d, m, onState: onState)
     case .airplay(let info):
-        if m.photo && info.oldWayVideo {
-            throw TVError("\(d.name) plays videos and links from here, not photos (those would need FairPlay)")
-        }
         guard m.photo ? info.can.contains("photo") || info.mirrors : info.media else {
             throw TVError("\(d.name) \(info.screen ? "shows this screen only" : "plays sound only"): it plays no videos or photos from here")
+        }
+        if m.photo && info.oldWay {
+            // Stills keyed by FairPlay, the album with them.
+            let all = m.photos.isEmpty ? [m.url] : m.photos
+            return try AirPlayStill.showOldWay(d, info: info, photos: all, index: m.photos.isEmpty ? 0 : m.photoIndex,
+                                               wake: wake, onState: onState)
         }
         return try AirPlayPlay.play(d, m, info: info, onState: onState)
     case .mice: throw TVError("\(d.name) shows this screen only: it plays no videos or photos from here")
