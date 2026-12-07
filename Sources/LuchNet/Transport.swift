@@ -41,6 +41,10 @@ public final class UdpSender {
         self.seal = seal
     }
 
+    /// The socket goes with the sender. Whoever reads it holds the sender itself (ClockResponder's thread, an
+    /// InputSession's), so it is not closed under them.
+    deinit { close(fd) }
+
     /// Opens and connects the socket; nil on any failure (details are logged).
     public static func open(kind: MediaKind, ip: String, port: UInt16, interfaceIndex: UInt32, dscp: Int32,
                             seal: MediaSeal? = nil) -> UdpSender? {

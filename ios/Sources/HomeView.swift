@@ -2,7 +2,6 @@
 // NavigationSplitView; a narrow (vertical) screen stacks them — status first, collection below.
 // Both layouts are made of standard parts: List rows for the status, an adaptive grid for devices.
 // SPDX-License-Identifier: GPL-3.0-or-later
-import LuchScreenSend
 import LuchWays
 import SwiftUI
 import UIKit
@@ -17,9 +16,7 @@ struct HomeView: View {
     @State private var receiverBrowser = ReceiverBrowser()
     @State private var targets: [SendTarget] = []
     @State private var chosen: SendTarget?
-    @State private var configServer = ConfigServer()
     @State private var browseTask: Task<Void, Never>?
-    @State private var sendStatus = ""
     /// Live hinge angle in degrees; nil when this device has no hinge or is flat open.
     @State private var hingeAngle: CGFloat?
     /// The active fold band, in the window's coordinates; nil when the device is flat.
@@ -57,10 +54,8 @@ struct HomeView: View {
             }
         }
         .task {
-            // The TVs tab finds the receivers and answers the broadcast extension then.
+            // The receivers to send to; the broadcast extension's line is the TVs tab's (TVs), not this screen's.
             guard !receiveOnly else { return }
-            configServer.onStatus = { line in sendStatus = line }
-            configServer.start()
             browseTask = Task { @MainActor in
                 for await list in receiverBrowser.updates() {
                     targets = list
@@ -217,8 +212,7 @@ struct HomeView: View {
             symbol: "rectangle.dashed.badge.record",
             title: chosen == nil ? "Куда показывать" : "Показываем на",
             subtitle: chosen?.name ?? "Выберите приёмник ниже",
-            footnote: sendStatus.isEmpty ? nil : sendStatus,
-            footnoteTint: sendStatus.isEmpty ? nil : LuchStyle.accent,
+            footnote: nil,
             chips: sendChips)
     }
 
@@ -314,7 +308,6 @@ struct HomeView: View {
                     ForEach(targets) { target in
                         Button {
                             chosen = target
-                            prepare(target)
                         } label: {
                             wayCard(target, selected: chosen?.id == target.id)
                         }
@@ -513,17 +506,6 @@ struct HomeView: View {
         .background(LuchStyle.background, in: Capsule())
         .overlay { Capsule().strokeBorder(LuchStyle.separator, lineWidth: 1) }
         .fixedSize()
-    }
-
-    // MARK: - actions
-
-    /// The system picker starts the broadcast itself, so the target is stored the moment it is
-    /// chosen; there is no second step where the app could forget it.
-    private func prepare(_ target: SendTarget) {
-        SendConfig.store(target)
-        configServer.target = BroadcastLink.Target(id: target.id, name: target.name, host: target.host,
-                                                   port: target.port, tlsPort: target.tlsPort,
-                                                   interfaceIndex: target.interfaceIndex)
     }
 }
 

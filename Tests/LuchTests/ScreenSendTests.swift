@@ -3,7 +3,7 @@ import Darwin
 import XCTest
 @testable import LuchNet
 @testable import LuchProto
-import LuchScreenSend
+@testable import LuchScreenSend
 
 /// The iPhone's and iPad's screen on a TV (the broadcast extension's ScreenSender), against receivers made of Swift:
 /// an older one on the plain port that asks about every connection on the TV (Allow, PROTOCOL.md 3a), and
@@ -217,6 +217,79 @@ final class ScreenSendTests: XCTestCase {
         XCTAssertEqual(connector.pairing("tv-1")["step"] as? String, "failed", "the pairing was given up")
     }
 
+    /// The TV goes away while the picture plays: the broadcast ends and says the connection was lost.
+    func testLosingTheTVEndsTheBroadcastWithWords() throws {
+        let tv = PlainTV()
+        tv.closeAfterReady = true
+        let (s, states) = sender(receiver(port: tv.port))
+        s.start()
+        XCTAssertNotNil(states.wait { if case .streaming = $0 { return true } else { return false } })
+        guard case let .ended(words?) = states.wait({ if case .ended = $0 { return true } else { return false } }) else {
+            return XCTFail("not ended with words: \(states.all)")
+        }
+        XCTAssertTrue(words.contains("Living room TV"), words)
+        XCTAssertTrue(words.contains("потеряна") || words.contains("закрыл"), words)
+    }
+
+    /// A receiver this phone paired with shows another certificate: refused, in the phone's words (the way out is in
+    /// the app's settings, not `luchctl`).
+    func testAPinMismatchIsRefusedInThePhonesWords() throws {
+        let tv = try FakeTLSReceiver(dir: try tempDir())
+        tv.trust(me.fp)
+        try Pins.pin("tv-1", fp: Array(repeating: 7, count: 32), name: "Living room TV", dir: dir)
+        let (s, states) = sender(receiver(port: 1, tls: tv.port))
+        s.start()
+        guard case let .ended(words?) = states.wait({ if case .ended = $0 { return true } else { return false } }) else {
+            return XCTFail("not ended with words: \(states.all)")
+        }
+        XCTAssertFalse(states.all.contains { if case .streaming = $0 { return true } else { return false } })
+        XCTAssertFalse(words.contains("luchctl"), words)
+        XCTAssertTrue(words.contains("Забыть телевизоры") || words.contains("Forget TVs"), words)
+        XCTAssertNil(tv.messages.first { $0["t"] as? String == "start" }, "nothing asked of the wrong TV")
+    }
+
+    /// A receiver once paired that now offers no TLS (another device at its name, its TLS port left out of the line)
+    /// is not spoken to in the clear: not even a hello goes.
+    func testAPairedReceiverIsNeverSpokenToInTheClear() throws {
+        let tv = PlainTV()
+        try Pins.pin("tv-1", fp: Array(repeating: 9, count: 32), name: "Living room TV", dir: dir)
+        let (s, states) = sender(receiver(port: tv.port, tls: 0))
+        s.start()
+        guard case let .ended(words?) = states.wait({ if case .ended = $0 { return true } else { return false } }) else {
+            return XCTFail("not ended with words: \(states.all)")
+        }
+        usleep(100_000)
+        XCTAssertTrue(tv.heard.isEmpty, "plain words to a paired id: \(tv.heard)")
+        XCTAssertFalse(words.contains("luchctl"), words)
+        XCTAssertTrue(words.contains("шифрования") || words.contains("encryption"), words)
+    }
+
+    /// Both languages say what to do on the phone, and neither names the Mac's command line.
+    func testRefusalWordsForPhones() {
+        for russian in [true, false] {
+            for why in ["Living room TV: \(pinMismatch). If it was reset, `luchctl forget tv-1` and pair again",
+                        "Living room TV was paired but now offers no encryption: refused. `luchctl forget tv-1`"] {
+                let words = ScreenSender.words(refused: why, tv: "Living room TV", russian: russian)
+                XCTAssertFalse(words.contains("luchctl"), words)
+                XCTAssertEqual(words.contains("Забыть телевизоры"), russian, words)
+                XCTAssertEqual(words.contains("Forget TVs"), !russian, words)
+            }
+        }
+    }
+
+    /// Settings → Forget TVs reaches the extension's own pins: one, or all of them.
+    func testForgetDropsTheExtensionsPins() throws {
+        try Pins.pin("tv-1", fp: Array(repeating: 1, count: 32), name: "One", dir: dir)
+        try Pins.pin("tv-2", fp: Array(repeating: 2, count: 32), name: "Two", dir: dir)
+        try Pins.pin("tv-3", fp: Array(repeating: 3, count: 32), name: "Three", dir: dir)
+        XCTAssertEqual(ScreenSender.forget("tv-2", connector: connector), 1)
+        XCTAssertFalse(connector.isPaired("tv-2"))
+        XCTAssertTrue(connector.isPaired("tv-1"))
+        XCTAssertEqual(ScreenSender.forget("tv-2", connector: connector), 0, "not paired any more")
+        XCTAssertEqual(ScreenSender.forget(nil, connector: connector), 2)
+        XCTAssertTrue(connector.paired().isEmpty)
+    }
+
     // MARK: - the line between the app and the extension
 
     func testTheAppAndTheExtensionUnderstandEachOther() throws {
@@ -227,7 +300,8 @@ final class ScreenSendTests: XCTestCase {
         XCTAssertEqual(BroadcastLink.decode(line), .target(target))
         for m: BroadcastLink.Message in [.status("кодирую"), .pairing(step: "code", name: "TV", reason: nil),
                                          .pairing(step: "failed", name: "TV", reason: "wrong code"),
-                                         .code("123456"), .cancelPairing, .ended("Трансляцию остановили")] {
+                                         .code("123456"), .cancelPairing, .ended("Трансляцию остановили"),
+                                         .ended(nil), .forget("tv-1"), .forget(nil)] {
             XCTAssertEqual(BroadcastLink.decode(BroadcastLink.encode(m)), m)
         }
         XCTAssertNil(BroadcastLink.decode(Data("{}\n".utf8)))
@@ -313,6 +387,8 @@ final class PlainTV: @unchecked Sendable {
     var startAnswer: [String: Any]?
     /// Sent after ready.
     var afterReady: [[String: Any]] = []
+    /// The TV goes away after ready (switched off, out of the network): the connection is closed with no word.
+    var closeAfterReady = false
 
     private let fd: Int32
     private let lock = NSLock()
@@ -387,6 +463,11 @@ final class PlainTV: @unchecked Sendable {
                 } else {
                     link.send(["t": "ready", "video_port": Int(media.port), "audio_port": Int(media.port)])
                     afterReady.forEach { usleep(50_000); link.send($0) }
+                    if closeAfterReady {
+                        usleep(100_000)
+                        link.link.close()
+                        return
+                    }
                 }
             case "bye":
                 link.link.close()

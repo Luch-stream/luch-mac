@@ -46,6 +46,10 @@ final class TVs {
     private var settlingBroadcast = false
     /// The last thing that went wrong, in words, for a banner.
     var problem: String?
+    /// What the broadcast extension last said it is doing, or how the broadcast ended; empty before any.
+    private(set) var broadcastStatus = ""
+    /// The extension ended with words (not stopped on the phone): `broadcastStatus` is an error.
+    private(set) var broadcastFailed = false
 
     /// Every message of the open session, on the main actor.
     var onMessage: ((Message) -> Void)?
@@ -60,6 +64,16 @@ final class TVs {
         configServer.onPairing = { [weak self] id, name, step, reason in
             self?.broadcastPairing(id: id, name: name, step: step, reason: reason)
         }
+        configServer.onStatus = { [weak self] text in
+            self?.broadcastStatus = text
+            self?.broadcastFailed = false
+        }
+        configServer.onEnded = { [weak self] words in
+            self?.broadcastStatus = words ?? "Трансляция остановлена"
+            self?.broadcastFailed = words != nil
+        }
+        configServer.forgetAll = Self.forgetBroadcastPins
+        configServer.onForgetSent = { Self.forgetBroadcastPins = false }
         Connector.shared.onPairChanged = { [weak self] id, state in
             let step = state["step"] as? String ?? ""
             let name = state["name"] as? String ?? id
@@ -70,13 +84,16 @@ final class TVs {
 
     func start() {
         if let fake = GalleryDebug.fakeTV {
-            // Screenshots and tests on the simulator: one receiver on loopback, nothing announced or looked for.
+            // Screenshots and tests on the simulator: one receiver on loopback, nothing announced or looked for; the
+            // broadcast extension mirrors to it (its debug build on the simulator lets loopback through).
             list = [fake]
             chosenID = chosenID ?? fake.id
+            configServer.target = chosen.map(BroadcastLink.Target.init)
+            startConfigServer()
             return
         }
         guard poll == nil else { return }
-        configServer.start()
+        startConfigServer()
         discovery.onUpdate = nil
         discovery.start()
         // Discovery calls back on its own threads; the list is read here a few times a second instead.
@@ -86,6 +103,29 @@ final class TVs {
                 try? await Task.sleep(for: .milliseconds(500))
             }
         }
+    }
+
+    private func startConfigServer() {
+        if !configServer.start() {
+            broadcastStatus = "Повтор экрана недоступен: порт \(BroadcastLink.port) занят другим приложением"
+            broadcastFailed = true
+        }
+    }
+
+    /// Settings → Forget TVs: the broadcast extension forgets its pins the next time it starts (it runs only while
+    /// it broadcasts). Kept until it was told.
+    static var forgetBroadcastPins: Bool {
+        get { UserDefaults.standard.bool(forKey: "broadcast.forgetPins") }
+        set { UserDefaults.standard.set(newValue, forKey: "broadcast.forgetPins") }
+    }
+
+    /// Forgets every TV this app paired with, and has the broadcast extension forget its own at its next start.
+    func forgetPairings() {
+        for p in Connector.shared.paired() {
+            if let id = p["id"] as? String { try? Connector.shared.forget(id) }
+        }
+        Self.forgetBroadcastPins = true
+        configServer.forgetAll = true
     }
 
     private func refresh() {
@@ -103,7 +143,6 @@ final class TVs {
         chosenID = r.id
         UserDefaults.standard.set(r.id, forKey: "gallery.tv")
         // The broadcast extension mirrors to the same TV.
-        SendConfig.store(SendTarget(id: r.id, name: r.name, host: r.address, port: r.port, model: r.model))
         configServer.target = BroadcastLink.Target(r)
         let old = session
         session = nil
@@ -132,8 +171,12 @@ final class TVs {
     func pair(code: String) async {
         guard let p = pairing else { return }
         if p.viaBroadcast {
-            // The extension checks it with the TV and says how it went (paired closes the card).
-            configServer.send(.code(code))
+            // The extension checks it with the TV and says how it went (paired closes the card). No extension on the
+            // line: the broadcast is over, and the code would go nowhere.
+            if !configServer.send(.code(code)) {
+                pairing?.step = "failed"
+                pairing?.reason = "Трансляция уже закончилась: код никуда не ушёл. Начните повтор экрана снова."
+            }
             return
         }
         do {

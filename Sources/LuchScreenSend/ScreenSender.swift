@@ -60,7 +60,10 @@ public final class ScreenSender: @unchecked Sendable {
         public var allowFor: TimeInterval = 60
         /// How long Allow and the code may take together (the Connector's pairing gives up after 130 s).
         public var pairFor: TimeInterval = 130
+        /// Connecting and the welcome.
         public var connect: TimeInterval = 5
+        /// The TV's answer to one start (ready, or not_allowed while its person decides).
+        public var answer: TimeInterval = 5
         public init() {}
     }
 
@@ -277,7 +280,7 @@ public final class ScreenSender: @unchecked Sendable {
         var told = false
         while true {
             await ctl.send(start)
-            guard let answer = await ctl.waitFor(["ready", "error"], timeout: max(timing.connect, 5)) else {
+            guard let answer = await ctl.waitFor(["ready", "error"], timeout: timing.answer) else {
                 if isStopping { return .ended(nil) }
                 return .ended(await ctl.isClosed ? "«\(tv)» закрыл соединение" : "«\(tv)» не ответил на запрос показа")
             }
@@ -354,13 +357,45 @@ public final class ScreenSender: @unchecked Sendable {
 
     // MARK: - words and the welcome
 
-    /// The Connector's refusal (another certificate than the paired one, a receiver that let this phone in unpaired).
-    static func words(refused why: String, tv: String) -> String {
+    /// The Connector's refusal (another certificate than the paired one, a receiver that let this phone in unpaired,
+    /// a paired one that now offers no TLS), in the phone's words: its own `luchctl forget` hint means nothing here.
+    static func words(refused why: String, tv: String, russian: Bool = prefersRussian) -> String {
+        let forget = russian
+            ? "Если Luch на телевизоре переустановили или сбросили, в приложении Luch откройте «Настройки» → "
+                + "«Забыть телевизоры» и начните трансляцию снова: «\(tv)» покажет новый код."
+            : "If Luch on the TV was reinstalled or reset, open Settings → Forget TVs in the Luch app and start the "
+                + "broadcast again: \(tv) will show a new code."
         if why.contains(pinMismatch) {
-            return "«\(tv)» показал не тот ключ, с которым это устройство сопрягалось: подключение отменено. Если Luch на "
-                + "телевизоре переустановили, удалите приложение Luch с телефона и поставьте снова."
+            return (russian
+                ? "«\(tv)» показал не тот ключ, с которым это устройство сопрягалось: подключение отменено. "
+                : "\(tv) showed another key than the one this device paired with: not connected. ") + forget
         }
-        return "«\(tv)» не принят: \(why)"
+        if why.contains("offers no encryption") {
+            return (russian
+                ? "«\(tv)» был сопряжён, а теперь не предлагает шифрования: подключение отменено (это может быть "
+                    + "другое устройство под его именем или старый Luch). "
+                : "\(tv) was paired but now offers no encryption: not connected (another device under its name, or "
+                    + "an older Luch). ") + forget
+        }
+        if why.contains("without pairing") {
+            return russian
+                ? "«\(tv)» пустил это устройство без сопряжения: ему нельзя доверять, ничего не отправлено."
+                : "\(tv) let this device in without pairing: not trusted, nothing sent."
+        }
+        return russian ? "«\(tv)» не принят: \(why)" : "\(tv) refused: \(why)"
+    }
+
+    /// The phone speaks Russian first: the extension's other words are Russian only, as the app's.
+    static var prefersRussian: Bool {
+        Locale.preferredLanguages.first.map { $0.hasPrefix("ru") } ?? true
+    }
+
+    /// Settings → Forget TVs in the app, carried over the line (BroadcastLink `forget`): the extension's pin of one
+    /// receiver, or of all (nil); the next broadcast to it pairs again with a new code. Returns how many it forgot.
+    @discardableResult
+    public static func forget(_ id: String?, connector: Connector = .shared) -> Int {
+        let ids = id.map { [$0] } ?? connector.paired().compactMap { $0["id"] as? String }
+        return ids.filter { (try? connector.forget($0)) != nil }.count
     }
 
     /// A pairing that did not end paired (Pairing.explain's words, in English, turned into the person's).

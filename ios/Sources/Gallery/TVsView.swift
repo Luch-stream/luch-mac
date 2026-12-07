@@ -32,7 +32,7 @@ struct TVsView: View {
             }
 
             if let r = tvs.chosen {
-                Section("Показать на «\(r.name)»") {
+                Section {
                     Button {
                         BroadcastStarter.present(target: SendTarget(id: r.id, name: r.name, host: r.address,
                                                                     port: r.port, model: r.model))
@@ -46,6 +46,14 @@ struct TVsView: View {
                         Button(role: .destructive) { remote.stop() } label: {
                             Label("Остановить показ", systemImage: "stop.fill")
                         }
+                    }
+                } header: {
+                    Text("Показать на «\(r.name)»")
+                } footer: {
+                    // What the broadcast extension says (connecting, Allow on the TV, showing), and why it ended.
+                    if !tvs.broadcastStatus.isEmpty {
+                        Text(tvs.broadcastStatus)
+                            .foregroundStyle(tvs.broadcastFailed ? Color.red : LuchStyle.accent)
                     }
                 }
             }

@@ -1,7 +1,10 @@
 // The line between the iOS app and its broadcast extension: a loopback socket the app listens on (ConfigServer),
-// one JSON object a line both ways. No App Group: that needs an entitlement in both profiles, and the extension's
-// certificate and pins stay in its own container (its own pairing with each TV, not the app's).
+// one JSON object a line both ways (AppLine is the extension's end). No App Group: that needs an entitlement in both
+// profiles, and the extension's certificate and pins stay in its own container (its own pairing with each TV, not the
+// app's).
 //
+//   app       → {"forget":"<id>"|"*"}                                       before the target, when asked to: the
+//                                                                          extension drops its pin (all of them: "*")
 //   app       → {"target":{"id","name","host","port","tls","ifindex"}}   where to send, at once on connect
 //   extension → {"status":"..."}                                          what it is doing, for the app's card
 //   extension → {"pairing":{"step":"allow"|"code"|"paired"|"failed","name","reason"}}   the TV asks about it
@@ -9,13 +12,32 @@
 //   app       → {"cancel_pairing":true}                                   they closed the code card
 //   extension → {"ended":"..."|null}                                      over, and why
 //
-// The code is safe on this line: it is checked against both sides' certificates (PROTOCOL.md 3a), so a code read
-// here pairs nobody else. No key ever crosses it.
+// What the line does not do: tell who is at the other end. Any app on the phone may connect to 127.0.0.1, and one
+// that took the port before Luch hears the extension instead of the app; iOS gives no peer check on a TCP socket and
+// a Unix socket would need the App Group. So the line is trusted only for what it cannot make worse:
+//   - The target is a TV on the local network: the extension refuses loopback and any public address (`isLocal`), so
+//     the screen never goes to the internet or to a server on the phone itself. Another app can still point it at
+//     another device on the same network, as it could connect there itself.
+//   - A receiver once paired is never spoken to without TLS and its pinned certificate (Connector), whatever the line
+//     says about its TLS port. A target that pairs a wrong certificate under a real TV's id makes that TV refused
+//     later: Settings → Forget TVs in the app clears the extension's pins ("forget").
+//   - The code card asks for the code the TV itself shows. Typed in, it pairs whoever asked the TV for it: an app
+//     posing as the extension that asked a TV for a code could get the code typed for it. The card always names the
+//     TV chosen in the app (not a name off the line); which device asked, only the TV's screen tells, in the name
+//     that device gave. This is the one way in left, and it needs the person to type the code.
+//   - Nothing secret is sent: no key, no certificate. Lines are capped (`maxLine`), so a peer cannot grow either end's
+//     memory.
 // SPDX-License-Identifier: GPL-3.0-or-later
+import Darwin
 import Foundation
 import LuchNet
 
 public enum BroadcastLink {
+    /// Where the app listens, on loopback.
+    public static let port: UInt16 = 47_899
+    /// The longest line either end takes (a target is about 200 bytes): a longer one closes the line.
+    public static let maxLine = 64 * 1024
+
     /// The receiver the app chose, as its discovery found it.
     public struct Target: Equatable, Sendable {
         public var id: String
@@ -54,6 +76,8 @@ public enum BroadcastLink {
         case code(String)
         case cancelPairing
         case ended(String?)
+        /// The extension forgets its pin of this receiver; nil: of every receiver.
+        case forget(String?)
     }
 
     /// One line, `\n` included.
@@ -75,6 +99,8 @@ public enum BroadcastLink {
             object = ["cancel_pairing": true]
         case let .ended(words):
             object = ["ended": words.map { $0 as Any } ?? NSNull()]
+        case let .forget(id):
+            object = ["forget": id ?? "*"]
         }
         var line = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data("{}".utf8)
         line.append(0x0a)
@@ -101,6 +127,57 @@ public enum BroadcastLink {
         if let c = o["code"] as? String { return .code(c) }
         if o["cancel_pairing"] as? Bool == true { return .cancelPairing }
         if o.keys.contains("ended") { return .ended(o["ended"] as? String) }
+        if let f = o["forget"] as? String, !f.isEmpty { return .forget(f == "*" ? nil : f) }
         return nil
+    }
+
+    /// Bytes off the socket into lines (without their `\n`). A line longer than `maxLine` is the peer's fault: `feed`
+    /// returns nil and the line is to be closed.
+    public struct Lines: Sendable {
+        private var pending = Data()
+        public let cap: Int
+
+        public init(cap: Int = BroadcastLink.maxLine) { self.cap = cap }
+
+        /// The whole lines now in; nil once a line went past the cap.
+        public mutating func feed<S: Sequence>(_ bytes: S) -> [Data]? where S.Element == UInt8 {
+            pending.append(contentsOf: bytes)
+            var lines: [Data] = []
+            while let newline = pending.firstIndex(of: 0x0A) {
+                let line = Data(pending[pending.startIndex..<newline])
+                pending.removeSubrange(pending.startIndex...newline)
+                if line.count > cap { return nil }
+                lines.append(line)
+            }
+            return pending.count > cap ? nil : lines
+        }
+    }
+
+    /// A TV's address the extension may send the screen to: private IPv4 (10/8, 172.16/12, 192.168/16), link-local
+    /// (169.254/16), and the IPv6 local ones (fc00::/7, fe80::/10). Loopback only when `loopback` (the simulator's
+    /// test receiver, GalleryDebug.fakeTV); never a public, multicast, broadcast or unspecified address.
+    public static func isLocal(_ host: String, loopback: Bool = false) -> Bool {
+        var v4 = in_addr()
+        if inet_pton(AF_INET, host, &v4) == 1 {
+            let a = UInt32(bigEndian: v4.s_addr)
+            let b0 = a >> 24, b1 = (a >> 16) & 0xff
+            if b0 == 127 { return loopback }
+            if b0 == 10 { return true }
+            if b0 == 172 && (16...31).contains(b1) { return true }
+            if b0 == 192 && b1 == 168 { return true }
+            // Link-local: a TV and a phone on a network with no DHCP.
+            if b0 == 169 && b1 == 254 { return true }
+            return false
+        }
+        var v6 = in6_addr()
+        let bare = host.split(separator: "%", maxSplits: 1).first.map(String.init) ?? host
+        if inet_pton(AF_INET6, bare, &v6) == 1 {
+            let bytes = withUnsafeBytes(of: v6) { Array($0) }
+            if bytes == Array(repeating: 0, count: 15) + [1] { return loopback }
+            if bytes[0] & 0xfe == 0xfc { return true }
+            if bytes[0] == 0xfe && bytes[1] & 0xc0 == 0x80 { return true }
+            return false
+        }
+        return false
     }
 }
