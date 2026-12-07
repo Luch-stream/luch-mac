@@ -13,9 +13,20 @@ public struct VideoCapability {
     public var maxHeight: Int
     public var fullHD60: Bool
     public var uhd60: Bool
+    /// `2160p30`: 4K at up to 30 frames.
+    public var uhd30: Bool = false
     public var tenBit: Bool
     public var lowLatency: Bool
     public var benchMs: Double?
+
+    /// Whether the decoder says it takes `width`x`height` at `fps`: within its `max` either way round, and above 1080p
+    /// its `2160p60` (or `2160p30` up to 30 frames). A decoder that does not say is not taken to.
+    public func decodes(width: Int, height: Int, fps: Int) -> Bool {
+        let (long, short) = (max(width, height), min(width, height))
+        guard max(maxWidth, maxHeight) >= long, min(maxWidth, maxHeight) >= short else { return false }
+        if long * short > 1920 * 1088 { return fps > 30 ? uhd60 : uhd30 }
+        return fps > 30 ? fullHD60 : true
+    }
 }
 
 public struct ReceiverCaps {
@@ -34,6 +45,10 @@ public struct ReceiverCaps {
     public var deviceType: String
     public var renderWidth: Int
     public var renderHeight: Int
+    /// The mode the panel really shows (`hw.display.output`, PROTOCOL.md 5), turned as `current`; 0 when not said.
+    /// A TV that draws its menus at 1920x1080 on a 3840x2160 panel shows a video plane in 4K.
+    public var outputWidth = 0
+    public var outputHeight = 0
     /// Pixels per Android dp at the render size (2.4375 on a Pixel at 1080x2404); 0 from an older receiver.
     public var density: Double = 0
     public var refreshRate: Int
@@ -75,6 +90,9 @@ public struct ReceiverCaps {
         let current = (display?.current)?.split(separator: "x") ?? []
         renderWidth = Int(current.first ?? "") ?? 0
         renderHeight = Int(current.last?.split(separator: "@").first ?? "") ?? 0
+        if let output = display?.extra["output"]?.decode(String.self), let mode = DisplayMode(output) {
+            (outputWidth, outputHeight) = (mode.width, mode.height)
+        }
         refreshRate = display?.refresh ?? 0
         density = display?.density ?? 0
         var fastest = 0
@@ -105,6 +123,7 @@ public struct ReceiverCaps {
                 maxHeight: Int(size.last ?? "") ?? 0,
                 fullHD60: Self.flag(entry.p1080_60),
                 uhd60: Self.flag(entry.p2160_60),
+                uhd30: Self.flag(entry.p2160_30),
                 tenBit: Self.flag(entry.tenbit),
                 lowLatency: Self.flag(entry.low_latency),
                 benchMs: benchEntry?.ms)
@@ -118,12 +137,13 @@ public struct ReceiverCaps {
         var max: String?
         var p1080_60: Bool?
         var p2160_60: Bool?
+        var p2160_30: Bool?
         var tenbit: Bool?
         var low_latency: Bool?
 
         enum CodingKeys: String, CodingKey {
             case decoder, max, tenbit, low_latency
-            case p1080_60 = "1080p60", p2160_60 = "2160p60"
+            case p1080_60 = "1080p60", p2160_60 = "2160p60", p2160_30 = "2160p30"
         }
     }
 
@@ -142,6 +162,20 @@ public struct ReceiverCaps {
 
     public func cap(_ codec: VideoCodec) -> VideoCapability? { video[codec.rawValue] }
 
+    /// The size to aim a picture for `mime` at `fps` at: the panel's `output` when it is bigger than `current` on
+    /// both sides in the same shape (within a percent) and the decoder says it takes that size at that rate; else
+    /// `current`, as for a receiver that does not send `output`.
+    public func screenSize(mime: String, fps: Int) -> (width: Int, height: Int) {
+        let (w, h) = (outputWidth, outputHeight)
+        guard w > renderWidth, h > renderHeight,
+              // The same shape within a percent: a mode of another shape would put bars into the picture.
+              abs(w * renderHeight - h * renderWidth) * 100 <= w * renderHeight,
+              let cap = video[mime], cap.decodes(width: w, height: h, fps: fps) else {
+            return (renderWidth, renderHeight)
+        }
+        return (w, h)
+    }
+
     public var canDoMirror: Bool { modes.isEmpty || modes.contains("mirror") }
     public var hasOpus: Bool { audio.contains("audio/opus") }
     public var hasPCM: Bool { audio.contains("audio/pcm") }
@@ -155,7 +189,8 @@ public struct ReceiverCaps {
     public func describe() -> String {
         var lines = ["receiver: \(name) (\(model)) type=\(deviceType)",
                      "modes: \(modes.joined(separator: ","))  max: \(maxSize)  opus: \(hasOpus ? "yes" : "no")  " +
-                     "render: \(renderWidth)x\(renderHeight)@\(refreshRate)Hz (max \(maxRefreshRate))"]
+                     "render: \(renderWidth)x\(renderHeight)@\(refreshRate)Hz (max \(maxRefreshRate))" +
+                     (outputWidth > 0 ? "  output: \(outputWidth)x\(outputHeight)" : "")]
         for codec in VideoCodec.allCases {
             guard let cap = cap(codec) else { continue }
             let bench = cap.benchMs.map { String(format: "%.1f ms", $0) } ?? "-"

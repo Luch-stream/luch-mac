@@ -221,8 +221,12 @@ public enum CodecPlanner {
         // Two knobs: the size mode picks the aspect, the preset picks the height.
         let screen = NSScreen.main?.frame.size ?? CGSize(width: 16, height: 10)
         let sourceAspect = Double(screen.width) / Double(max(1, screen.height))
-        let clientW = max(caps.renderWidth, caps.renderHeight)
-        let clientH = min(caps.renderWidth, caps.renderHeight)
+        // The screen the picture is for: the panel's real mode when the decoder takes it (PROTOCOL.md 5, `output`). An
+        // extended desktop stays at the size the TV draws its menus at: 4K at scale 1 would make its text tiny.
+        let client = options.extend ? (width: caps.renderWidth, height: caps.renderHeight)
+            : caps.screenSize(mime: chosen.rawValue, fps: fps)
+        let clientW = max(client.width, client.height)
+        let clientH = min(client.width, client.height)
         let clientAspect = clientW > 0 && clientH > 0 ? Double(clientW) / Double(clientH) : 0
         if options.explicitSize, options.width > 0, options.height > 0 {
             width = options.width
