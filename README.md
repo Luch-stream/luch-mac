@@ -10,6 +10,10 @@ receivers and senders work with it unchanged.
 
 Русский: [docs/OVERVIEW.ru.md](docs/OVERVIEW.ru.md#установка).
 
+**A *To TV* button on every web video:** the Luch extension for Chrome, Edge, Brave and other Chromium browsers (Luch must be installed here too).
+
+<a href="https://chromewebstore.google.com/detail/luch-%E2%80%94-send-videos-to-a-t/ekjbcgaelnobmdedabnbedpflgphhdfk"><img src="https://img.shields.io/chrome-web-store/v/ekjbcgaelnobmdedabnbedpflgphhdfk?style=for-the-badge&logo=googlechrome&logoColor=white&label=Add%20to%20Chrome&color=4285F4" height="28" alt="Luch for Chrome: send a page's video to a TV (Chrome Web Store)"></a>
+
 ## Install
 
 1. **Download** `Luch-macOS-…-arm64.zip` from the [latest release](https://github.com/Luch-stream/luch-mac/releases/latest)

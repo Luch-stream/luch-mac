@@ -7,6 +7,10 @@
 Репозиторий: `Luch/luch-mac`, ветка `main`. Родственные: `Luch/luch-linux` (отправитель для Linux) и
 `Luch/luch-android` (приёмник).
 
+**Кнопка *На ТВ* у каждого видео на сайтах:** расширение Луча для Chrome, Edge, Brave и других браузеров на Chromium (сам Луч тоже должен быть установлен).
+
+<a href="https://chromewebstore.google.com/detail/luch-%E2%80%94-send-videos-to-a-t/ekjbcgaelnobmdedabnbedpflgphhdfk"><img src="https://img.shields.io/chrome-web-store/v/ekjbcgaelnobmdedabnbedpflgphhdfk?style=for-the-badge&logo=googlechrome&logoColor=white&label=Add%20to%20Chrome&color=4285F4" height="28" alt="Луч для Chrome: видео со страницы на ТВ (Chrome Web Store)"></a>
+
 ## Установка
 
 1. **Скачайте** `Luch-macOS-…-arm64.zip` из [последнего выпуска](https://github.com/Luch-stream/luch-mac/releases/latest)
