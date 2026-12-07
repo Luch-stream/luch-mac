@@ -74,6 +74,17 @@ public final class LocalServer {
         }
     }
 
+    /// `response` as one line to send. JSONSerialization throws an Objective-C exception, which no `try` catches, for
+    /// a value it does not know (a Swift enum, a struct): such an answer goes as an error naming it, and the app lives.
+    public static func line(for response: [String: Any]) -> Data {
+        let fine = JSONSerialization.isValidJSONObject(response)
+        let answer: [String: Any] = fine ? response
+            : ["error": "Luch could not write its answer (\(response.keys.sorted().joined(separator: ", "))): please report it"]
+        var data = (try? JSONSerialization.data(withJSONObject: answer)) ?? Data("{\"error\":\"no answer\"}".utf8)
+        data.append(0x0a)
+        return data
+    }
+
     private func serve(_ fd: Int32) {
         defer { close(fd) }
         var buffer = Data()
@@ -87,9 +98,7 @@ public final class LocalServer {
                 buffer.removeSubrange(buffer.startIndex...newline)
                 guard !line.isEmpty else { continue }
                 let request = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any] ?? [:]
-                let response = handler?(request) ?? ["error": "no handler"]
-                guard var data = try? JSONSerialization.data(withJSONObject: response) else { continue }
-                data.append(0x0a)
+                let data = Self.line(for: handler?(request) ?? ["error": "no handler"])
                 data.withUnsafeBytes { raw in
                     var sent = 0
                     while sent < raw.count {

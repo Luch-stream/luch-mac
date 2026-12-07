@@ -31,6 +31,7 @@ extension Caster {
         if row.service == "web" {
             return ["error": "the web receiver cannot play media: it shows this screen (luchctl mirror)"]
         }
-        return tvs.handle(request, row: row.id, luch: Self.entries(receivers), files: files)
+        // Plain Foundation values: the socket writes the answer with JSONSerialization (JSONValue.jsonObject).
+        return tvs.handle(request, row: row.id, luch: Self.entries(receivers), files: files)?.jsonObject
     }
 }
