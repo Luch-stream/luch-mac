@@ -106,6 +106,13 @@ final class Preferences: @unchecked Sendable {
         set { defaults.set(newValue, forKey: "mirrorOnLaunch") }
     }
 
+    /// HDR on an HDR TV when this Mac's screen shows HDR (MirrorOptions.hdr); off until checked on a real HDR TV:
+    /// `defaults write dev.luch.mac hdr -bool true`, or LUCH_HDR=1.
+    var hdr: Bool {
+        if ProcessInfo.processInfo.environment["LUCH_HDR"] == "1" { return true }
+        return (defaults.object(forKey: "hdr") as? NSNumber)?.boolValue ?? false
+    }
+
     /// "Watch the TV's Heat and Battery" (MirrorOptions.watchDevice); off until chosen.
     var watchDevice: Bool {
         get { (defaults.object(forKey: "watchDevice") as? NSNumber)?.boolValue ?? false }
@@ -773,6 +780,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         options.preset = presetOverride ?? (QualityPreset.parse(Preferences.shared.preset) ?? .balanced)
         options.warmth = Preferences.shared.warmth
         options.watchDevice = Preferences.shared.watchDevice
+        options.hdr = Preferences.shared.hdr
         options.audioFrameMs = frameMsOverride ?? Preferences.shared.audioFrameMs
         options.profile = profileOverride
         options.soundOnly = soundOnly

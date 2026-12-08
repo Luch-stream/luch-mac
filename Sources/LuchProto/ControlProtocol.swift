@@ -660,11 +660,13 @@ public struct HardwareDisplay: Codable, Sendable, Equatable {
     public var density: Double?
     public var modes: [String]?
     public var rotation: Int?
-    public var hdr: Bool?
+    /// The HDR formats the screen shows ("hdr10", "hlg", "hdr10plus", "dolby_vision", or Android's number); [] for
+    /// none. An older receiver's Boolean reads as ["hdr10"] (true) or [] (false).
+    public var hdr: [String]?
     public var game_mode: Bool?
     public var output: String?
     public var extra: [String: JSONValue] = [:]
-    public init(type: String? = nil, current: String? = nil, refresh: Int? = nil, density: Double? = nil, modes: [String]? = nil, rotation: Int? = nil, hdr: Bool? = nil, game_mode: Bool? = nil, output: String? = nil) {
+    public init(type: String? = nil, current: String? = nil, refresh: Int? = nil, density: Double? = nil, modes: [String]? = nil, rotation: Int? = nil, hdr: [String]? = nil, game_mode: Bool? = nil, output: String? = nil) {
         self.type = type
         self.current = current
         self.refresh = refresh
@@ -684,7 +686,7 @@ public struct HardwareDisplay: Codable, Sendable, Equatable {
         if let v = density { d["density"] = .double(v) }
         if let v = modes { d["modes"] = .array(v.map { .string($0) }) }
         if let v = rotation { d["rotation"] = .int(v) }
-        if let v = hdr { d["hdr"] = .bool(v) }
+        if let v = hdr { d["hdr"] = .array(v.map { .string($0) }) }
         if let v = game_mode { d["game_mode"] = .bool(v) }
         if let v = output { d["output"] = .string(v) }
         return d
@@ -699,7 +701,7 @@ public struct HardwareDisplay: Codable, Sendable, Equatable {
         self.density = d["density"]?.decode(Double.self)
         self.modes = d["modes"]?.decode([String].self)
         self.rotation = d["rotation"]?.decode(Int.self)
-        self.hdr = d["hdr"]?.decode(Bool.self)
+        self.hdr = d["hdr"].flatMap { v -> [String]? in if case let .bool(b) = v { return b ? ["hdr10"] : [] }; return v.decode([String].self) }
         self.game_mode = d["game_mode"]?.decode(Bool.self)
         self.output = d["output"]?.decode(String.self)
     }

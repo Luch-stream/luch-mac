@@ -18,7 +18,7 @@ public struct ReceiverAbilities: Equatable, Sendable {
     /// `image_types` (PROTOCOL.md 4a): the picture formats its photo screen decodes, each checked with a sample;
     /// `image/heic` counted as `image/heif`. nil from a receiver that does not say.
     public var imageTypes: Set<String>?
-    /// `hw.display.hdr`: the screen shows HDR.
+    /// `hw.display.hdr` names a format: the screen shows HDR.
     public var hdrScreen: Bool
 
     public static func == (a: Self, b: Self) -> Bool {
@@ -36,7 +36,7 @@ public struct ReceiverAbilities: Equatable, Sendable {
         imageTypes = w.extra["image_types"]?.array.map { list in
             Set(list.compactMap(\.string).map { $0.lowercased() == "image/heic" ? "image/heif" : $0.lowercased() })
         }
-        hdrScreen = w.hw?.display?.hdr ?? false
+        hdrScreen = !(w.hw?.display?.hdr ?? []).isEmpty
     }
 
     /// "3840x2160" as (3840, 2160).

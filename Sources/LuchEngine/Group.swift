@@ -475,8 +475,11 @@ public final class GroupSession: @unchecked Sendable {
         var start = StartPayload(mode: "audio")
         if p.role.video, let plan {
             start.mode = "mirror"
-            start.video = StartVideoPayload(codec: plan.codec.rawValue, width: plan.width, height: plan.height,
-                                            fps: plan.fps)
+            var video = StartVideoPayload(codec: plan.codec.rawValue, width: plan.width, height: plan.height,
+                                          fps: plan.fps)
+            // One picture for every TV of the group: SDR BT.709, as its encoder writes it.
+            StreamColor.sdr.put(in: &video)
+            start.video = video
         }
         // The first member's sound is its own choice (luchd: the mirroring target's); the others' plays as it comes.
         let audioMode = k == 0 && !soundOnly ? store.audioMode(p.receiver.id) : .on

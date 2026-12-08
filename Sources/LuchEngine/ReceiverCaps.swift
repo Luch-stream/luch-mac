@@ -68,6 +68,9 @@ public struct ReceiverCaps {
     public var limits: [String] = []
     /// It plays in a group: its welcome has `sync` and a clock (PROTOCOL.md 4k).
     public var canSync = false
+    /// The HDR formats its screen shows (`hw.display.hdr`: "hdr10", "hlg", "hdr10plus", "dolby_vision", or Android's
+    /// number); an older receiver's true reads as ["hdr10"], false as none.
+    public var hdrTypes: [String] = []
 
     /// A phone, tablet or projector running off its own battery. A TV on mains power sends no `battery`, and
     /// `charging` means on power (PROTOCOL.md 5).
@@ -105,6 +108,7 @@ public struct ReceiverCaps {
             if let m = DisplayMode(entry), !displayModes.contains(m) { displayModes.append(m) }
         }
         maxRefreshRate = max(fastest, refreshRate)
+        hdrTypes = display?.hdr ?? []
         // The device's state as the hello found it (PROTOCOL.md 5).
         battery = hw?.device?.battery ?? -1
         charging = hw?.device?.charging ?? true
@@ -146,7 +150,8 @@ public struct ReceiverCaps {
         var low_latency: Bool?
 
         enum CodingKeys: String, CodingKey {
-            case decoder, max, tenbit, low_latency
+            case decoder, max, low_latency
+            case tenbit = "10bit"
             case p1080_60 = "1080p60", p2160_60 = "2160p60", p2160_30 = "2160p30"
         }
     }

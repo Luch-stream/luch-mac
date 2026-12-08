@@ -11,6 +11,10 @@ public enum WarmFilter {
     public static func apply(_ buffer: CVPixelBuffer, strength: Double) {
         guard strength > 0.01 else { return }
         guard CVPixelBufferGetPlaneCount(buffer) >= 2 else { return }
+        // 8-bit NV12 only: the pass works on bytes, and would scramble a 10-bit HDR frame's 16-bit samples.
+        let format = CVPixelBufferGetPixelFormatType(buffer)
+        guard format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+            || format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange else { return }
         CVPixelBufferLockBaseAddress(buffer, [])
         defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
         guard let luma = CVPixelBufferGetBaseAddressOfPlane(buffer, 0),

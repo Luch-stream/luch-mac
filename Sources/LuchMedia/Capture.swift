@@ -50,14 +50,15 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
     /// `tvScreen`: `displayID` is the TV's own virtual screen, not one of this Mac's, which is what a failure says.
     public func start(displayIndex: Int?, displayID: CGDirectDisplayID? = nil, tvScreen: Bool = false,
                       windowID: CGWindowID? = nil,
-                      width: Int, height: Int, fps: Int, audio: Bool, fit: FitMode = .crop) async throws {
+                      width: Int, height: Int, fps: Int, audio: Bool, fit: FitMode = .crop,
+                      color: StreamColor = .sdr) async throws {
         var content = try await Self.shareableContent()
         if let windowID {
             guard let window = content.windows.first(where: { $0.windowID == windowID }) else {
                 throw CaptureError.noWindow
             }
             log("capture: window \(windowID) (\(window.owningApplication?.applicationName ?? "?")) -> \(width)x\(height)@\(fps)")
-            let config = Self.configuration(width: width, height: height, fps: fps, audio: audio)
+            let config = Self.configuration(width: width, height: height, fps: fps, audio: audio, color: color)
             config.scalesToFit = true
             config.preservesAspectRatio = true
             try await begin(SCContentFilter(desktopIndependentWindow: window), config, audio: audio)
@@ -93,7 +94,7 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
         }
         log("capture: display \(display.displayID) \(display.width)x\(display.height) -> \(width)x\(height)@\(fps) audio=\(audio)")
 
-        let config = Self.configuration(width: width, height: height, fps: fps, audio: audio)
+        let config = Self.configuration(width: width, height: height, fps: fps, audio: audio, color: color)
         let bounds = CGDisplayBounds(display.displayID)
         shown = .area(bounds, letterboxed: fit == .letterbox)
         switch fit {
@@ -127,12 +128,37 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
         try await begin(SCContentFilter(display: display, excludingWindows: []), config, audio: audio)
     }
 
-    private static func configuration(width: Int, height: Int, fps: Int, audio: Bool) -> SCStreamConfiguration {
+    /// The transfers this screen can be captured in for an HDR picture (StreamColor.choose's `screen`): ["pq"] for
+    /// one of this Mac's screens that shows more than SDR white (an XDR or HDR display) on macOS 15+ with Apple
+    /// silicon, where ScreenCaptureKit captures HDR; [] otherwise (a TV's virtual screen, an SDR display, Intel).
+    public static func hdrTransfers(displayID: CGDirectDisplayID?) -> [String] {
+        #if arch(arm64)
+        guard #available(macOS 15.0, *) else { return [] }
+        let id = displayID ?? CGMainDisplayID()
+        guard let screen = screen(for: id), screen.maximumPotentialExtendedDynamicRangeColorComponentValue > 1 else {
+            return []
+        }
+        return ["pq"]
+        #else
+        return []
+        #endif
+    }
+
+    /// `color`: SDR is the system's own SDR rendering of the screen (an XDR screen's HDR brought down to SDR white
+    /// by macOS) in sRGB, converted with BT.709; HDR is ScreenCaptureKit's HDR capture for any HDR display, 10-bit
+    /// 4:2:0 in BT.2100 PQ (or HLG) with the BT.2020 matrix, what HEVC Main10 takes as it is.
+    public static func configuration(width: Int, height: Int, fps: Int, audio: Bool,
+                              color: StreamColor = .sdr) -> SCStreamConfiguration {
         let config = SCStreamConfiguration()
         config.width = width
         config.height = height
         config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(fps))
-        config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        if color.isHDR, #available(macOS 15.0, *) {
+            config.captureDynamicRange = .hdrCanonicalDisplay
+        }
+        config.pixelFormat = color.pixelFormat
+        config.colorSpaceName = color.captureColorSpace
+        config.colorMatrix = color.captureMatrix
         config.queueDepth = 2
         config.showsCursor = true
         config.capturesAudio = audio

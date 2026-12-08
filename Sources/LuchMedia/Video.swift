@@ -80,6 +80,8 @@ public final class VideoEncoder {
     public var onPacket: ((Data, Bool, CMTime) -> Void)?
 
     public let codec: VideoCodec
+    /// The colour written into the stream (VUI): SDR BT.709 unless HDR was chosen (StreamColor.choose).
+    public let color: StreamColor
     /// The encoder that opened (the first of the modes asked for that did).
     public private(set) var mode: EncoderMode = .any
     private let width: Int
@@ -115,14 +117,34 @@ public final class VideoEncoder {
         VTIsHardwareDecodeSupported(codec.cmType)
     }
 
+    /// Does this Mac encode `codec` in 10 bits in hardware (HEVC Main10 on Apple silicon)? A session is opened and
+    /// prepared with the profile to find out.
+    public static func supportsTenBit(_ codec: VideoCodec) -> Bool {
+        guard codec == .hevc else { return false }
+        return tenBitHEVC
+    }
+
+    private static let tenBitHEVC: Bool = {
+        let spec = EncoderMode.hardware.specification
+        guard let session = open(codec: .hevc, width: 1920, height: 1080, attrs: [
+            kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange] as CFDictionary,
+            spec: spec) else { return false }
+        defer { VTCompressionSessionInvalidate(session) }
+        return VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel,
+                                    value: kVTProfileLevel_HEVC_Main10_AutoLevel) == noErr
+            && VTCompressionSessionPrepareToEncodeFrames(session) == noErr
+    }()
+
     public init?(codec: VideoCodec, width: Int, height: Int, fps: Int, kbps: Int, profile: VideoProfile? = nil,
-                 modes: [EncoderMode] = EncoderMode.standard) {
+                 modes: [EncoderMode] = EncoderMode.standard, color: StreamColor = .sdr) {
         self.codec = codec
         self.width = width
         self.height = height
+        // 10 bits only in HEVC (Main10); H.264 stays 8-bit BT.709 whatever was asked.
+        self.color = codec == .hevc || !color.isHDR ? color : .sdr
 
         let attrs: [CFString: Any] = [
-            kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            kCVPixelBufferPixelFormatTypeKey: self.color.pixelFormat,
             kCVPixelBufferWidthKey: width,
             kCVPixelBufferHeightKey: height,
             kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
@@ -186,6 +208,10 @@ public final class VideoEncoder {
         // [bytes per second, seconds]; VideoToolbox has no one-frame VBV, this is the closest control.
         set(kVTCompressionPropertyKey_DataRateLimits, [kbps * 125, 1] as CFArray)
         set(kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, kCFBooleanTrue)
+        // The colour said in the stream's VUI, never left to the receiver's guess (PROTOCOL.md 4, start.video.color).
+        set(kVTCompressionPropertyKey_ColorPrimaries, color.vtPrimaries)
+        set(kVTCompressionPropertyKey_TransferFunction, color.vtTransfer)
+        set(kVTCompressionPropertyKey_YCbCrMatrix, color.vtMatrix)
 
         switch codec {
         case .h264:
@@ -200,8 +226,14 @@ public final class VideoEncoder {
             set(kVTCompressionPropertyKey_ProfileLevel, level)
             log("encoder: H.264 \(profile?.rawValue ?? "high") \(width)x\(height)@\(fps) \(kbps) kbps")
         case .hevc:
-            set(kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_HEVC_Main_AutoLevel)
-            log("encoder: HEVC main \(width)x\(height)@\(fps) \(kbps) kbps")
+            let tenBit = color.bits == 10
+            set(kVTCompressionPropertyKey_ProfileLevel,
+                tenBit ? kVTProfileLevel_HEVC_Main10_AutoLevel : kVTProfileLevel_HEVC_Main_AutoLevel)
+            if color.isHDR {
+                // Mastering display and light level SEI when the source carries them.
+                set(kVTCompressionPropertyKey_HDRMetadataInsertionMode, kVTHDRMetadataInsertionMode_Auto)
+            }
+            log("encoder: HEVC \(tenBit ? "main10" : "main") \(width)x\(height)@\(fps) \(kbps) kbps, \(color)")
         }
 
         let prepared = VTCompressionSessionPrepareToEncodeFrames(session)
