@@ -472,8 +472,12 @@ public final class GroupSession: @unchecked Sendable {
     /// Member `k`'s start, the streams of its role and the group, and its senders once it is ready.
     private func start(_ p: Part, _ k: Int) async throws {
         guard let ctl = p.control, let caps = p.caps else { return }
-        let video = p.role.video ? plan.map {
-            StartVideoPayload(codec: $0.codec.rawValue, width: $0.width, height: $0.height, fps: $0.fps)
+        let video = p.role.video ? plan.map { plan -> StartVideoPayload in
+            var video = StartVideoPayload(codec: plan.codec.rawValue, width: plan.width, height: plan.height,
+                                          fps: plan.fps)
+            // One picture for every TV of the group: SDR BT.709, as its encoder writes it.
+            StreamColor.sdr.put(in: &video)
+            return video
         } : nil
         // The first member's sound is its own choice (luchd: the mirroring target's); the others' plays as it comes.
         let audioMode = k == 0 && !soundOnly ? store.audioMode(p.receiver.id) : .on

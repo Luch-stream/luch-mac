@@ -99,7 +99,7 @@ final class SchemaTests: XCTestCase {
             XCTAssertEqual(v.errors("start", wire), [], "\(wire)")
         }
         var colored = StartMessage.make(video: video, audio: opus, watchDevice: false)
-        colored.video?.extra["color"] = .string("bt2020")
+        colored.video?.extra["colour"] = .string("bt2020")
         let wire = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(Message.start(colored)))
         XCTAssertFalse(v.errors("start", wire).isEmpty, "a field start.json does not have is refused")
     }

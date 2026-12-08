@@ -136,6 +136,9 @@ public struct MirrorOptions {
     public var soundOnly = false
     /// Ask the receiver's decoder to run flat out (an experiment of the receiver's; off: it made a MediaTek TV slower).
     public var operatingRate = false
+    /// HDR when this Mac's screen, the codec, the TV's decoder and its screen all take it (StreamColor.choose); off:
+    /// always SDR. Off until checked on a real HDR TV.
+    public var hdr = false
     /// "Watch the TV's Heat": the receiver's heat badge, and the TV's battery and heat in the menu and
     /// the log's hints (PROTOCOL.md 5). Off by default: the numbers still come, nothing is said about them.
     public var watchDevice = false
@@ -245,6 +248,8 @@ public final class Engine: @unchecked Sendable {
     public private(set) var streaming = false
     public private(set) var lastStats: SessionStats?
     public private(set) var plan: CodecPlan?
+    /// The colour the picture goes in (start.video.color), chosen with the plan.
+    public private(set) var color: StreamColor = .sdr
     /// True when the client said it runs on its own battery and the person watches it; drives the menu's suggestion.
     public private(set) var deviceOnBattery = false
     /// Colour temperature of the outgoing picture; can be changed while streaming.
@@ -468,10 +473,21 @@ public final class Engine: @unchecked Sendable {
             }
         }
 
+        // The 10-bit encoder is probed (a session opened) only for a screen that could go in HDR.
+        let screen = hdrScreen()
+        let tenBit = !screen.isEmpty && VideoEncoder.supportsTenBit(.hevc) ? [VideoCodec.hevc.rawValue] : []
+        let choice = StreamColor.choose(caps: caps, codec: plan.codec.rawValue, screen: screen, tenBit: tenBit)
+        color = choice.color
+        log("color: \(choice.color) — \(choice.why)\(choice.toneMap ? ", this screen's HDR brought down to SDR" : "")")
+        if color.isHDR, warmth > 0.01 {
+            log("warmth: not applied to the HDR picture (it works on 8-bit frames)")
+        }
+
         // No "operating_rate": on a Horizon 20 Pro (MediaTek) it made the picture ~100 ms later than luchd's,
         // which does not send it (measured with the latency lab: 10-11 refreshes against 4).
-        let video = StartVideoPayload(codec: plan.codec.rawValue, width: plan.width, height: plan.height,
+        var video = StartVideoPayload(codec: plan.codec.rawValue, width: plan.width, height: plan.height,
                                       fps: plan.fps, operating_rate: options.operatingRate ? true : nil)
+        choice.color.put(in: &video)
         var audioBlock: StartAudioPayload?
         // Raw PCM for a receiver without an Opus decoder or by the person's choice, in frames of at most 5 ms (one
         // datagram each).
@@ -505,7 +521,7 @@ public final class Engine: @unchecked Sendable {
 
         let kbps = options.videoKbps(plan)
         guard let encoder = VideoEncoder(codec: plan.codec, width: plan.width, height: plan.height,
-                                         fps: plan.fps, kbps: kbps, profile: options.profile) else {
+                                         fps: plan.fps, kbps: kbps, profile: options.profile, color: color) else {
             throw EngineError.encoder
         }
         self.encoder = encoder
@@ -526,6 +542,15 @@ public final class Engine: @unchecked Sendable {
         startTimers()
         watchNowPlaying()
         log("streaming; Ctrl-C to stop")
+    }
+
+    /// The transfers the screen shown is captured in for HDR (StreamColor.choose's `screen`): only with HDR asked for,
+    /// a real capture of one of this Mac's own screens (the main one or `displayID`), not the TV's virtual screen, a
+    /// window or test frames.
+    private func hdrScreen() -> [String] {
+        guard options.hdr, !options.synthetic, !options.soundOnly, virtualScreen == nil, options.window == nil,
+              options.display == nil || options.displayID != nil else { return [] }
+        return ScreenCapture.hdrTransfers(displayID: options.displayID)
     }
 
     /// The sound's format for this receiver: the person's choice when it plays it, else its own best (said in the
@@ -755,7 +780,8 @@ public final class Engine: @unchecked Sendable {
                                     displayID: self.virtualScreen?.displayID ?? options.displayID,
                                     tvScreen: self.virtualScreen != nil,
                                     windowID: options.window, width: size.w, height: size.h,
-                                    fps: size.fps, audio: audio, fit: options.fit)
+                                    fps: size.fps, audio: audio, fit: options.fit,
+                                    color: options.soundOnly ? .sdr : color)
         } catch {
             log("capture failed: \(error.localizedDescription)")
             self.capture = nil

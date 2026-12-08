@@ -242,7 +242,8 @@ under that receiver's name.
 Modelled on Sunshine and Moonlight: UDP, no jitter buffer, loss answered with a fresh IDR.
 
 ```
-sender   → {"t":"start","mode":"mirror","video":{"codec":"video/hevc","width":1920,"height":1080,"fps":60},
+sender   → {"t":"start","mode":"mirror","video":{"codec":"video/hevc","width":1920,"height":1080,"fps":60,
+            "color":{"primaries":"bt709","transfer":"bt709","matrix":"bt709","range":"limited","bits":8}},
             "audio":{"codec":"audio/opus","rate":48000,"channels":2,"frame_ms":5,"sync":false},
             "watch_device":true}                             optional: the heat badge on the TV (section 5)
 receiver → {"t":"ready","video_port":P,"audio_port":Q,       or {"t":"error","code":"start_failed","detail":"..."}
@@ -259,6 +260,22 @@ sender   → {"t":"sender_stats","rtt_ms":..,"host_ms":..,"fps":..,"mbps":..,"en
 receiver → {"t":"display","current":"WxH@Hz","output":"WxH@Hz","rotation":deg}
            how the picture's screen stands now: once it is up, and again whenever a phone turned it the other way
 ```
+
+**Colour.** `video.color` says how the picture's pixels are to be read: `primaries` (`bt709`, `bt2020`), `transfer`
+(`bt709`, `pq`, `hlg`), `matrix` (`bt709`, `bt2020nc`), `range` (`limited`, `full`), `bits` (8, 10), and for HDR an
+optional `hdr_meta`: `max_cll`, `max_fall` (cd/m²) and `mastering` (`r`, `g`, `b`, `white` as [x, y]; `max_nits`,
+`min_nits`). A sender sends one of three: SDR `bt709/bt709/bt709/limited/8`, HDR10 `bt2020/pq/bt2020nc/limited/10`,
+HLG `bt2020/hlg/bt2020nc/limited/10`, and writes the same into the stream (VUI of H.264 and HEVC, AV1's sequence
+header). Every sender picks it by one rule (luch-parity's `spec/hdr.json`): HDR only when its screen is captured in HDR
+(in a transfer it can make, its own order first), the codec is HEVC or AV1, `hw.video[codec]["10bit"]` is true, its
+encoder makes that codec in 10 bits and `hw.display.hdr` (section 5) shows the transfer (`pq` with `hdr10` or
+`hdr10plus`, `hlg` with `hlg`). Otherwise SDR; a sender whose screen is in HDR then sends the system's SDR rendering of
+it (tone-mapped), never an HDR picture marked SDR. The Android receiver tells its decoder (`KEY_COLOR_STANDARD`,
+`KEY_COLOR_TRANSFER`, `KEY_COLOR_RANGE`, `KEY_HDR_STATIC_INFO`, Android 7+) and tries decoders with a 10-bit profile
+first for a 10-bit picture; the screen goes into HDR by itself for an HDR picture. That is why the stream's own VUI must
+say the transfer too: on a MediaTek TV (checked on an XGIMI Horizon 20 Pro) the video path switches the screen to HDR10
+from the bitstream's VUI alone (PQ in the VUI is enough, without the HDR SEI), while the decoder's keys only mark the
+layer (BT2020_ITU_PQ) and leave the screen SDR. Without `color` (an older sender) a receiver reads the stream's VUI alone. The phone sends SDR (MediaProjection's picture is SDR).
 
 **Turning.** On a phone or tablet the picture's screen turns with the device (as the person's auto-rotate allows); a
 TV's never does. `display` gives the screen's size the way it stands (`current`, and `output` where the welcome has
@@ -1043,7 +1060,7 @@ the card or used for discovery.
   copies in sound packets (section 4, audio). The Android receiver lists
   `["audio/opus","audio/pcm",...]`: Opus first, a twelfth of PCM's bits over Wi-Fi; `audio/opus` only with a decoder for
   it. Its "Sound format: PCM" setting puts `audio/pcm` first, for a person who wants no codec. A receiver without
-  Opus (the iOS app) lists `["audio/pcm"]`. A welcome without the list is from an older receiver: it plays Opus only. `display`: `modes` ("WxH@Hz"), `hdr`, `game_mode` (minimal post-processing / ALLM). `device`: a snapshot
+  Opus (the iOS app) lists `["audio/pcm"]`. A welcome without the list is from an older receiver: it plays Opus only. `display`: `modes` ("WxH@Hz"), `hdr` (the HDR formats the screen shows: `hdr10`, `hlg`, `hdr10plus`, `dolby_vision`, or Android's number for one not named yet; `[]` for none; an older Mac or Windows receiver's Boolean: `true` reads as `["hdr10"]`, `false` as none), `game_mode` (minimal post-processing / ALLM). `device`: a snapshot
   of `battery`, `charge_mah`, `charging`, `thermal`, `power_save`, `interactive` when available.
   `display` also carries `current` (rotated WxH@Hz), `rotation` (degrees), `refresh` (Hz), `type` (tv/tablet/phone)
   and `density` (pixels per Android dp at `current`, 2.4375 on a phone drawing at 1080x2404): a sender that draws a

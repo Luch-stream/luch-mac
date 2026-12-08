@@ -27,6 +27,7 @@ func usage() -> Never {
                   [--extend]   (a screen of its own for the TV, beside this Mac's)
                   [--ultra quality|mac|speed]   (the desktop drawn at one of the TV's own modes)
                   [--watch-device]   (watch the TV's heat: a badge on a hot TV)
+                  [--hdr]   (HDR when this screen, the codec and the TV's screen take it; SDR otherwise)
       luch sound [<name>] [--ip A.B.C.D] [--port N] [--seconds N] [--synthetic]
     sound, for mirror and sound alike:
                   [--sound-format auto|opus|pcm] [--no-copies]   (no copies of earlier frames in sound packets)
@@ -114,6 +115,7 @@ func parse(_ argv: [String]) -> Args {
             a.options.audioFrameMs = ms
         case "--extend": a.options.extend = true
         case "--watch-device": a.options.watchDevice = true
+        case "--hdr": a.options.hdr = true
         case "--ultra":
             guard let p = UltraPriority(rawValue: next()) else { usage() }
             a.options.ultra = p
