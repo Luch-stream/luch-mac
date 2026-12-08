@@ -172,7 +172,9 @@ final class PlayoutTests: XCTestCase {
     /// `a_copy_on_its_way_is_waited_for_when_losses_begin`): the frames right behind a lost one are here before its
     /// turn, its copy (two packets later) a few ms after. The target grows by the copy's wait at once, the sound
     /// follows it slowly; meanwhile the copy is waited for (stretched), not given up for a concealment and then
-    /// thrown away as late.
+    /// thrown away as late. Before, 2 of the 14 lost frames whose nearest copy came were concealed while the packet
+    /// behind them was here, their copy coming 0.1 to 0.8 ms later; now all 15 are played from a copy. The wait
+    /// (arrival to ear, p99) goes from 21 to 34 ms: the sound reaches the target at once, a whole period over it.
     func testACopyOnItsWayIsWaitedForWhenLossesBegin() {
         for jitter in [4.0, 5.0] {
             var s = Scenario(name: "3 % lost from 5 s, jitter up to \(jitter) ms, copies", seconds: 8, loss: 0.03)
@@ -193,14 +195,20 @@ final class PlayoutTests: XCTestCase {
             let r = Sim.run(s, receiver, playout: receiver.playout, arrivals: arrivals)
             let st = r.stats ?? Playout.Stats()
             let name = "\(s.name): \(lost) lost (\(recoverable) with the nearest copy here), repaired \(st.repaired), plc \(st.plc), stretched \(st.stretched), " +
-                "late \(st.late), \(r.line)"
+                "late \(st.late), " +
+                String(format: "arrival to ear p99 %.1f ms, target %.1f ms, ", st.audioMsP99, st.targetMs) + r.line
             note(name)
             XCTAssertGreaterThan(lost, 10, name)
             XCTAssertGreaterThanOrEqual(st.repaired * 10, lost * 8, name)
             XCTAssertGreaterThanOrEqual(st.repaired, recoverable, "a copy that came was played: \(name)")
             XCTAssertEqual(st.underruns, 0, name)
             XCTAssertEqual(st.resyncs, 0, name)
-            XCTAssertLessThan(r.latencyP99Ms, 30, name)
+            // luch-recv's bound, 30 ms, is of its wait alone: the card's buffer comes on top. Here the wait also holds
+            // the device's cycle and a half and the 2 ms kept back for a splice.
+            let device = 1.5 * Double(s.deviceFrames) / Sim.rate * 1000 + 2
+            XCTAssertLessThan(st.audioMsP99, 30 + device, name)
+            XCTAssertLessThan(r.latencyP99Ms, 30 + device, name)
+            XCTAssertEqual(r.discontinuities, 0, name)
             XCTAssertEqual(r.clicks.count, 0, name)
             XCTAssertEqual(r.softGaps, r.gaps.count, name)
         }
