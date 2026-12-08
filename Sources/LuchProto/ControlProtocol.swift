@@ -316,7 +316,7 @@ public struct PlayCodec: Codable, Sendable, Equatable {
         self.decoder = d["decoder"]?.decode(String.self)
         self.hw = d["hw"]?.decode(Bool.self)
         self.max = d["max"]?.decode(String.self).flatMap { $0.range(of: "^([0-9]+x[0-9]+)?$", options: .regularExpression) != nil ? $0 : nil }
-        self.max_fps = d["max_fps"]?.decode(Int.self).flatMap { $0 >= 0 ? $0 : nil }
+        self.max_fps = d["max_fps"]?.decode(Int.self).flatMap { $0 <= 4294967295 && $0 >= 0 ? $0 : nil }
         self.fps = d["fps"]?.object?.compactMapValues { $0.decode(Int.self) }.filter { ["2160", "1440", "1080", "720", "480"].contains($0.key) && [0, 24, 25, 30, 50, 60].contains($0.value) }
         self.`by` = d["by"]?.decode(String.self).flatMap { ["points", "measured", "declared"].contains($0) ? $0 : nil }
         self.profiles = d["profiles"]?.array?.compactMap { $0.decode(String.self) }.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
@@ -366,7 +366,7 @@ public struct PlayDecoder: Codable, Sendable, Equatable {
         self.decoder = d["decoder"]?.decode(String.self)
         self.hw = d["hw"]?.decode(Bool.self)
         self.max = d["max"]?.decode(String.self).flatMap { $0.range(of: "^([0-9]+x[0-9]+)?$", options: .regularExpression) != nil ? $0 : nil }
-        self.max_fps = d["max_fps"]?.decode(Int.self).flatMap { $0 >= 0 ? $0 : nil }
+        self.max_fps = d["max_fps"]?.decode(Int.self).flatMap { $0 <= 4294967295 && $0 >= 0 ? $0 : nil }
         self.fps = d["fps"]?.object?.compactMapValues { $0.decode(Int.self) }.filter { ["2160", "1440", "1080", "720", "480"].contains($0.key) && [0, 24, 25, 30, 50, 60].contains($0.value) }
         guard self.decoder != nil, self.hw != nil, self.max != nil, self.max_fps != nil, self.fps != nil else {
             throw DecodingError.dataCorrupted(.init(codingPath: c.codingPath, debugDescription: "PlayDecoder without one of its required fields"))
@@ -598,8 +598,8 @@ public struct ErrorFormat: Codable, Sendable, Equatable {
         let d = try c.decode([String: JSONValue].self)
         extra = [:]
         self.codec = d["codec"]?.decode(String.self).flatMap { $0.range(of: "^video/[a-z0-9.+-]+$", options: .regularExpression) != nil ? $0 : nil }
-        self.w = d["w"]?.decode(Int.self).flatMap { $0 >= 1 ? $0 : nil }
-        self.h = d["h"]?.decode(Int.self).flatMap { $0 >= 1 ? $0 : nil }
+        self.w = d["w"]?.decode(Int.self).flatMap { $0 <= 4294967295 && $0 >= 1 ? $0 : nil }
+        self.h = d["h"]?.decode(Int.self).flatMap { $0 <= 4294967295 && $0 >= 1 ? $0 : nil }
         self.fps = d["fps"]?.decode(Double.self).flatMap { $0 > 0 ? $0 : nil }
         guard self.codec != nil else {
             throw DecodingError.dataCorrupted(.init(codingPath: c.codingPath, debugDescription: "ErrorFormat without one of its required fields"))

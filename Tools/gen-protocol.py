@@ -328,6 +328,8 @@ class SchemaTypes:
         node, root = self.resolve(node, root)
         lo, hi = node.get("minItems"), node.get("maxItems")
         if lo is not None or hi is not None:
+            if strict and (node.get("uniqueItems") or self.condition(self.resolve(node["items"], root)[0], "$0")):
+                raise SystemExit(f"a list of a set length with checks on its items is not read here yet: {node}")
             return ("whole", f"({lo or 0}...{hi if hi is not None else 'Int.max'}).contains($0.count)")
         if not strict:
             return None
@@ -360,7 +362,13 @@ class SchemaTypes:
     @staticmethod
     def condition(node, v):
         """A Swift condition on the scalar `v` for the node's enum, const, pattern and bounds, or None."""
+        unread = {"maximum", "exclusiveMaximum", "minLength", "maxLength", "multipleOf", "format"} & set(node)
+        if unread:
+            raise SystemExit(f"a STRICT field's {sorted(unread)} is not checked here yet: {node}")
         conds = []
+        # A whole number beyond u32 reads as absent, as luch-proto (u32) reads it.
+        if node.get("type") == "integer":
+            conds.append(f"{v} >= 0 && {v} <= 4294967295" if "minimum" not in node else f"{v} <= 4294967295")
         if "enum" in node:
             conds.append(swift_set(node["enum"]) + f".contains({v})")
         if "const" in node:

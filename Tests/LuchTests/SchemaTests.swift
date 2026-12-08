@@ -190,6 +190,26 @@ final class SchemaTests: XCTestCase {
         XCTAssertEqual(odd.format, ErrorFormat(codec: "video/avc"))
     }
 
+    /// The examples' hw.play and format read and write back unchanged: no check of the strict reading drops a valid
+    /// value (their `extra` is always empty, so the "nothing left over" test cannot see one).
+    func testThePlayAndFormatExamplesRoundTrip() throws {
+        for (m, name, path) in [("welcome", "android-tv-4k.json", ["hw", "play"]), ("error", "cannot-decode.json", ["format"])] {
+            let example = try XCTUnwrap(try files("examples", m).first { $0.0 == name }?.1)
+            let msg = try JSONDecoder().decode(Message.self, from: JSONEncoder().encode(example))
+            let back = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(msg))
+            let pick = { (v: JSONValue) in path.reduce(Optional(v)) { $0?.object?[$1] } }
+            XCTAssertNotNil(pick(example), name)
+            XCTAssertEqual(pick(back), pick(example), name)
+        }
+        // A whole number beyond u32 reads as absent, as luch-proto reads it: the codec without its max_fps is left out.
+        let raw = #"{"t":"welcome","v":1,"id":"x","name":"TV","hw":{"play":{"video":{"video/avc":{"decoder":"d","#
+            + #""hw":true,"max":"","max_fps":5000000000,"fps":{}}}}}}"#
+        guard case let .welcome(w) = try JSONDecoder().decode(Message.self, from: Data(raw.utf8)) else {
+            return XCTFail("not a welcome")
+        }
+        XCTAssertEqual(w.hw?.play?.video, [:])
+    }
+
     /// The wrong hw.play, error format and chromaticities of protocol/invalid read as something valid.
     func testWrongPlayFormatAndXyReadAsSomethingValid() throws {
         let v = try SchemaValidator()
