@@ -90,13 +90,6 @@ final class AirPlayPlayTests: XCTestCase {
         let txt = ["model": "AppleTV3,2", "srcvers": "220.68", "features": "0x527FFFF7,0x1E", "flags": "0x4", "vv": "2"]
         let d = try XCTUnwrap(AirPlayDNS.device(address: "127.0.0.1", port: tv.port, txt: txt, instance: "Projector"))
         XCTAssertTrue(d.can.contains("media"), "\(d.can)")
-        var photo = Media()
-        photo.url = "http://192.0.2.10:8080/a.jpg"
-        photo.photo = true
-        XCTAssertThrowsError(try LuchTV.play(d, photo)) { e in
-            XCTAssertEqual((e as? TVError)?.message,
-                           "Projector plays videos and links from here, not photos (those would need FairPlay)")
-        }
         var m = Media()
         m.url = "http://192.0.2.10:8080/Film.mp4"
         m.mime = "video/mp4"

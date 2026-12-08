@@ -188,11 +188,16 @@ public final class TVs {
                 // The TV's best way that plays this (Miracast only shows the screen; an old-way AirPlay TV shows no
                 // photos), else the row's for its words.
                 let items = request["items"] as? [String] ?? []
-                let need = !items.isEmpty && items.allSatisfy { Cast.kind($0) == .image } ? "photo" : "media"
+                // A PDF goes as pictures of its pages.
+                let need = !items.isEmpty && items.allSatisfy { [.image, .document].contains(Cast.kind($0)) }
+                    ? "photo" : "media"
                 let way = pickMedia(groups, id: row, forced: forced, need: need) ?? way
                 guard let id = way?.id, let d = device(id) else { return ["error": .string("the TV went away")] }
+                // The TV's Google Cast way wakes it for a way that needs it (an old-way AirPlay TV's stills).
+                let castWay = groups.first { $0.contains { $0.id == row } }?.first { $0.kind == .cast }
+                let wake = castWay.flatMap { device($0.id) }.map { c in { try CastV2.wake(c) } }
                 return ["ok": .bool(true), "kind": .string(try cast(row: row, device: d, request: request,
-                                                                    files: try files()))]
+                                                                    files: try files(), wake: wake))]
             case "media_cmd":
                 guard let s = playing else {
                     return isTV ? ["error": .string("nothing plays there for us")] : nil
@@ -200,9 +205,11 @@ public final class TVs {
                 guard let c = request["media"] as? [String: Any], let d = c["do"] as? String else {
                     return ["error": .string("no media command")]
                 }
-                let cmd = MediaCmdPayload(by: (c["by"] as? NSNumber)?.doubleValue, do: d, id: c["id"] as? String,
+                var cmd = MediaCmdPayload(by: (c["by"] as? NSNumber)?.doubleValue, do: d, id: c["id"] as? String,
                                           pos: (c["pos"] as? NSNumber)?.doubleValue,
                                           rate: (c["rate"] as? NSNumber)?.doubleValue)
+                // An album's turn.
+                if let n = c["index"] as? NSNumber { cmd.extra["index"] = .int(n.intValue) }
                 _ = try s.ask(.cmd(cmd)).get()
                 return ["ok": .bool(true)]
             case "media_state":
@@ -235,10 +242,32 @@ public final class TVs {
                 guard isTV, let w = pickMedia(groups, id: row, forced: forced) ?? way else { return nil }
                 return ["ok": .bool(true), "modes": .array(w.can.filter { $0 == "media" || $0 == "photo" }
                     .map { .string($0) })]
-            case "sleep", "page":
+            case "page":
+                // A PDF's pages or an album's pictures on such a TV: "next", "prev" or a page from 1.
                 guard isTV else { return nil }
-                return ["error": .string(cmd == "sleep" ? "only a Luch receiver can be put to sleep from here"
-                    : "this TV cannot show documents: only a Luch receiver can")]
+                guard let s = playing, case let .int(count)? = s.state.extra["photos"],
+                      case let .int(at)? = s.state.extra["photo_index"] else {
+                    return ["error": .string("nothing with pages plays there for us")]
+                }
+                let what = request["what"] as? String ?? "next"
+                let to: Int
+                switch what {
+                case "next", "+": to = min(at + 1, count - 1)
+                case "prev", "-": to = max(at - 1, 0)
+                default:
+                    guard let n = Int(what), (1...count).contains(n) else {
+                        return ["error": .string("page 1..\(count), next or prev")]
+                    }
+                    to = n - 1
+                }
+                var c = MediaCmdPayload(do: "photo_index")
+                c.extra["index"] = .int(to)
+                _ = try s.ask(.cmd(c)).get()
+                onChange?()
+                return ["ok": .bool(true), "page": .string("\(to + 1)/\(count)")]
+            case "sleep":
+                guard isTV else { return nil }
+                return ["error": .string("only a Luch receiver can be put to sleep from here")]
             default:
                 return nil
             }
@@ -264,12 +293,15 @@ public final class TVs {
     }
 
     /// `cast` to a TV without Luch: the same message a Luch receiver would get, played through the TV's own way.
-    func cast(row: String, device d: Device, request: [String: Any], files server: FileServer) throws -> String {
+    func cast(row: String, device d: Device, request: [String: Any], files server: FileServer,
+              wake: (() throws -> Void)? = nil) throws -> String {
         let items = request["items"] as? [String] ?? []
-        if items.contains(where: { Cast.kind($0) == .document }) {
-            throw TVError("this TV cannot show documents: only a Luch receiver can")
-        }
         var options = request["options"] as? [String: Any] ?? [:]
+        let interval = (options["interval"] as? NSNumber)?.doubleValue
+        options["interval"] = nil
+        if let doc = items.first(where: { Cast.kind($0) == .document }) {
+            return try castPages(row: row, device: d, file: doc, options: options, files: server, wake: wake)
+        }
         options["transport"] = nil
         var o = try CastOptions(json: options)
         // Such a TV cannot send a page's headers: a link that needs them goes through this Mac.
@@ -278,12 +310,49 @@ public final class TVs {
         let msg = try Cast.build(items, o: o, server: server, client: d.address, me: me)
         let kind = msg.type
         var m = try Media(message: msg)
+        if kind == "photo" { m.interval = interval }
         switch d.kind {
         case .dlna: DLNA.prepare(server, m)
         case .cast: CastV2.prepare(server, &m)
         case .luch, .miracast, .airplay: break
         }
-        let s = try play(d, m) { [weak self] s, v in
+        return try start(row: row, device: d, m, kind: kind, files: server, wake: wake)
+    }
+
+    /// A PDF to a TV without Luch: its pages drawn as pictures (PDFPages), served, and turned as an album.
+    func castPages(row: String, device d: Device, file: String, options: [String: Any], files server: FileServer,
+                   wake: (() throws -> Void)?) throws -> String {
+        guard !Cast.isURL(file) else { throw TVError("a document has to be a file on this Mac") }
+        let u = try Cast.fileURL(file)
+        guard u.pathExtension.lowercased() == "pdf" else { throw TVError("\(u.lastPathComponent): not a PDF yet") }
+        guard let me = localAddress(for: d.address) else { throw TVError("no way to \(d.address) from here") }
+        let pages = try PDFPages(u)
+        let title = (options["title"] as? String) ?? u.deletingPathExtension().lastPathComponent
+        var m = Media()
+        m.photo = true
+        m.photos = (0..<pages.count).map { n in
+            let t = server.share(.file(pages.file(n)), client: d.address, mime: "image/jpeg")
+            var p = Media()
+            p.url = server.url(host: me, token: t, name: pages.file(n).lastPathComponent)
+            p.mime = "image/jpeg"
+            p.title = "\(title) · \(n + 1)/\(pages.count)"
+            p.photo = true
+            p.ours = true
+            return p
+        }
+        m.photoIndex = min(max(Int((options["start"] as? NSNumber)?.doubleValue ?? 0), 0), pages.count - 1)
+        m.url = m.photos[m.photoIndex].url
+        m.mime = "image/jpeg"
+        m.ours = true
+        // The pages are kept as long as the session may show them.
+        m.prepare = Prepare { n in try pages.ready(n) }
+        return try start(row: row, device: d, m, kind: "doc", files: server, wake: wake)
+    }
+
+    /// Plays `m` on `d` for `row` and keeps the session; tells its states.
+    private func start(row: String, device d: Device, _ m: Media, kind: String, files server: FileServer,
+                       wake: (() throws -> Void)?) throws -> String {
+        let s = try play(d, m, wake: wake) { [weak self] s, v in
             guard let self else { return }
             // A session something newer replaced on this TV is no longer news, and its files stay for the new one.
             self.lock.lock()
@@ -296,6 +365,7 @@ public final class TVs {
                 self.onChange?()
             }
         }
+        s.kind = kind
         log("tv: \(d.name) plays \(kind) over \(d.kind.rawValue)")
         start(row, s)
         onChange?()

@@ -95,6 +95,12 @@ public enum AirPlayPlay {
 
     static func play(_ d: Device, _ m: Media, link: AirPlayLink, onState: StateSink?) throws -> TVSession {
         let f = link.features
+        if m.photo, Album.wanted(m) {
+            // Several pictures, a PDF's pages or a slideshow: mirrored as stills that turn (one `/photo` each would
+            // not tell where it is), as luch-win.
+            guard AirPlayDNS.has(f, AirPlayDNS.screenBit) else { throw AirPlayFail.other(noPhoto) }
+            return try AirPlayStill.run(d, album: m, coder: .pcm, link: link, relink: nil, onState: onState)
+        }
         if m.photo {
             let bytes = try fetch(m.url)
             if AirPlayDNS.has(f, AirPlayDNS.photo), bytes.starts(with: [0xff, 0xd8]) {
@@ -690,56 +696,10 @@ public enum AirPlayStill {
         return I420(w: w, h: h, data: out)
     }
 
-    static let again = 10.0
-
-    /// Shows `picture` on the TV `link` is paired with, until stopped.
+    /// Shows `picture` on the TV `link` is paired with, until stopped: I_PCM, as every decoder takes it.
     static func show(_ d: Device, link: AirPlayLink, picture: [UInt8], onState: StateSink?) throws -> TVSession {
-        let mirror = try AirPlayMirror.start(link, options: .init(size: (1920, 1080), audio: false, fps: 1))
-        let img: I420
-        do {
-            img = try decode(picture, into: mirror.size.0, mirror.size.1)
-        } catch {
-            mirror.stop()
-            throw error
-        }
-        let session = TVSession(device: d, onState: onState)
-        let wanted = Locked(false)
-        let ended = Locked<String?>(nil)
-        mirror.onKeyframe = { wanted.withLock { $0 = true } }
-        mirror.onEnd = { why in ended.withLock { $0 = why } }
-        session.tell.asked()
-        session.tell.tell("playing", pos: 0, dur: nil, rate: 0)
-        Thread.detachNewThread {
-            var idr: UInt32 = 0
-            var next = 0.0
-            let why: String = {
-                while true {
-                    if let e = ended.withLock({ $0 }) { return e == "gone" ? "gone" : "receiver" }
-                    if wanted.withLock({ let w = $0; $0 = false; return w }) || now() >= next {
-                        idr = (idr + 1) % 2
-                        mirror.video(Data(pcmIDR(img, idrID: idr)), key: true, ptsUS: hostMicros())
-                        next = now() + again
-                    }
-                    guard let (a, reply) = session.asks.take(until: now() + 0.2) else { continue }
-                    switch a {
-                    case .stop, .leave:
-                        mirror.stop()
-                        reply.send(.success(nil))
-                        if case .leave = a { return "replaced" }
-                        return "sender"
-                    case .cmd(let c) where c.do == "state":
-                        session.tell.asked()
-                        session.tell.tell("playing", pos: 0, dur: nil, rate: 0)
-                        reply.send(.success(nil))
-                    case .cmd:
-                        reply.send(.failure(TVError("a photo has nothing to play")))
-                    case .volume:
-                        reply.send(.failure(TVError("a photo has no sound")))
-                    }
-                }
-            }()
-            session.finish(why)
-        }
-        return session
+        var m = Media()
+        m.photo = true
+        return try run(d, album: m, coder: .pcm, link: link, relink: nil, onState: onState, load: { _ in picture })
     }
 }

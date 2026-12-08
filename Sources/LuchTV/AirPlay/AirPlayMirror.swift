@@ -14,6 +14,12 @@
 // 5. the sound as RTP to the device's data port with a sync each second (AirPlaySound);
 // 6. the end: `TEARDOWN` with an empty dictionary (an LG restarts its AirPlay service on one without a body).
 //
+// A device of the old way (XGIMI's projectors: no HomeKit pairing, FairPlay SAP) gets the same session on a link
+// FairPlay keyed (AirPlayLink.fairPlay, luch-win's screen.rs): the RTSP and the events plain, `ekey`, `eiv` and `et` 32
+// at the session's root, no `shk` in the sound's descriptor and no sound sent, `eiv` as the picture's `shiv`, the frames
+// under one AES-128-CTR keystream (FairPlay.Ctr). Luch sends it stills this way (AirPlayStill.showOldWay); its screen
+// is still macOS's to mirror.
+//
 // It is a MirrorLink, so LuchEngine's TVMirror feeds it from the same capture and VideoToolbox encoder as a Cast or
 // Miracast TV: H.264 at the device's canvas, HEVC only when asked (Settings) and the device takes it (feature 42).
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -61,7 +67,7 @@ public final class AirPlayMirror: MirrorLink, @unchecked Sendable {
         get { lock.withLock { end } }
         set { lock.withLock { end = newValue } }
     }
-    /// "paired" or "transient".
+    /// "paired", "transient", or the old way's "fairplay" ("fairplay+pairing").
     public let how: String
     public let canvasLabel: String
     let latency: AirPlayScreen.Latency
@@ -86,7 +92,7 @@ public final class AirPlayMirror: MirrorLink, @unchecked Sendable {
     private var end: ((String) -> Void)?
     private var ended: (reason: String, detail: String)?
     private var packer: AirPlayScreen.Packer
-    private var seal: AirPlayScreen.FrameSeal
+    private var seal: AirPlayScreen.Sealer
     private var lastTime: UInt64 = 0
     private var started = false
     private var soundOut: AirPlaySoundOut?
@@ -172,6 +178,8 @@ public final class AirPlayMirror: MirrorLink, @unchecked Sendable {
                 d["updateSessionRequest"] = false
                 d["combinedGetInfoWithControlSetup"] = true
             }
+            // The old way: our key, wrapped by FairPlay, at the root of the SETUP that makes the session.
+            if let f = link.fair { d.merge(f.root) { _, new in new } }
             return d
         }
         step(.offering)
@@ -210,8 +218,10 @@ public final class AirPlayMirror: MirrorLink, @unchecked Sendable {
             var d: [String: Any] = [
                 "type": 96, "streamConnectionID": Int(audioID), "ct": s.ct, "spf": AirPlayRTP.frames,
                 "sr": Int(AirPlayRTP.rate), "audioFormat": Int(s.format), "audioMode": "default", "usingScreen": true,
-                "latencyMin": latency.fixedAudio ? lead : 0, "latencyMax": lead, "redundantAudio": 2, "shk": Data(akey),
+                "latencyMin": latency.fixedAudio ? lead : 0, "latencyMax": lead, "redundantAudio": 2,
             ]
+            // The old way keys the sound with the session's key (`ekey`): no key of its own on the plain connection.
+            if link.fair == nil { d["shk"] = Data(akey) }
             if layoutS {
                 d["isMedia"] = false
                 d["supportsDynamicStreamID"] = true
@@ -250,7 +260,11 @@ public final class AirPlayMirror: MirrorLink, @unchecked Sendable {
         }
         var soundData: UDPSocket?
         var theirControl: SockAddr?
-        if o.audio, format != nil, let dp = port("streamConnectionTypeRTP", "dataPort") {
+        if link.fair != nil && o.audio {
+            // Its sound would go under AES-CBC (luch-win's screen.rs): not done here, macOS mirrors its screen.
+            log("airplay: \(t.name) is keyed the old way: the picture goes without sound")
+        }
+        if o.audio, link.fair == nil, format != nil, let dp = port("streamConnectionTypeRTP", "dataPort") {
             let s = try UDPSocket(host: local, tos: 48 << 2, interface: t.interface)
             try s.connect(SockAddr(host: c.peer.host, port: dp))
             soundData = s
@@ -263,13 +277,20 @@ public final class AirPlayMirror: MirrorLink, @unchecked Sendable {
             log("airplay: \(t.name) takes AAC sound only: the picture goes without sound")
         }
         // 5. The picture: its placeholders `shk` and `shiv` are the control keys' first bytes (nothing is keyed by
-        // them without FairPlay); its key comes from the pairing.
+        // them without FairPlay); its key comes from the pairing. The old way: `eiv` as `shiv`, no `shk` (it would
+        // show the key on the plain connection); the key comes from the session's.
         func ck(_ info: String) -> Data { Data(HAP.derive(salt: "Control-Salt", info: info, link.secret).prefix(16)) }
-        let video: [String: Any] = ["streams": [[
+        var vd: [String: Any] = [
             "type": 110, "streamConnectionID": Int(videoID), "latencyMs": latency.videoMs,
             "timestampInfo": ["SubSu", "BePxT", "AfPxT", "BefEn", "EmEnc"].map { ["name": $0] },
-            "shk": ck("Control-Write-Encryption-Key"), "shiv": ck("Control-Read-Encryption-Key"),
-        ] as [String: Any]]]
+        ]
+        if let f = link.fair {
+            vd["shiv"] = Data(f.eiv)
+        } else {
+            vd["shk"] = ck("Control-Write-Encryption-Key")
+            vd["shiv"] = ck("Control-Read-Encryption-Key")
+        }
+        let video: [String: Any] = ["streams": [vd]]
         r = try c.request("SETUP", videoURI, type: bplist, body: AirPlayRTSP.plist(video))
         guard r.code == 200 else { throw Self.refused(r.code, "the picture's SETUP", t) }
         let va = r.plist ?? [:]
@@ -316,7 +337,12 @@ public final class AirPlayMirror: MirrorLink, @unchecked Sendable {
         how = link.how
         canvasLabel = "\(canvas.width)x\(canvas.height)"
         packer = AirPlayScreen.Packer(codec: codec, size: size)
-        seal = AirPlayScreen.FrameSeal(key: AirPlayScreen.pictureKey(link.secret, streamID: videoID))
+        if let f = link.fair {
+            let (key, iv) = FairPlay.videoKeys(f.key, id: videoID)
+            seal = .fairPlay(FairPlay.Ctr(key: key, iv: iv))
+        } else {
+            seal = .pairing(AirPlayScreen.FrameSeal(key: AirPlayScreen.pictureKey(link.secret, streamID: videoID)))
+        }
         let fps = min(o.fps, max(canvas.maxFPS, 30))
         picture = MirrorPicture(codec: codec.mime, width: size.0, height: size.1, fps: fps,
                                 kbps: min(AirPlayMirror.kbps(size.0, size.1, fps), 20_000))
