@@ -6,6 +6,16 @@
 import Foundation
 
 public enum Plain {
+    /// The TV could not bring its screen up for a show, which waits there a minute (PROTOCOL.md 4, "When the screen
+    /// does not come up"): told instead of the receiver's `screen_not_shown`.
+    public static let screenNotShown = "The TV did not open the player. Open Luch on the TV and the show opens "
+        + "(it waits a minute). To have it open by itself: Luch's settings on the TV, \"Open shows by itself\"."
+    /// Nobody opened Luch on the TV within that minute: the TV's `stop` with reason `screen_not_shown`.
+    public static let nobodyOpened = "Nobody opened the show on the TV"
+    /// The same by hand, for the details: the package of the build on the TV.
+    public static let screenAdb = "adb shell appops set ru.toxblh.luch SYSTEM_ALERT_WINDOW allow "
+        + "(ru.toxblh.luch.dev for a development build)"
+
     /// In order: the first that matches wins.
     private static let kinds: [(String, NSRegularExpression)] = [
         // The person closed a picker or a dialog: nothing to tell them.
@@ -27,6 +37,8 @@ public enum Plain {
         ("screenOff", "no displays to capture"),
         // The TV's virtual screen did not come up: Extend/Mirror not answered, or Mirror chosen (Capture.swift).
         ("tvScreen", "the TV's screen did not come up"),
+        // The receiver's own screen did not come up for a show, which waits there (PROTOCOL.md 4).
+        ("screenNotShown", "screen_not_shown"),
         // macOS lets an app reach the TVs on the network only once the person allowed it (Privacy & Security ›
         // Local Network); until then Network.framework says "Network is down" (NWError 50, ENETDOWN).
         ("localNetwork", "NWError error 50\\b|network is down"),
@@ -49,6 +61,7 @@ public enum Plain {
         "update": "Luch on the TV is too old for this: update it.",
         "screenOff": "This Mac's screen is locked or asleep. Unlock it, then try again.",
         "tvScreen": "The TV's screen did not come up on this Mac. When macOS asks, choose Extend (not Mirror), then try again.",
+        "screenNotShown": screenNotShown,
         "localNetwork": "This Mac does not let Luch reach the TV. Open System Settings › Privacy & Security › Local Network, turn Luch on, then try again.",
         "unreachable": "The TV does not answer. Check that it is on and Luch is open on it, then try again.",
     ]
@@ -57,7 +70,7 @@ public enum Plain {
     /// refusal, a wrong code, a busy TV): told in the menu, never sent as error reports.
     public static let theirKinds: Set<String> = ["cancelled", "refused", "busy", "wrongCode", "codeDigits", "codeLate",
                                                  "already", "playingHere", "sleepOff", "sleepOld", "localNetwork",
-                                                 "screenOff"]
+                                                 "screenOff", "screenNotShown"]
 
     /// Whether a failure's text is of one of those kinds.
     public static func theirs(_ text: String) -> Bool { theirKinds.contains(kind(text)) }
@@ -84,6 +97,7 @@ public enum Plain {
         switch reason {
         case "menu", "switch", "quit", "SIGINT": return nil
         case "receiver stopped": return "Stopped on the TV"
+        case "screen_not_shown": return nobodyOpened
         default:
             if reason.hasPrefix("capture: ") {
                 return "Stopped: macOS ended the screen recording (\(reason.dropFirst("capture: ".count)))"
