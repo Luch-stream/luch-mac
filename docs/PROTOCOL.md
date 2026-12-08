@@ -575,13 +575,30 @@ receiver → {"t":"device","battery":N,"charging":B}    the battery now: after i
   change, in a session or not: `device` on every percent the battery moves and at once when the cable goes in or
   out, never for the battery broadcast's other news; no `battery` in it without a battery. In a session `stats`
   repeats them too (section 5): the last one heard of any of these wins.
-- *The short query.* When its menu, tray or popup opens, a sender asks every Luch TV it lists with the probe hello
+- *The short query.* When its menu, tray or popup opens, a sender asks the Luch TVs it lists with the probe hello
   of section 1b (`"probe":true`; the TV shows nothing, keeps nothing and runs no bench) on the plain port, or on the
-  TLS port with its pin for a paired TV, and reads the welcome. The connections go out together, each given
-  1.5 s for the welcome, then `bye`. The menu never waits for them: it opens with what the sender knew (its last
-  query, its discovery's welcome, a session's messages) and fills in each answer as it comes. A TV that does not
-  answer in time keeps its last values, and is not retried until the menu opens again. A connected sender (a
-  session) asks nothing: the pushes keep it current.
+  TLS port with its pin for a paired TV, and reads the welcome. Every hello of the query is a probe hello. The
+  connections go out together; each is given 1.5 s in all, connecting and the welcome together, then `bye`. The
+  menu never waits for them: it opens with what the sender knew (its last query, its discovery's welcome, a
+  session's messages) and fills in each answer as it comes; a sender whose list is asked for by a program (a
+  browser's popup, `luchctl list`) answers at once with what it knows and sends the answers after it as they come.
+- *Whom it asks* (luch-parity's `spec/levels.json`, `ask`, holds every sender to it). A TV is asked only when all of:
+  - this sender is not connected to it and not sending to it: a session's own messages keep it current;
+  - it speaks the probe: its last welcome carried `tls_port`, or its mDNS TXT `tls` (section 1a). One without
+    (older than 0.5) takes a probe hello for a real one, says "connected" and runs its bench: it is not asked, and
+    shows what discovery or a session told;
+  - it was not asked in the last 5 s, answered or not, so that a menu opened again and again, a mouse moving over a
+    tray icon or a program listing in a loop do not knock on a TV more than once in 5 s.
+- *What a later line changes.* The sender keeps each value it read until a good one replaces it: the volume's
+  `level`, `muted`, the `battery` and `charging`, each on its own. A field missing or of the wrong type (`level`
+  and `battery` numbers, `muted` and `charging` booleans) changes nothing, in a welcome as in a pushed line: a
+  welcome without `volume`, a `volume` with only `muted` (which changes the mute alone), a `device` whose `battery`
+  is not a number all keep what was there. Before anything was heard `muted` and `charging` are false; the volume
+  is shown only once a `level` was heard, the battery only once a `battery` was.
+- *A TV that does not answer.* A query that fails (no connection, or no welcome in its 1.5 s) leaves the values as
+  they are while they are less than 2 minutes old (from the last line that changed or confirmed any of them); a
+  failed query with older values clears them, and the TV shows nothing next to its name until it answers again.
+  It is not asked again before its 5 s are up.
 - *Other TVs.* A Google Cast TV: `volume.level` (0..1) and `volume.muted` of its `RECEIVER_STATUS`, from a
   `GET_STATUS` when the menu opens and from every status it sends in a cast. A DLNA renderer with
   RenderingControl: `GetVolume` (`CurrentVolume`, 0..100) and `GetMute` (`CurrentMute`, `1`/`true` is muted) of
@@ -589,10 +606,9 @@ receiver → {"t":"device","battery":N,"charging":B}    the battery now: after i
 - *How it reads,* the same text on every sender (luch-parity's `spec/levels.json` holds them to it). The volume: the
   level rounded to a whole percent (halves up) and held to 0..100, after 🔊, or after 🔇 when muted: `🔊 35%`,
   `🔇 35%`. The battery, only when `battery` is present: 🔌 when `charging`, else 🪫 at 20% or less, else 🔋:
-  `🔋 80%`, `🔌 80%`, `🪫 15%`. Both: volume first, ` · ` between: `🔊 35% · 🔋 80%`. A field of the wrong type is
-  read as absent (`level` a number, `muted` and `charging` booleans, a missing `muted` or `charging` false). The
-  battery is shown whatever "Watch the TV's heat and battery" says: that switch is for the heat badge and the
-  warnings (section 5).
+  `🔋 80%`, `🔌 80%`, `🪫 15%`. Both: volume first, ` · ` between: `🔊 35% · 🔋 80%`. Where the system has no 🪫
+  (U+1FAAB, Emoji 14: Android before 13, Windows 10) the low battery reads `🔋 15% !` instead. The battery is
+  shown whatever "Watch the TV's heat" says: that switch is for the heat badge and the warnings (section 5).
 
 ## 4f. The TV's own apps
 
@@ -1092,7 +1108,7 @@ The device counts as hot at 0.7 or higher, or at a thermal status of moderate or
 **Watching the device is opt-in.** The receiver reports the fields above to every sender (reporting costs nothing),
 but shows its heat badge (🔥 in a corner over the picture) only in a session whose `start` carried
 `"watch_device":true`. Missing or false means no badge, which is what older senders get. Senders keep it off unless
-their person turns on "Watch the TV's heat and battery", and with it off say nothing about the TV's heat, nor warn
+their person turns on "Watch the TV's heat", and with it off say nothing about the TV's heat, nor warn
 about its battery, in their menus and status lines (numbers in a details view or a command's raw stats are fine; the
 battery's level next to the TV's name is shown always, section 4e).
 
