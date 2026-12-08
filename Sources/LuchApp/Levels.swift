@@ -67,7 +67,7 @@ final class LevelsBoard: @unchecked Sendable {
 
     /// The row's title with its levels after it, small and grey: "Living room TV  🔊 35% · 🔋 80%".
     static func title(_ base: NSAttributedString, _ levels: TVLevels?) -> NSAttributedString {
-        guard let levels, !levels.isEmpty else { return base }
+        guard let levels, !levels.text.isEmpty else { return base }
         let s = NSMutableAttributedString(attributedString: base)
         s.append(NSAttributedString(string: "   " + levels.text, attributes: [
             .font: NSFont.menuFont(ofSize: NSFont.smallSystemFontSize),

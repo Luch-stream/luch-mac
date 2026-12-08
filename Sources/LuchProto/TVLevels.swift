@@ -20,10 +20,11 @@ public struct TVLevels: Equatable, Sendable {
         self.charging = charging
     }
 
-    /// Whether anything is known to show.
+    /// Whether nothing is known. A full battery alone is known but shows nothing: `text` is empty then.
     public var isEmpty: Bool { volume == nil && battery == nil }
 
-    /// `🔊 35% · 🔋 80%`: the volume first (🔇 when muted), the battery after (🔌 on power, 🪫 at 20% or less).
+    /// `🔊 35% · 🔋 80%`: the volume first (🔇 when muted), the battery after (🔌 on power, 🪫 at 20% or less), a
+    /// full one (100%) not at all.
     /// The Mac always has 🪫 (U+1FAAB).
     public var text: String { text(lowGlyph: true) }
 
@@ -32,7 +33,7 @@ public struct TVLevels: Equatable, Sendable {
     public func text(lowGlyph: Bool) -> String {
         var parts: [String] = []
         if let volume { parts.append("\(muted ? "🔇" : "🔊") \(volume)%") }
-        if let battery {
+        if let battery, battery < 100 {
             if charging {
                 parts.append("🔌 \(battery)%")
             } else if battery <= 20 {

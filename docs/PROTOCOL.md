@@ -563,7 +563,7 @@ receiver → {"t":"volume","level":N,"muted":B}         its music volume now: af
 out when it does not (some TVs keep the volume in the amplifier, out of Android's reach). Older receivers sent
 `"volume":null` then: read it as left out.
 
-**The TV's levels next to its name.** A sender shows each TV's volume, and its battery when it has one, in its menu
+**The TV's levels next to its name.** A sender shows each TV's volume, and its battery when it has one and it is not full, in its menu
 or list as soon as it opens, not only after its person changed something:
 
 ```
@@ -605,10 +605,12 @@ receiver → {"t":"device","battery":N,"charging":B}    the battery now: after i
   channel `Master`. Neither has a battery. A TV or way that tells nothing shows nothing.
 - *How it reads,* the same text on every sender (luch-parity's `spec/levels.json` holds them to it). The volume: the
   level rounded to a whole percent (halves up) and held to 0..100, after 🔊, or after 🔇 when muted: `🔊 35%`,
-  `🔇 35%`. The battery, only when `battery` is present: 🔌 when `charging`, else 🪫 at 20% or less, else 🔋:
+  `🔇 35%`. The battery, only when `battery` is present and below 100% (rounded and held to 0..100 as the
+  volume is; a full one, charging or not, shows nothing): 🔌 when `charging`, else 🪫 at 20% or less, else 🔋:
   `🔋 80%`, `🔌 80%`, `🪫 15%`. Both: volume first, ` · ` between: `🔊 35% · 🔋 80%`. Where the system has no 🪫
   (U+1FAAB, Emoji 14: Android before 13, Windows 10) the low battery reads `🔋 15% !` instead. The battery is
-  shown whatever "Watch the TV's heat" says: that switch is for the heat badge and the warnings (section 5).
+  shown below 100% whatever "Watch the TV's heat" says: that switch is for the heat badge and the warnings
+  (section 5).
 
 ## 4f. The TV's own apps
 
@@ -1110,7 +1112,7 @@ but shows its heat badge (🔥 in a corner over the picture) only in a session w
 `"watch_device":true`. Missing or false means no badge, which is what older senders get. Senders keep it off unless
 their person turns on "Watch the TV's heat", and with it off say nothing about the TV's heat, nor warn
 about its battery, in their menus and status lines (numbers in a details view or a command's raw stats are fine; the
-battery's level next to the TV's name is shown always, section 4e).
+battery's level next to the TV's name is shown whenever it is below 100%, section 4e).
 
 The receiver measures by itself after install, an app update or a firmware update, and at a sender's first hello
 when there is no result yet, but only while nothing plays (a video would lose its decoder); then it sends

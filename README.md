@@ -204,7 +204,8 @@ Watching them is off by default: **Settings › Watch the TV's Heat** (`luchctl 
 hot, the menu's line says `🔋 on battery` and `the TV is hot: lower the quality`, and the presets get a
 `drains the battery faster` note while the client runs on its own battery. The sender **shows** them and never
 lowers the quality behind the user's back. Off, nothing of it is shown; `luchctl stats` and the line's tooltip keep
-the numbers. The volume and battery next to each TV's name in the menu (`🔊 35% · 🔋 80%`) show either way.
+the numbers. The volume and battery next to each TV's name in the menu (`🔊 35% · 🔋 80%`) show either way;
+the battery only below 100%.
 
 Under it, **When the TV Is Hot** is Only Say So unless chosen otherwise: Lower the Bitrate (to 60%), Lower the Quality
 (one preset down), 30 Frames a Second, or the bitrate and 30 fps; with **Back When It Cools** the chosen settings
