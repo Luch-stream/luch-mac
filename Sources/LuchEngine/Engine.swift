@@ -643,12 +643,6 @@ public final class Engine: @unchecked Sendable {
         watcher?.stop()
         watcher = nil
         await capture?.stop()
-        // The session's sockets and its sound encoder go now, not whenever the engine itself does.
-        capture = nil
-        encoder = nil
-        videoTx = nil
-        audioTx = nil
-        audio = nil
         // Only once nothing captures it: this Mac's screen first, then the windows on the TV's go back to it.
         displayMirror = nil
         virtualScreen = nil

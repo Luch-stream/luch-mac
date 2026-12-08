@@ -132,7 +132,8 @@ public final class GroupSession: @unchecked Sendable {
     private var audio: OpusAudio?
     private var capture: ScreenCapture?
     private var timers: [DispatchSourceTimer] = []
-    private var clocks: [ClockResponder] = []
+    /// The clock responders on each member's sockets, by member.
+    private var clocks: [(part: Part, clock: ClockResponder)] = []
     private let wantIDR = Flag()
     private let needHead = Flag()
     private var lastAU: (data: Data, flags: PacketFlags, hostLat: UInt16)?
@@ -233,7 +234,14 @@ public final class GroupSession: @unchecked Sendable {
         timers.forEach { $0.cancel() }
         timers = []
         await capture?.stop()
-        clocks.forEach { $0.stop() }
+        // The responders' threads end and let their senders go; the senders themselves go with the group (other
+        // threads read a member's senders without the lock).
+        let done = locked(lock) { () -> [ClockResponder] in
+            let c = clocks.map(\.clock)
+            clocks = []
+            return c
+        }
+        done.forEach { $0.stop() }
         let speaker = locked(lock) { () -> GroupSpeaker? in
             running = false
             let speaker = self.speaker
@@ -518,7 +526,7 @@ public final class GroupSession: @unchecked Sendable {
             tx.startTimeline()
             let c = ClockResponder(on: tx, now: now)
             lock.lock()
-            clocks.append(c)
+            clocks.append((p, c))
             lock.unlock()
         }
     }
@@ -590,6 +598,13 @@ public final class GroupSession: @unchecked Sendable {
             return (p, !parts.contains(where: \.present))
         }
         guard let p = part else { return nil }
+        // Its clock responders (a thread on each of its sockets) end with it, not with the group.
+        let gone = locked(lock) { () -> [ClockResponder] in
+            let c = clocks.filter { $0.part === p }.map(\.clock)
+            clocks.removeAll { $0.part === p }
+            return c
+        }
+        gone.forEach { $0.stop() }
         await p.control?.send(.stop(StopPayload()))
         await p.control?.bye()
         log("group: \(p.receiver.name) removed")

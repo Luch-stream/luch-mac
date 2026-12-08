@@ -37,6 +37,11 @@ private final class SilentAudio: AudioSink, @unchecked Sendable {
         t.schedule(deadline: .now(), repeating: .microseconds(2667), leeway: .nanoseconds(0))
         let playout = self.playout, l = left, r = right
         t.setEventHandler { playout.render(frames: 128, left: l, right: r) }
+        // The buffers go once no handler can run any more.
+        t.setCancelHandler {
+            l.deallocate()
+            r.deallocate()
+        }
         t.resume()
         timer = t
         let reader = Thread { [weak self] in self?.readLoop() }
@@ -69,10 +74,6 @@ private final class SilentAudio: AudioSink, @unchecked Sendable {
         }
     }
 
-    deinit {
-        left.deallocate()
-        right.deallocate()
-    }
 }
 
 enum Usage {
