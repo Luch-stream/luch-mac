@@ -419,12 +419,17 @@ public final class CastSession: @unchecked Sendable {
         // A new episode is the answer to the receiver's media_go.
         if t == MessageType.media.rawValue { lock.withLock { endGo() } }
         await ctl.drain()
-        lock.withLock {
+        // A show still waiting for the TV's screen is replaced: its wait (and the waiting state said for it) ends.
+        let endedWait = lock.withLock { () -> Bool in
+            let ended = waitingFor != nil
+            if ended, stateIsOurs, lastState?.state == "waiting" { lastState = nil }
             stopped = false
             waitingFor = nil
             readied = false
             showNumber += 1
+            return ended
         }
+        if endedWait { onWait?(.shown) }
         await ctl.send(msg)
         guard let r = await ctl.waitFor(["media_ready", "photo_ready", "doc_ready", "app_opened", "error"],
                                         timeout: t == MessageType.media.rawValue ? Self.mediaReadyWait : Self.firstAnswer) else {

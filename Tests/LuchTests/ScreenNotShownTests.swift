@@ -177,6 +177,30 @@ final class ScreenNotShownTests: XCTestCase {
         wait("the late photo_ready ends the wait") { session.waiting == nil }
     }
 
+    /// Another show sent while one waits for the TV's screen ends that wait: its note goes and the waiting state is
+    /// no longer said, though the new one's ready finds no wait to end.
+    func testANewShowEndsTheWaitOfTheOneBefore() throws {
+        let tv = HiddenScreenReceiver { t in
+            t == "media" ? [["t": "error", "code": "screen_not_shown", "for": t]] : [["t": "photo_ready"]]
+        }
+        let session = try runBlocking { try await CastSession.open(tv.receiver) }
+        let files = try files()
+        defer { files.stop() }
+        var waits: [ScreenWait] = []
+        let waitsLock = NSLock()
+        session.onWait = { w in waitsLock.withLock { waits.append(w) } }
+        _ = try runBlocking { try await session.cast([self.video()], options: CastOptions(json: [:]), server: files) }
+        XCTAssertEqual(session.state?.state, "waiting")
+        let photo = FileManager.default.temporaryDirectory.appendingPathComponent("luch-\(UUID().uuidString).jpg")
+        FileManager.default.createFile(atPath: photo.path, contents: Data([0xff, 0xd8, 0xff, 0xd9]))
+        let kind = try runBlocking { try await session.cast([photo.path], options: CastOptions(json: [:]), server: files) }
+        XCTAssertEqual(kind, "photo")
+        XCTAssertNil(session.waiting)
+        XCTAssertNil(session.state, "the media's waiting state went with it")
+        XCTAssertNil(session.stateForBrowser)
+        XCTAssertEqual(waitsLock.withLock { waits }, [.waiting("media"), .shown])
+    }
+
     /// The local API: the cast answers ok with the note, and media_state says the TV waits; after the TV's stop it
     /// says why it ended, so luchctl's browser host passes the reason on to the extension.
     func testTheLocalAPISaysTheWaitAndWhyItEnded() throws {
