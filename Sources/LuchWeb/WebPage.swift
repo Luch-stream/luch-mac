@@ -292,9 +292,9 @@ class Playout {
   // A copy of an earlier frame from a later packet (PROTOCOL.md 4), back µs behind it: in the frame's place unless
   // that is here or its time has gone. Not measured as jitter: it was meant to come late.
   // With copies sent (redWait: the nearest one's distance), whether frame seq may still come as a copy: the packet
-  // carrying it has not come, nor any after it (LuchPlayout's copyToCome). With a few ms of jitter the packets behind
-  // a lost frame are here before its turn, its copy a few ms after. Waited for no longer than the copy's distance and
-  // maxWait: a carrier lost too, or a network gone quiet, ends in a concealment.
+  // carrying it has not come, nor any after it (luch-recv's playout.rs, copy_to_come). With a few ms of jitter the
+  // packets behind a lost frame are here before its turn, its copy a few ms after. Waited for no longer than the copy's
+  // distance and maxWait: a carrier lost too, or a network gone quiet, ends in a concealment.
   copyToCome(seq) {
     if (!this.redWait || this.concealed * 1e6 / 48000 >= this.redWait + this.maxWait) return false;
     const carrier = seq + Math.max(1, Math.round(this.redWait / (this.packet * 1e6 / 48000)));
