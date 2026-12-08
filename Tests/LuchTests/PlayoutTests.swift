@@ -168,6 +168,44 @@ final class PlayoutTests: XCTestCase {
         check(pcm) { _, st in XCTAssertEqual(st.repaired, 0, "PCM carries no copies") }
     }
 
+    /// A network that starts losing while the sound plays, with 4 to 5 ms of jitter (luch-recv's
+    /// `a_copy_on_its_way_is_waited_for_when_losses_begin`): the frames right behind a lost one are here before its
+    /// turn, its copy (two packets later) a few ms after. The target grows by the copy's wait at once, the sound
+    /// follows it slowly; meanwhile the copy is waited for (stretched), not given up for a concealment and then
+    /// thrown away as late.
+    func testACopyOnItsWayIsWaitedForWhenLossesBegin() {
+        for jitter in [4.0, 5.0] {
+            var s = Scenario(name: "3 % lost from 5 s, jitter up to \(jitter) ms, copies", seconds: 8, loss: 0.03)
+            s.lossFrom = 5
+            s.jitterMaxMs = jitter
+            s.red = true
+            let packets = Sim.packets(s)
+            let arrivals = Sim.network(packets, s)
+            let came = Set(arrivals.map(\.0.seq))
+            // Lost before the stats are read (at `seconds`, a frame and the wait before the last sent are played).
+            let lostSeqs = packets.filter { !$0.config && !came.contains($0.seq) && $0.sent < s.seconds - 0.05 }
+                .map(\.seq)
+            let lost = lostSeqs.count
+            // Those whose nearest copy (two packets on, for 5 ms frames) came: each is to be played from it.
+            let recoverable = lostSeqs.filter { came.contains($0 &+ 2) }.count
+            let receiver = PlayoutReceiver(s)
+            if ProcessInfo.processInfo.environment["LUCH_SIM_TRACE"] != nil { receiver.playout.trace = { note($0) } }
+            let r = Sim.run(s, receiver, playout: receiver.playout, arrivals: arrivals)
+            let st = r.stats ?? Playout.Stats()
+            let name = "\(s.name): \(lost) lost (\(recoverable) with the nearest copy here), repaired \(st.repaired), plc \(st.plc), stretched \(st.stretched), " +
+                "late \(st.late), \(r.line)"
+            note(name)
+            XCTAssertGreaterThan(lost, 10, name)
+            XCTAssertGreaterThanOrEqual(st.repaired * 10, lost * 8, name)
+            XCTAssertGreaterThanOrEqual(st.repaired, recoverable, "a copy that came was played: \(name)")
+            XCTAssertEqual(st.underruns, 0, name)
+            XCTAssertEqual(st.resyncs, 0, name)
+            XCTAssertLessThan(r.latencyP99Ms, 30, name)
+            XCTAssertEqual(r.clicks.count, 0, name)
+            XCTAssertEqual(r.softGaps, r.gaps.count, name)
+        }
+    }
+
     /// Copies on a network that loses nothing change nothing: no gap, so no copy is played and the target never
     /// waits for one; what is heard is what plain Opus plays over the same arrivals, to the sample. (A sound check
     /// on a Mac once showed more concealment with copies: its sender's timer, not the copies; see the next test.)

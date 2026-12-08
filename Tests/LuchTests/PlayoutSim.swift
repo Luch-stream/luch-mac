@@ -39,9 +39,13 @@ struct Scenario {
     var seconds = 30.0
     var senderPpm = 0.0
     var loss = 0.0
+    /// Lost only from this many seconds in: a network that starts losing while the sound plays.
+    var lossFrom = 0.0
     /// Network delay on top of 1 ms, ms.
     var jitterMean = 0.0
     var jitterSd = 0.0
+    /// More delay on top, ms: up to this, uniform cubed (most packets much less), as luch-recv's `Net::jitter_us` × 4.
+    var jitterMaxMs = 0.0
     /// Each packet swapped with the next this often.
     var swaps = 0.0
     /// Outages: packets sent in them all come at their end.
@@ -224,8 +228,9 @@ enum Sim {
             + (s.wifi.map { Self.wifi(seconds: s.seconds, seed: $0) } ?? [])).sorted { $0.from < $1.from }
         var burst = 0
         for p in packets {
-            if !p.config, rng.uniform() < s.loss { continue }
+            if !p.config, p.sent >= s.lossFrom, rng.uniform() < s.loss { continue }
             var at = p.sent + 0.001 + rng.pareto(mean: s.jitterMean, sd: s.jitterSd) / 1000
+            if s.jitterMaxMs > 0 { at += s.jitterMaxMs * pow(rng.uniform(), 3) / 1000 }
             for b in s.bursts where p.sent >= b.at && p.sent < b.at + b.length {
                 at = max(at, b.at + b.length + 0.00005 * Double(p.seq % 64))
             }
