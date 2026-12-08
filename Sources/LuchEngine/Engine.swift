@@ -460,11 +460,11 @@ public final class Engine: @unchecked Sendable {
             }
         }
 
-        var start = StartPayload(mode: "mirror")
         // No "operating_rate": on a Horizon 20 Pro (MediaTek) it made the picture ~100 ms later than luchd's,
         // which does not send it (measured with the latency lab: 10-11 refreshes against 4).
-        start.video = StartVideoPayload(codec: plan.codec.rawValue, width: plan.width, height: plan.height,
-                                        fps: plan.fps, operating_rate: options.operatingRate ? true : nil)
+        let video = StartVideoPayload(codec: plan.codec.rawValue, width: plan.width, height: plan.height,
+                                      fps: plan.fps, operating_rate: options.operatingRate ? true : nil)
+        var audioBlock: StartAudioPayload?
         // Raw PCM for a receiver without an Opus decoder or by the person's choice, in frames of at most 5 ms (one
         // datagram each).
         let codec = soundCodec(caps)
@@ -472,10 +472,9 @@ public final class Engine: @unchecked Sendable {
         let frameMs = pcm ? min(options.audioFrameMs, 5) : options.audioFrameMs
         if plan.audio, let audio = options.audioMode.startBlock(limits: caps.limits, frameMs: frameMs,
                                                                 codec: codec ?? OpusAudio.opusCodec) {
-            start.audio = audio
+            audioBlock = audio
         }
-        // Sent only when asked for: the receiver keeps a badge fresh for it (PROTOCOL.md 5).
-        if options.watchDevice { start.watch_device = true }
+        let start = StartMessage.make(video: video, audio: audioBlock, watchDevice: options.watchDevice)
         let ready = try await startWhenAllowed(ctl, .start(start))
         guard let videoPort = ready.video_port.map({ UInt16(truncatingIfNeeded: $0) }), videoPort > 0 else {
             throw EngineError.noReady
@@ -543,9 +542,9 @@ public final class Engine: @unchecked Sendable {
         guard caps.modes.contains("audio"), let codec = soundCodec(caps) else { throw EngineError.noSoundOnly }
         let pcm = codec == OpusAudio.pcmCodec
         let frameMs = pcm ? min(options.audioFrameMs, 5) : options.audioFrameMs
-        var start = StartPayload(audio: StartAudioPayload(codec: codec, rate: 48_000, channels: 2, frame_ms: frameMs),
-                                 mode: "audio")
-        if options.watchDevice { start.watch_device = true }
+        let start = StartMessage.make(video: nil, audio: StartAudioPayload(codec: codec, rate: 48_000, channels: 2,
+                                                                           frame_ms: Double(frameMs)),
+                                      watchDevice: options.watchDevice)
         let ready = try await startWhenAllowed(ctl, .start(start))
         guard let port = ready.audio_port.map({ UInt16(truncatingIfNeeded: $0) }), port > 0 else {
             throw EngineError.noReady

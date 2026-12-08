@@ -58,7 +58,7 @@ final class SchemaTests: XCTestCase {
 
     /// Every field of every example has its place in the model: nothing is left over in `extra`, at any level.
     func testEveryExampleReadsIntoTheModelWithNothingLeftOver() throws {
-        for m in Self.messages where m != "start" {
+        for m in Self.messages {
             for (name, example) in try files("examples", m) {
                 let msg = try JSONDecoder().decode(Message.self, from: JSONEncoder().encode(example))
                 let left: [String]
@@ -67,11 +67,56 @@ final class SchemaTests: XCTestCase {
                 case let .hello(h): left = h.extra.keys.sorted()
                 case let .display(d): left = d.extra.keys.sorted()
                 case let .error(e): left = e.extra.keys.sorted()
+                case let .start(s):
+                    left = s.extra.keys.sorted() + (s.video?.extra.keys.map { "video.\($0)" } ?? [])
+                        + (s.audio?.extra.keys.map { "audio.\($0)" } ?? [])
+                        + (s.group?.extra.keys.map { "group.\($0)" } ?? [])
                 default: left = ["not read as \(m)"]
                 }
                 XCTAssertEqual(left, [], "examples/\(m)/\(name)")
             }
         }
+    }
+
+    /// The `start` this Mac sends (StartMessage, as Engine and Group build it): mirroring with and without sound,
+    /// sound only in Opus and in PCM, a group's member of each role. A field the schema does not have fails here.
+    func testTheStartsThisMacSendsAreTheSchemas() throws {
+        let v = try SchemaValidator()
+        let video = StartVideoPayload(codec: "video/hevc", width: 3840, height: 2160, fps: 60, operating_rate: true)
+        let opus = AudioMode.on.startBlock(limits: [], frameMs: 20)
+        let synced = AudioMode.sync.startBlock(limits: [], frameMs: 5, codec: "audio/pcm")
+        let group = StartGroup(id: "g1", timeline: 7, role: "both", mode: "watch", tolerance_ms: 20, offset_ms: -3.5)
+        let starts = [
+            StartMessage.make(video: video, audio: opus, watchDevice: true),
+            StartMessage.make(video: video, audio: nil, watchDevice: false),
+            StartMessage.make(video: nil, audio: opus, watchDevice: false),
+            StartMessage.make(video: nil, audio: synced, watchDevice: true),
+            StartMessage.make(video: video, audio: opus, group: group, watchDevice: false),
+            StartMessage.make(video: nil, audio: opus, group: group, watchDevice: false),
+        ]
+        for s in starts {
+            let wire = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(Message.start(s)))
+            XCTAssertEqual(v.errors("start", wire), [], "\(wire)")
+        }
+        var colored = StartMessage.make(video: video, audio: opus, watchDevice: false)
+        colored.video?.extra["color"] = .string("bt2020")
+        let wire = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(Message.start(colored)))
+        XCTAssertFalse(v.errors("start", wire).isEmpty, "a field start.json does not have is refused")
+    }
+
+    /// `hw.video` reads decoder by decoder, as luch-proto's msg does: one entry of the wrong type is left out and the
+    /// others still count; a list such as `modes` keeps its good entries.
+    func testAWrongDecoderEntryLeavesTheOthers() throws {
+        let raw = #"{"t":"welcome","v":1,"id":"x","name":"TV","hw":{"video":{"video/avc":true,"#
+            + #""video/hevc":{"max":"3840x2160","2160p60":true}},"display":{"current":"1920x1080@60","#
+            + #""modes":["3840x2160@60",5,"1920x1080@60"]}}}"#
+        guard case let .welcome(w) = try JSONDecoder().decode(Message.self, from: Data(raw.utf8)) else {
+            return XCTFail("not a welcome")
+        }
+        XCTAssertNil(w.hw?.video?["video/avc"])
+        XCTAssertEqual(w.hw?.video?["video/hevc"]?.p2160_60, true)
+        XCTAssertEqual(w.hw?.display?.modes, ["3840x2160@60", "1920x1080@60"])
+        XCTAssertEqual(ReceiverCaps(welcome: .welcome(w))?.cap(.hevc)?.uhd60, true)
     }
 
     private static func leftOver(_ w: WelcomePayload) -> [String] {

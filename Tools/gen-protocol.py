@@ -31,8 +31,6 @@ OVERRIDES = {
     ("logs", "part"): "Int",
     ("logs", "parts"): "Int",
     ("hello", "want"): "[String]",
-    ("start", "video"): "StartVideo",
-    ("start", "audio"): "StartAudio",
     # The mode the screen really shows (PROTOCOL.md 4a, 5), as `current`.
     ("display", "output"): "String",
     # `n` is the ping counter, but the pairing nonce on pair_open (luchd/src/pair.rs: as_str + unhex).
@@ -109,23 +107,20 @@ OVERRIDES = {
 # these messages (start has rate only inside audio; media_state has no audio; reports no top-level
 # audio; error no pages). See docs/PROTOCOL-LIVE.md.
 REMOVE_FIELDS = {
-    # Only inside `video` and `audio` (protocol/schema/start.json); PROTOCOL.md's example lines put them nearby.
-    "start": {"rate", "channels", "codec", "fps", "frame_ms", "height", "width", "sync"},
     "media_state": {"audio", "sub"},
     "reports": {"audio"},
     "error": {"pages"},
 }
 
 # Fields luchd and the Android receiver send that PROTOCOL.md's examples do not show.
-# The nested blocks of `stats` (PROTOCOL.md 4k, "Stats") and of `start` (its `group`, 4k) are spelled out in prose
-# rather than in the message examples, so they are named here.
+# The nested blocks of `stats` (PROTOCOL.md 4k, "Stats") are spelled out in prose rather than in the message
+# examples, so they are named here.
 EXTRA_FIELDS = {
     "ready": {"codec": "String"},
     # `stats` carries the device's state too, event-driven (PROTOCOL.md 5).
     "stats": {"thermal_headroom": "Double", "need_ms": "Double", "sync_err_ms": "Double",
               "clock": "StatsClock", "out": "StatsOut", "battery": "Int", "charging": "Bool",
               "thermal": "String", "power_save": "Bool", "interactive": "Bool"},
-    "start": {"group": "StartGroup", "watch_device": "Bool"},
     # The sender's own "it stopped" state carries why (CastSession, the TVs): receivers send `stop.reason`, not this.
     "media_state": {"reason": "String"},
 }
@@ -145,9 +140,6 @@ STRUCTS = {
                    ("count", "Int"), ("what", "String"), ("thread", "String"), ("stack", "String"),
                    ("details", "ReportDetails"), ("app", "String"), ("android", "String"),
                    ("sdk", "Int"), ("device", "String"), ("hardware", "String"), ("signature", "String")],
-    # `start.group`, the block a receiver of a group plays by (PROTOCOL.md 4k).
-    "StartGroup": [("id", "String"), ("timeline", "Int"), ("role", "String"), ("mode", "String"),
-                   ("tolerance_ms", "Double"), ("offset_ms", "Double")],
     # What a receiver of a group reports in its `stats` (PROTOCOL.md 4k, "Stats").
     "StatsClock": [("err_us", "Double")],
     "StatsOut": [("audio_ms", "Double"), ("video_ms", "Double"), ("video_pts_ms", "Double"),
@@ -160,7 +152,7 @@ TYPE_REF = {
     "MediaSel": "MediaSel?", "PhotoItem": "[PhotoItem]?", "ReportDetails": "ReportDetails?",
     "ReportItem": "[ReportItem]?", "[String]": "[String]?", "[Int]": "[Int]?",
     "[Double]": "[Double]?", "[String: String]": "[String: String]?",
-    "StartGroup": "StartGroup?", "StatsClock": "StatsClock?", "StatsOut": "StatsOut?",
+    "StatsClock": "StatsClock?", "StatsOut": "StatsOut?",
     "Hardware": "Hardware?", "Bench": "Bench?", "Limits": "Limits?", "WelcomeSync": "WelcomeSync?",
     "VolumePayload": "VolumePayload?",
 }
@@ -177,7 +169,7 @@ ENC_REF = {
     "[Int]": ".array(v.map { .int($0) })",
     "[Double]": ".array(v.map { .double($0) })",
     "[String: String]": ".object(v.mapValues { .string($0) })",
-    "StartGroup": ".object(v.dictionary)", "StatsClock": ".object(v.dictionary)",
+    "StatsClock": ".object(v.dictionary)",
     "StatsOut": ".object(v.dictionary)", "Hardware": ".object(v.dictionary)", "Bench": ".object(v.dictionary)",
     "Limits": ".object(v.dictionary)", "WelcomeSync": ".object(v.dictionary)",
     "VolumePayload": ".object(v.dictionary)",
@@ -188,7 +180,7 @@ DEC_REF = {
     "MediaSel": "MediaSel", "PhotoItem": "[PhotoItem]", "ReportDetails": "ReportDetails",
     "ReportItem": "[ReportItem]", "[String]": "[String]", "[Int]": "[Int]",
     "[Double]": "[Double]", "[String: String]": "[String: String]",
-    "StartGroup": "StartGroup", "StatsClock": "StatsClock", "StatsOut": "StatsOut",
+    "StatsClock": "StatsClock", "StatsOut": "StatsOut",
     "Hardware": "Hardware", "Bench": "Bench", "Limits": "Limits", "WelcomeSync": "WelcomeSync",
     "VolumePayload": "VolumePayload",
 }
@@ -203,8 +195,6 @@ STYPE = {
     "[?]": "[JSONValue]?",
     "Object": "[String: JSONValue]?",
     "[String]": "[String]?",
-    "StartVideo": "StartVideoPayload?",
-    "StartAudio": "StartAudioPayload?",
 }
 STYPE.update(TYPE_REF)
 
@@ -216,14 +206,10 @@ ENCODE = {
     "[?]": ".array(v)",
     "Object": ".object(v)",
     "[String]": ".array(v.map { .string($0) })",
-    "StartVideo": ".object(v.dictionary)",
-    "StartAudio": ".object(v.dictionary)",
 }
 ENCODE.update(ENC_REF)
 
 DECODE_TYPE = {
-    "StartVideo": "StartVideoPayload",
-    "StartAudio": "StartAudioPayload",
     "[String]": "[String]",
     "[?]": "[JSONValue]",
     "Object": "[String: JSONValue]",
@@ -236,13 +222,15 @@ DECODE_TYPE.update(DEC_REF)
 
 SCHEMA_DIR = "protocol/schema"
 # Messages whose fields and types come from protocol/schema.
-SCHEMA_MESSAGES = ["welcome", "hello", "display", "error"]
+SCHEMA_MESSAGES = ["welcome", "hello", "display", "error", "start"]
 # The Swift name of each object the schemas name (their `title`): the names this model had before the schemas.
 SWIFT_TYPES = {
     "Hardware": "Hardware", "Display": "HardwareDisplay", "Device": "HardwareDevice", "VideoDecoder": "VideoDecoder",
     "Bench": "Bench", "BenchResult": "BenchResult", "Limits": "Limits", "WelcomeSync": "WelcomeSync",
     # The same block a `volume` message answers with (PROTOCOL.md 4d): that message's payload.
     "Volume": "VolumePayload",
+    # `start`'s blocks (PROTOCOL.md 4, 4k).
+    "StartVideo": "StartVideoPayload", "StartAudio": "StartAudioPayload", "StartGroup": "StartGroup",
 }
 # Already generated as a message's payload.
 NOT_EMITTED = {"VolumePayload"}
@@ -340,6 +328,16 @@ def encode_expr(t):
     return ".object(v.dictionary)"
 
 
+def decode_expr(j, t):
+    """How field `j` of Swift type `t` reads from the object `d`: leniently, as luch-proto's msg does. A map or a list
+    reads entry by entry (an entry of the wrong type is left out, the others kept), anything else whole."""
+    if t.startswith("[String: "):
+        return f'd["{j}"]?.object?.compactMapValues {{ $0.decode({t[len("[String: "):-1]}.self) }}'
+    if t.startswith("["):
+        return f'd["{j}"]?.array?.compactMap {{ $0.decode({t[1:-1]}.self) }}'
+    return f'd["{j}"]?.decode({t}.self)'
+
+
 def emit_schema_struct(name, spec, doc, payload=False):
     fields, results = spec
     out = [f"/// {doc}", f"public struct {name}: Codable, Sendable, Equatable {{"]
@@ -385,7 +383,7 @@ def emit_schema_struct(name, spec, doc, payload=False):
         if legacy:
             out.append(f'        self.{nm(sw)} = d["{j}"].flatMap {{ v -> {t}? in {legacy} }}')
         else:
-            out.append(f'        self.{nm(sw)} = d["{j}"]?.decode({t}.self)')
+            out.append(f'        self.{nm(sw)} = {decode_expr(j, t)}')
     out.append("    }")
     out.append("    public func encode(to encoder: Encoder) throws {")
     out.append("        var c = encoder.singleValueContainer()")
@@ -536,103 +534,6 @@ public enum MessageType: String, Codable, Sendable, CaseIterable {''']
 public struct UnknownMessage: Codable, Sendable, Equatable {
     public let fields: [String: JSONValue]
     public init(fields: [String: JSONValue]) { self.fields = fields }
-}
-
-/// The `video` object of `start` (PROTOCOL.md 4): the codec and the picture the sender picked.
-/// Same shape as `luch-proto`'s `Video` (codec as in `decoders`: "video/hevc", "video/avc").
-public struct StartVideoPayload: Codable, Sendable, Equatable {
-    public var codec: String?
-    public var width: Int?
-    public var height: Int?
-    public var fps: Int?
-    /// The receiver's decoder asked to run flat out (an experiment of the receiver's).
-    public var operating_rate: Bool?
-    public var extra: [String: JSONValue] = [:]
-
-    public init(codec: String? = nil, width: Int? = nil, height: Int? = nil, fps: Int? = nil,
-                operating_rate: Bool? = nil) {
-        self.codec = codec
-        self.width = width
-        self.height = height
-        self.fps = fps
-        self.operating_rate = operating_rate
-    }
-
-    private static let known: Set<String> = ["codec", "width", "height", "fps", "operating_rate"]
-
-    public var dictionary: [String: JSONValue] {
-        var d = extra
-        if let codec { d["codec"] = .string(codec) }
-        if let width { d["width"] = .int(width) }
-        if let height { d["height"] = .int(height) }
-        if let fps { d["fps"] = .int(fps) }
-        if let operating_rate { d["operating_rate"] = .bool(operating_rate) }
-        return d
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.singleValueContainer()
-        let d = try c.decode([String: JSONValue].self)
-        extra = d.filter { !Self.known.contains($0.key) }
-        codec = d["codec"]?.string
-        width = d["width"]?.decode(Int.self)
-        height = d["height"]?.decode(Int.self)
-        fps = d["fps"]?.decode(Int.self)
-        operating_rate = d["operating_rate"]?.decode(Bool.self)
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.singleValueContainer()
-        try c.encode(dictionary)
-    }
-}
-
-/// The `audio` object of `start` (PROTOCOL.md 4): Opus, 48 kHz, the sender's frame.
-public struct StartAudioPayload: Codable, Sendable, Equatable {
-    public var codec: String?
-    public var rate: Int?
-    public var channels: Int?
-    public var frame_ms: Int?
-    /// The receiver holds each picture back to match its sound (PROTOCOL.md 4, "Audio modes").
-    public var sync: Bool?
-    public var extra: [String: JSONValue] = [:]
-
-    public init(codec: String? = nil, rate: Int? = nil, channels: Int? = nil, frame_ms: Int? = nil,
-                sync: Bool? = nil) {
-        self.codec = codec
-        self.rate = rate
-        self.channels = channels
-        self.frame_ms = frame_ms
-        self.sync = sync
-    }
-
-    private static let known: Set<String> = ["codec", "rate", "channels", "frame_ms", "sync"]
-
-    public var dictionary: [String: JSONValue] {
-        var d = extra
-        if let codec { d["codec"] = .string(codec) }
-        if let rate { d["rate"] = .int(rate) }
-        if let channels { d["channels"] = .int(channels) }
-        if let frame_ms { d["frame_ms"] = .int(frame_ms) }
-        if let sync { d["sync"] = .bool(sync) }
-        return d
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.singleValueContainer()
-        let d = try c.decode([String: JSONValue].self)
-        extra = d.filter { !Self.known.contains($0.key) }
-        codec = d["codec"]?.string
-        rate = d["rate"]?.decode(Int.self)
-        channels = d["channels"]?.decode(Int.self)
-        frame_ms = d["frame_ms"]?.decode(Int.self)
-        sync = d["sync"]?.decode(Bool.self)
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.singleValueContainer()
-        try c.encode(dictionary)
-    }
 }
 
 /// One message of the protocol: every type has its own payload struct.

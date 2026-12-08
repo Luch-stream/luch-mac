@@ -34,7 +34,7 @@ public enum AudioMode: String, CaseIterable {
         case .on: sync = false
         case .auto: sync = limits.contains("audio_lag")
         }
-        return StartAudioPayload(codec: codec, rate: 48_000, channels: 2, frame_ms: frameMs, sync: sync ? true : nil)
+        return StartAudioPayload(codec: codec, rate: 48_000, channels: 2, frame_ms: Double(frameMs), sync: sync ? true : nil)
     }
 }
 

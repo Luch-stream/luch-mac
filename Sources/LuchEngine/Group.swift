@@ -472,22 +472,20 @@ public final class GroupSession: @unchecked Sendable {
     /// Member `k`'s start, the streams of its role and the group, and its senders once it is ready.
     private func start(_ p: Part, _ k: Int) async throws {
         guard let ctl = p.control, let caps = p.caps else { return }
-        var start = StartPayload(mode: "audio")
-        if p.role.video, let plan {
-            start.mode = "mirror"
-            start.video = StartVideoPayload(codec: plan.codec.rawValue, width: plan.width, height: plan.height,
-                                            fps: plan.fps)
-        }
+        let video = p.role.video ? plan.map {
+            StartVideoPayload(codec: $0.codec.rawValue, width: $0.width, height: $0.height, fps: $0.fps)
+        } : nil
         // The first member's sound is its own choice (luchd: the mirroring target's); the others' plays as it comes.
         let audioMode = k == 0 && !soundOnly ? store.audioMode(p.receiver.id) : .on
         let wantsSound = (soundOnly || options.audio) && sound.map(caps.audio.contains) == true
         let frameMs = sound == OpusAudio.pcmCodec ? min(options.audioFrameMs, 5) : options.audioFrameMs
         let audioBlock = wantsSound
             ? audioMode.startBlock(limits: caps.limits, frameMs: frameMs, codec: sound ?? OpusAudio.opusCodec) : nil
-        if p.role.audio, let audioBlock { start.audio = audioBlock }
-        start.group = StartGroup(id: id, timeline: Int(timeline), role: p.role.rawValue, mode: mode.wire,
-                                        tolerance_ms: Self.toleranceMs, offset_ms: p.offset.ms)
-        if options.watchDevice { start.watch_device = true }
+        let start = StartMessage.make(
+            video: video, audio: p.role.audio ? audioBlock : nil,
+            group: StartGroup(id: id, timeline: Int(timeline), role: p.role.rawValue, mode: mode.wire,
+                              tolerance_ms: Self.toleranceMs, offset_ms: p.offset.ms),
+            watchDevice: options.watchDevice)
         let ready = try await startWhenAllowed(ctl, .start(start), name: p.receiver.name)
         let r = p.receiver
         // Each member's media sealed with the key of its own ready (PROTOCOL.md 4).

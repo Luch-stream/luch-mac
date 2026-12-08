@@ -68,103 +68,6 @@ public struct UnknownMessage: Codable, Sendable, Equatable {
     public init(fields: [String: JSONValue]) { self.fields = fields }
 }
 
-/// The `video` object of `start` (PROTOCOL.md 4): the codec and the picture the sender picked.
-/// Same shape as `luch-proto`'s `Video` (codec as in `decoders`: "video/hevc", "video/avc").
-public struct StartVideoPayload: Codable, Sendable, Equatable {
-    public var codec: String?
-    public var width: Int?
-    public var height: Int?
-    public var fps: Int?
-    /// The receiver's decoder asked to run flat out (an experiment of the receiver's).
-    public var operating_rate: Bool?
-    public var extra: [String: JSONValue] = [:]
-
-    public init(codec: String? = nil, width: Int? = nil, height: Int? = nil, fps: Int? = nil,
-                operating_rate: Bool? = nil) {
-        self.codec = codec
-        self.width = width
-        self.height = height
-        self.fps = fps
-        self.operating_rate = operating_rate
-    }
-
-    private static let known: Set<String> = ["codec", "width", "height", "fps", "operating_rate"]
-
-    public var dictionary: [String: JSONValue] {
-        var d = extra
-        if let codec { d["codec"] = .string(codec) }
-        if let width { d["width"] = .int(width) }
-        if let height { d["height"] = .int(height) }
-        if let fps { d["fps"] = .int(fps) }
-        if let operating_rate { d["operating_rate"] = .bool(operating_rate) }
-        return d
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.singleValueContainer()
-        let d = try c.decode([String: JSONValue].self)
-        extra = d.filter { !Self.known.contains($0.key) }
-        codec = d["codec"]?.string
-        width = d["width"]?.decode(Int.self)
-        height = d["height"]?.decode(Int.self)
-        fps = d["fps"]?.decode(Int.self)
-        operating_rate = d["operating_rate"]?.decode(Bool.self)
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.singleValueContainer()
-        try c.encode(dictionary)
-    }
-}
-
-/// The `audio` object of `start` (PROTOCOL.md 4): Opus, 48 kHz, the sender's frame.
-public struct StartAudioPayload: Codable, Sendable, Equatable {
-    public var codec: String?
-    public var rate: Int?
-    public var channels: Int?
-    public var frame_ms: Int?
-    /// The receiver holds each picture back to match its sound (PROTOCOL.md 4, "Audio modes").
-    public var sync: Bool?
-    public var extra: [String: JSONValue] = [:]
-
-    public init(codec: String? = nil, rate: Int? = nil, channels: Int? = nil, frame_ms: Int? = nil,
-                sync: Bool? = nil) {
-        self.codec = codec
-        self.rate = rate
-        self.channels = channels
-        self.frame_ms = frame_ms
-        self.sync = sync
-    }
-
-    private static let known: Set<String> = ["codec", "rate", "channels", "frame_ms", "sync"]
-
-    public var dictionary: [String: JSONValue] {
-        var d = extra
-        if let codec { d["codec"] = .string(codec) }
-        if let rate { d["rate"] = .int(rate) }
-        if let channels { d["channels"] = .int(channels) }
-        if let frame_ms { d["frame_ms"] = .int(frame_ms) }
-        if let sync { d["sync"] = .bool(sync) }
-        return d
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.singleValueContainer()
-        let d = try c.decode([String: JSONValue].self)
-        extra = d.filter { !Self.known.contains($0.key) }
-        codec = d["codec"]?.string
-        rate = d["rate"]?.decode(Int.self)
-        channels = d["channels"]?.decode(Int.self)
-        frame_ms = d["frame_ms"]?.decode(Int.self)
-        sync = d["sync"]?.decode(Bool.self)
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.singleValueContainer()
-        try c.encode(dictionary)
-    }
-}
-
 /// A nested structure of the protocol (protocol/schema): `Limits`.
 public struct Limits: Codable, Sendable, Equatable {
     public var extra: [String: JSONValue] = [:]
@@ -186,7 +89,7 @@ public struct Limits: Codable, Sendable, Equatable {
         let d = try c.decode([String: JSONValue].self)
         extra = d.filter { !Self.known.contains($0.key) }
         self.audio_latency_ms = d["audio_latency_ms"]?.decode(Int.self)
-        self.limits = d["limits"]?.decode([String].self)
+        self.limits = d["limits"]?.array?.compactMap { $0.decode(String.self) }
     }
     public func encode(to encoder: Encoder) throws {
         var c = encoder.singleValueContainer()
@@ -260,8 +163,8 @@ public struct Hardware: Codable, Sendable, Equatable {
         let c = try decoder.singleValueContainer()
         let d = try c.decode([String: JSONValue].self)
         extra = d.filter { !Self.known.contains($0.key) }
-        self.video = d["video"]?.decode([String: VideoDecoder].self)
-        self.audio = d["audio"]?.decode([String].self)
+        self.video = d["video"]?.object?.compactMapValues { $0.decode(VideoDecoder.self) }
+        self.audio = d["audio"]?.array?.compactMap { $0.decode(String.self) }
         self.audio_red = d["audio_red"]?.decode(Bool.self)
         self.display = d["display"]?.decode(HardwareDisplay.self)
         self.device = d["device"]?.decode(HardwareDevice.self)
@@ -379,7 +282,7 @@ public struct HardwareDisplay: Codable, Sendable, Equatable {
         self.type = d["type"]?.decode(String.self)
         self.current = d["current"]?.decode(String.self)
         self.output = d["output"]?.decode(String.self)
-        self.modes = d["modes"]?.decode([String].self)
+        self.modes = d["modes"]?.array?.compactMap { $0.decode(String.self) }
         self.rotation = d["rotation"]?.decode(Int.self)
         self.refresh = d["refresh"]?.decode(Int.self)
         self.density = d["density"]?.decode(Double.self)
@@ -515,6 +418,133 @@ public struct BenchResult: Codable, Sendable, Equatable {
         self.frames = d["frames"]?.decode(Int.self)
         self.decoder = d["decoder"]?.decode(String.self)
         self.error = d["error"]?.decode(String.self)
+    }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(dictionary)
+    }
+}
+
+/// A nested structure of the protocol (protocol/schema): `StartVideoPayload`.
+public struct StartVideoPayload: Codable, Sendable, Equatable {
+    public var extra: [String: JSONValue] = [:]
+    public var codec: String?
+    public var width: Int?
+    public var height: Int?
+    public var fps: Int?
+    public var operating_rate: Bool?
+    public init(codec: String? = nil, width: Int? = nil, height: Int? = nil, fps: Int? = nil, operating_rate: Bool? = nil) {
+        self.codec = codec
+        self.width = width
+        self.height = height
+        self.fps = fps
+        self.operating_rate = operating_rate
+    }
+    private static let known: Set<String> = ["codec", "width", "height", "fps", "operating_rate"]
+    public var dictionary: [String: JSONValue] {
+        var d = extra
+        if let v = codec { d["codec"] = .string(v) }
+        if let v = width { d["width"] = .int(v) }
+        if let v = height { d["height"] = .int(v) }
+        if let v = fps { d["fps"] = .int(v) }
+        if let v = operating_rate { d["operating_rate"] = .bool(v) }
+        return d
+    }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        let d = try c.decode([String: JSONValue].self)
+        extra = d.filter { !Self.known.contains($0.key) }
+        self.codec = d["codec"]?.decode(String.self)
+        self.width = d["width"]?.decode(Int.self)
+        self.height = d["height"]?.decode(Int.self)
+        self.fps = d["fps"]?.decode(Int.self)
+        self.operating_rate = d["operating_rate"]?.decode(Bool.self)
+    }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(dictionary)
+    }
+}
+
+/// A nested structure of the protocol (protocol/schema): `StartAudioPayload`.
+public struct StartAudioPayload: Codable, Sendable, Equatable {
+    public var extra: [String: JSONValue] = [:]
+    public var codec: String?
+    public var rate: Int?
+    public var channels: Int?
+    public var frame_ms: Double?
+    public var sync: Bool?
+    public init(codec: String? = nil, rate: Int? = nil, channels: Int? = nil, frame_ms: Double? = nil, sync: Bool? = nil) {
+        self.codec = codec
+        self.rate = rate
+        self.channels = channels
+        self.frame_ms = frame_ms
+        self.sync = sync
+    }
+    private static let known: Set<String> = ["codec", "rate", "channels", "frame_ms", "sync"]
+    public var dictionary: [String: JSONValue] {
+        var d = extra
+        if let v = codec { d["codec"] = .string(v) }
+        if let v = rate { d["rate"] = .int(v) }
+        if let v = channels { d["channels"] = .int(v) }
+        if let v = frame_ms { d["frame_ms"] = .double(v) }
+        if let v = sync { d["sync"] = .bool(v) }
+        return d
+    }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        let d = try c.decode([String: JSONValue].self)
+        extra = d.filter { !Self.known.contains($0.key) }
+        self.codec = d["codec"]?.decode(String.self)
+        self.rate = d["rate"]?.decode(Int.self)
+        self.channels = d["channels"]?.decode(Int.self)
+        self.frame_ms = d["frame_ms"]?.decode(Double.self)
+        self.sync = d["sync"]?.decode(Bool.self)
+    }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(dictionary)
+    }
+}
+
+/// A nested structure of the protocol (protocol/schema): `StartGroup`.
+public struct StartGroup: Codable, Sendable, Equatable {
+    public var extra: [String: JSONValue] = [:]
+    public var id: String?
+    public var timeline: Int?
+    public var role: String?
+    public var mode: String?
+    public var tolerance_ms: Double?
+    public var offset_ms: Double?
+    public init(id: String? = nil, timeline: Int? = nil, role: String? = nil, mode: String? = nil, tolerance_ms: Double? = nil, offset_ms: Double? = nil) {
+        self.id = id
+        self.timeline = timeline
+        self.role = role
+        self.mode = mode
+        self.tolerance_ms = tolerance_ms
+        self.offset_ms = offset_ms
+    }
+    private static let known: Set<String> = ["id", "timeline", "role", "mode", "tolerance_ms", "offset_ms"]
+    public var dictionary: [String: JSONValue] {
+        var d = extra
+        if let v = id { d["id"] = .string(v) }
+        if let v = timeline { d["timeline"] = .int(v) }
+        if let v = role { d["role"] = .string(v) }
+        if let v = mode { d["mode"] = .string(v) }
+        if let v = tolerance_ms { d["tolerance_ms"] = .double(v) }
+        if let v = offset_ms { d["offset_ms"] = .double(v) }
+        return d
+    }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        let d = try c.decode([String: JSONValue].self)
+        extra = d.filter { !Self.known.contains($0.key) }
+        self.id = d["id"]?.decode(String.self)
+        self.timeline = d["timeline"]?.decode(Int.self)
+        self.role = d["role"]?.decode(String.self)
+        self.mode = d["mode"]?.decode(String.self)
+        self.tolerance_ms = d["tolerance_ms"]?.decode(Double.self)
+        self.offset_ms = d["offset_ms"]?.decode(Double.self)
     }
     public func encode(to encoder: Encoder) throws {
         var c = encoder.singleValueContainer()
@@ -859,51 +889,6 @@ public struct ReportItem: Codable, Sendable, Equatable {
         self.device = d["device"]?.decode(String.self)
         self.hardware = d["hardware"]?.decode(String.self)
         self.signature = d["signature"]?.decode(String.self)
-    }
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.singleValueContainer()
-        try c.encode(dictionary)
-    }
-}
-
-/// A nested structure of the protocol: `StartGroup`.
-public struct StartGroup: Codable, Sendable, Equatable {
-    public var id: String?
-    public var timeline: Int?
-    public var role: String?
-    public var mode: String?
-    public var tolerance_ms: Double?
-    public var offset_ms: Double?
-    public var extra: [String: JSONValue] = [:]
-    public init(id: String? = nil, timeline: Int? = nil, role: String? = nil, mode: String? = nil, tolerance_ms: Double? = nil, offset_ms: Double? = nil) {
-        self.id = id
-        self.timeline = timeline
-        self.role = role
-        self.mode = mode
-        self.tolerance_ms = tolerance_ms
-        self.offset_ms = offset_ms
-    }
-    private static let known: Set<String> = ["id", "timeline", "role", "mode", "tolerance_ms", "offset_ms"]
-    public var dictionary: [String: JSONValue] {
-        var d = extra
-        if let v = id { d["id"] = .string(v) }
-        if let v = timeline { d["timeline"] = .int(v) }
-        if let v = role { d["role"] = .string(v) }
-        if let v = mode { d["mode"] = .string(v) }
-        if let v = tolerance_ms { d["tolerance_ms"] = .double(v) }
-        if let v = offset_ms { d["offset_ms"] = .double(v) }
-        return d
-    }
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.singleValueContainer()
-        let d = try c.decode([String: JSONValue].self)
-        extra = d.filter { !Self.known.contains($0.key) }
-        self.id = d["id"]?.decode(String.self)
-        self.timeline = d["timeline"]?.decode(Int.self)
-        self.role = d["role"]?.decode(String.self)
-        self.mode = d["mode"]?.decode(String.self)
-        self.tolerance_ms = d["tolerance_ms"]?.decode(Double.self)
-        self.offset_ms = d["offset_ms"]?.decode(Double.self)
     }
     public func encode(to encoder: Encoder) throws {
         var c = encoder.singleValueContainer()
@@ -1687,7 +1672,7 @@ public struct HelloPayload: Codable, Sendable, Equatable {
         self.token = d["token"]?.decode(String.self)
         self.v = d["v"]?.decode(Int.self)
         self.via = d["via"]?.decode(String.self)
-        self.want = d["want"]?.decode([String].self)
+        self.want = d["want"]?.array?.compactMap { $0.decode(String.self) }
     }
     public func encode(to encoder: Encoder) throws {
         var c = encoder.singleValueContainer()
@@ -3153,7 +3138,7 @@ public struct SleepingPayload: Codable, Sendable, Equatable {
         try c.encode(dictionary)
     }
 }
-/// `start`.
+/// `start` (protocol/schema/start.json).
 public struct StartPayload: Codable, Sendable, Equatable {
     /// Unknown keys the peer sent, kept for a round trip.
     public var extra: [String: JSONValue] = [:]
@@ -3169,9 +3154,7 @@ public struct StartPayload: Codable, Sendable, Equatable {
         self.video = video
         self.watch_device = watch_device
     }
-
     private static let known: Set<String> = ["audio", "group", "mode", "video", "watch_device"]
-
     public var dictionary: [String: JSONValue] {
         var d = extra
         if let v = audio { d["audio"] = .object(v.dictionary) }
@@ -3181,18 +3164,16 @@ public struct StartPayload: Codable, Sendable, Equatable {
         if let v = watch_device { d["watch_device"] = .bool(v) }
         return d
     }
-
     public init(from decoder: Decoder) throws {
         let c = try decoder.singleValueContainer()
         let d = try c.decode([String: JSONValue].self)
-        self.extra = d.filter { !Self.known.contains($0.key) && $0.key != "t" }
+        extra = d.filter { !Self.known.contains($0.key) && $0.key != "t" }
         self.audio = d["audio"]?.decode(StartAudioPayload.self)
         self.group = d["group"]?.decode(StartGroup.self)
         self.mode = d["mode"]?.decode(String.self)
         self.video = d["video"]?.decode(StartVideoPayload.self)
         self.watch_device = d["watch_device"]?.decode(Bool.self)
     }
-
     public func encode(to encoder: Encoder) throws {
         var c = encoder.singleValueContainer()
         try c.encode(dictionary)
@@ -3465,19 +3446,19 @@ public struct WelcomePayload: Codable, Sendable, Equatable {
         let d = try c.decode([String: JSONValue].self)
         extra = d.filter { !Self.known.contains($0.key) && $0.key != "t" }
         self.app = d["app"]?.decode(String.self)
-        self.apps = d["apps"]?.decode([String].self)
+        self.apps = d["apps"]?.array?.compactMap { $0.decode(String.self) }
         self.bench = d["bench"]?.decode(Bench.self)
-        self.decoders = d["decoders"]?.decode([String].self)
+        self.decoders = d["decoders"]?.array?.compactMap { $0.decode(String.self) }
         self.hw = d["hw"]?.decode(Hardware.self)
         self.id = d["id"]?.decode(String.self)
-        self.image_types = d["image_types"]?.decode([String].self)
-        self.input = d["input"]?.decode([String].self)
+        self.image_types = d["image_types"]?.array?.compactMap { $0.decode(String.self) }
+        self.input = d["input"]?.array?.compactMap { $0.decode(String.self) }
         self.input_sealed = d["input_sealed"]?.decode(Bool.self)
         self.limits = d["limits"]?.decode(Limits.self)
         self.max = d["max"]?.decode(String.self)
-        self.media_types = d["media_types"]?.decode([String].self)
+        self.media_types = d["media_types"]?.array?.compactMap { $0.decode(String.self) }
         self.model = d["model"]?.decode(String.self)
-        self.modes = d["modes"]?.decode([String].self)
+        self.modes = d["modes"]?.array?.compactMap { $0.decode(String.self) }
         self.name = d["name"]?.decode(String.self)
         self.probe = d["probe"]?.decode(Bool.self)
         self.sdk = d["sdk"]?.decode(Int.self)
