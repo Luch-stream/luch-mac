@@ -75,8 +75,17 @@ enum NativeHost {
                     ["id": $0["id"] ?? "", "name": $0["name"] ?? "", "model": $0["model"] ?? "",
                      "connected": false, "mirroring": $0["mirroring"] ?? false, "media": NSNull(),
                      // What its media plays (DASH or not), once known; null until this Mac has talked to it.
-                     "media_types": $0["media_types"] ?? NSNull()]
+                     "media_types": $0["media_types"] ?? NSNull(),
+                     // The TV's volume and battery as Luch.app knows them now ({} when nothing is): PROTOCOL.md 4e.
+                     "levels": $0["levels"] ?? [String: Any]()]
                 }
+            }
+        case "levels":
+            // The popup opened: what is known now, and every TV asked again; their answers follow as "levels" events.
+            return pass(local(["cmd": "levels", "refresh": true], timeout: 3)) { r in
+                let tvs = Self.levelsList(r)
+                followLevels(from: tvs)
+                return tvs
             }
         case "cast":
             // The page may only cast links, never this Mac's files.
@@ -105,6 +114,36 @@ enum NativeHost {
         case let op:
             return .failure(HostError(text: "unknown op \(op)"))
         }
+    }
+
+    /// `[{"id","levels"}]` from Luch.app's answer to `levels`.
+    static func levelsList(_ r: [String: Any]) -> [[String: Any]] {
+        (r["levels"] as? [[String: Any]] ?? []).compactMap { tv in
+            guard let id = tv["id"] as? String, let levels = tv["levels"] as? [String: Any] else { return nil }
+            return ["id": id, "levels": levels]
+        }
+    }
+
+    /// For a while after the popup asked (the TVs are given 1.5 s each), Luch.app is read again a few times a second
+    /// and every change goes to the extension as `{"event":"levels","tvs":[{"id","levels"}]}`.
+    static func followLevels(from first: [[String: Any]], for seconds: Double = 2.5) {
+        Thread.detachNewThread {
+            var last = text(first)
+            let until = Date().addingTimeInterval(seconds)
+            while Date() < until {
+                Thread.sleep(forTimeInterval: 0.25)
+                let tvs = levelsList(local(["cmd": "levels"], timeout: 2))
+                let now = text(tvs)
+                if now != last {
+                    last = now
+                    write(["event": "levels", "tvs": tvs])
+                }
+            }
+        }
+    }
+
+    private static func text(_ v: Any) -> String {
+        String(decoding: (try? JSONSerialization.data(withJSONObject: v, options: .sortedKeys)) ?? Data(), as: UTF8.self)
     }
 
     /// Guarded by `watchLock`.

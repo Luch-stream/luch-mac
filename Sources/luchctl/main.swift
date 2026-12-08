@@ -91,9 +91,22 @@ case "list":
         let model = receiver["model"] as? String ?? ""
         // luch, cast or dlna: how the TV is reached (a TV without the Luch app plays files and links only).
         let kind = receiver["kind"] as? String ?? "luch"
-        return ["\(name)\(mirroring)", "\(address):\(port)", iface.isEmpty ? "-" : iface, kind, model]
+        // The TV's volume and battery as Luch.app last heard them (`luchctl levels` asks again).
+        let levels = (receiver["levels"] as? [String: Any])?["text"] as? String ?? ""
+        return ["\(name)\(mirroring)", "\(address):\(port)", iface.isEmpty ? "-" : iface, kind, model,
+                levels.isEmpty ? "-" : levels]
     }
-    if !rows.isEmpty { Table.print(header: ["RECEIVER", "ADDRESS", "NET", "KIND", "MODEL"], rows: rows) }
+    if !rows.isEmpty { Table.print(header: ["RECEIVER", "ADDRESS", "NET", "KIND", "MODEL", "LEVELS"], rows: rows) }
+
+case "levels":
+    // Every TV asked for its volume and battery (PROTOCOL.md 4e), the answers read once they had their time.
+    _ = call(["cmd": "levels", "refresh": true])
+    Thread.sleep(forTimeInterval: 1.7)
+    let known = call(["cmd": "levels"])["levels"] as? [[String: Any]] ?? []
+    if known.isEmpty { print("no TV told its volume or battery") }
+    for tv in known {
+        print("\(tv["name"] as? String ?? "?")\t\((tv["levels"] as? [String: Any])?["text"] as? String ?? "")")
+    }
 
 case "mirror":
     var request: [String: Any] = ["cmd": "mirror"]
@@ -467,7 +480,7 @@ case "ping":
 
 default:
     print("""
-    usage: luchctl list | mirror [r] [fast|monitor|window|virtual|audio|asis|extend|speed|quality|mac] [display|window] [--system]
+    usage: luchctl list | levels | mirror [r] [fast|monitor|window|virtual|audio|asis|extend|speed|quality|mac] [display|window] [--system]
                           [--codec auto|h264|hevc] [--profile baseline|main|high] [--frame-ms N]
                    | stats | state | stop | ping
                    | cast <file|link>... [--to r] [--title T] [--start m:ss] [--sub file] [--relay] | stop-cast [r]
