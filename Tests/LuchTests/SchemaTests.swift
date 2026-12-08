@@ -66,11 +66,14 @@ final class SchemaTests: XCTestCase {
                 case let .welcome(w): left = Self.leftOver(w)
                 case let .hello(h): left = h.extra.keys.sorted()
                 case let .display(d): left = d.extra.keys.sorted()
-                case let .error(e): left = e.extra.keys.sorted()
+                case let .error(e): left = e.extra.keys.sorted() + (e.format?.extra.keys.map { "format.\($0)" } ?? [])
                 case let .start(s):
                     left = s.extra.keys.sorted() + (s.video?.extra.keys.map { "video.\($0)" } ?? [])
                         + (s.audio?.extra.keys.map { "audio.\($0)" } ?? [])
                         + (s.group?.extra.keys.map { "group.\($0)" } ?? [])
+                        + (s.video?.color?.extra.keys.map { "video.color.\($0)" } ?? [])
+                        + (s.video?.color?.hdr_meta?.extra.keys.map { "video.color.hdr_meta.\($0)" } ?? [])
+                        + (s.video?.color?.hdr_meta?.mastering?.extra.keys.map { "mastering.\($0)" } ?? [])
                 default: left = ["not read as \(m)"]
                 }
                 XCTAssertEqual(left, [], "examples/\(m)/\(name)")
@@ -119,6 +122,102 @@ final class SchemaTests: XCTestCase {
         XCTAssertEqual(ReceiverCaps(welcome: .welcome(w))?.cap(.hevc)?.uhd60, true)
     }
 
+    /// hw.play and an error's format read as luch-proto's msg reads them, as the schema has them, so that what was
+    /// read writes back valid: a rate between the steps, a size not in the list or a value of the wrong type is left
+    /// out; a codec without a required field, under a name that is no video MIME type, or not an object is left out;
+    /// an enum's other values, `v` other than 1, sizes below 1 and repeats too.
+    func testPlayAndFormatReadLeniently() throws {
+        let raw = #"{"t":"welcome","v":1,"id":"x","name":"TV","hw":{"play":{"v":2,"video":{"video/avc":{"#
+            + #""decoder":"c2.mtk.avc.decoder","hw":true,"max":"1920x1080","max_fps":45,"#
+            + #""fps":{"1080":45,"720":60,"4320":30,"480":"60"},"lowered":{"1080":60,"720":7},"#
+            + #""by":"guessed","profiles":["main","main",3],"hdr":["dolby_vision","hdr10","hdr10"],"#
+            + #""fallback":{"decoder":3,"hw":false,"max":"","max_fps":0,"fps":{}}},"#
+            + #""video/hevc":"c2.mtk.hevc.decoder","#
+            + #""video/av01":{"decoder":"d","hw":true,"max":"4k","max_fps":60,"fps":{}},"#
+            + #""video/x-vnd.on2.vp9":{"decoder":"d","hw":true,"max_fps":60,"fps":{}},"#
+            + #""video/x-vnd.on2.vp8":{"decoder":"d","hw":true,"max":"","max_fps":0,"fps":[]},"#
+            + #""VIDEO/AVC":{"decoder":"d","hw":true,"max":"","max_fps":0,"fps":{}},"#
+            + #""audio/opus":{"decoder":"d","hw":true,"max":"","max_fps":0,"fps":{}}}}}}"#
+        guard case let .welcome(w) = try JSONDecoder().decode(Message.self, from: Data(raw.utf8)) else {
+            return XCTFail("not a welcome")
+        }
+        let play = try XCTUnwrap(w.hw?.play)
+        XCTAssertNil(play.v, "v is 1 or nothing")
+        XCTAssertEqual(play.video?.keys.sorted(), ["video/avc"], "only a whole entry under a video MIME type reads")
+        let avc = try XCTUnwrap(play.video?["video/avc"])
+        XCTAssertEqual(avc.decoder, "c2.mtk.avc.decoder")
+        XCTAssertEqual(avc.max_fps, 45, "max_fps is any whole number, as the schema has it")
+        XCTAssertEqual(avc.fps, ["720": 60])
+        XCTAssertEqual(avc.lowered, ["1080": 60])
+        XCTAssertNil(avc.by)
+        XCTAssertEqual(avc.profiles, ["main"])
+        XCTAssertEqual(avc.hdr, ["hdr10"])
+        XCTAssertNil(avc.fallback, "a fallback without its decoder's name is not read")
+        // A whole number may be written as a float, as JSON Schema's integer allows.
+        let floats = #"{"t":"welcome","v":1,"id":"x","name":"TV","hw":{"play":{"v":1.0,"video":{"video/avc":{"#
+            + #""decoder":"d","hw":true,"max":"1920x1080","max_fps":60.0,"fps":{"1080":60.0}}}}}}"#
+        guard case let .welcome(w2) = try JSONDecoder().decode(Message.self, from: Data(floats.utf8)) else {
+            return XCTFail("not a welcome")
+        }
+        XCTAssertEqual(w2.hw?.play?.v, 1)
+        XCTAssertEqual(w2.hw?.play?.video?["video/avc"]?.max_fps, 60)
+        XCTAssertEqual(w2.hw?.play?.video?["video/avc"]?.fps, ["1080": 60])
+        let v = try SchemaValidator()
+        let welcome = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(Message.welcome(w)))
+        XCTAssertEqual(v.errors("welcome", welcome), [], "\(welcome)")
+
+        func error(_ raw: String) throws -> ErrorPayload {
+            guard case let .error(e) = try JSONDecoder().decode(Message.self, from: Data(raw.utf8)) else {
+                XCTFail("not an error: \(raw)"); throw CocoaError(.coderReadCorrupt)
+            }
+            let back = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(Message.error(e)))
+            XCTAssertEqual(v.errors("error", back), [], "\(back)")
+            return e
+        }
+        let e = try error(#"{"t":"error","code":"media_failed","why":"cannot_decode","#
+            + #""format":{"codec":"video/x-vnd.on2.vp9","w":"3840","h":2160,"fps":30}}"#)
+        XCTAssertEqual(e.why, "cannot_decode")
+        XCTAssertEqual(e.format?.codec, "video/x-vnd.on2.vp9")
+        XCTAssertNil(e.format?.w)
+        XCTAssertEqual(e.format?.h, 2160)
+        XCTAssertEqual(e.format?.fps, 30)
+        for bad in [#""vp9""#, "{}", #"{"w":3840}"#, #"{"codec":7}"#, #"{"codec":"VP9"}"#] {
+            XCTAssertNil(try error(#"{"t":"error","code":"media_failed","format":"# + bad + "}").format, bad)
+        }
+        let odd = try error(#"{"t":"error","code":"media_failed","why":"Cannot Decode","#
+            + #""format":{"codec":"video/avc","w":0,"h":0,"fps":-5}}"#)
+        XCTAssertNil(odd.why)
+        XCTAssertEqual(odd.format, ErrorFormat(codec: "video/avc"))
+    }
+
+    /// The wrong hw.play, error format and chromaticities of protocol/invalid read as something valid.
+    func testWrongPlayFormatAndXyReadAsSomethingValid() throws {
+        let v = try SchemaValidator()
+        for (m, name) in [("welcome", "play-rate-not-a-step.json"), ("error", "format-with-detail.json"),
+                          ("start", "xy-one-number.json"), ("start", "xy-three-numbers.json")] {
+            let wrong = try XCTUnwrap(try files("invalid", m).first { $0.0 == name }?.1, "invalid/\(m)/\(name)")
+            let msg = try JSONDecoder().decode(Message.self, from: JSONEncoder().encode(wrong))
+            let back = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(msg))
+            XCTAssertEqual(v.errors(m, back), [], "invalid/\(m)/\(name) read back: \(back)")
+        }
+    }
+
+    /// A chromaticity is exactly two numbers (start.json's xy): one of another length reads as absent, whole, as
+    /// luch-proto reads it, so what was read never writes back a third number.
+    func testAChromaticityOfAnotherLengthReadsAsAbsent() throws {
+        for bad in ["[0.708]", "[0.708, 0.292, 0.1]", "[0.708, \"x\"]"] {
+            let raw = #"{"t":"start","mode":"mirror","video":{"codec":"video/hevc","width":1920,"height":1080,"#
+                + #""fps":60,"color":{"primaries":"bt2020","transfer":"pq","matrix":"bt2020nc","range":"limited","#
+                + #""bits":10,"hdr_meta":{"mastering":{"r":"# + bad + #","g":[0.17,0.797]}}}}}"#
+            guard case let .start(s) = try JSONDecoder().decode(Message.self, from: Data(raw.utf8)) else {
+                return XCTFail("not a start")
+            }
+            let m = try XCTUnwrap(s.video?.color?.hdr_meta?.mastering)
+            XCTAssertNil(m.r, bad)
+            XCTAssertEqual(m.g, [0.17, 0.797], bad)
+        }
+    }
+
     private static func leftOver(_ w: WelcomePayload) -> [String] {
         var keys = w.extra.keys.map { "welcome.\($0)" }
         keys += w.hw?.extra.keys.map { "hw.\($0)" } ?? []
@@ -127,6 +226,11 @@ final class SchemaTests: XCTestCase {
         for (mime, d) in w.hw?.video ?? [:] { keys += d.extra.keys.map { "hw.video.\(mime).\($0)" } }
         keys += w.bench?.extra.keys.map { "bench.\($0)" } ?? []
         for (mime, r) in w.bench?.results ?? [:] { keys += r.extra.keys.map { "bench.\(mime).\($0)" } }
+        keys += w.hw?.play?.extra.keys.map { "hw.play.\($0)" } ?? []
+        for (mime, c) in w.hw?.play?.video ?? [:] {
+            keys += c.extra.keys.map { "hw.play.video.\(mime).\($0)" }
+            keys += c.fallback?.extra.keys.map { "hw.play.video.\(mime).fallback.\($0)" } ?? []
+        }
         keys += w.limits?.extra.keys.map { "limits.\($0)" } ?? []
         keys += w.sync?.extra.keys.map { "sync.\($0)" } ?? []
         keys += w.volume?.extra.keys.map { "volume.\($0)" } ?? []

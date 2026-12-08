@@ -233,6 +233,16 @@ SWIFT_TYPES = {
     "StartVideo": "StartVideoPayload", "StartAudio": "StartAudioPayload", "StartGroup": "StartGroup",
     # The picture's colour in `start.video` (PROTOCOL.md 4, Colour).
     "StartColor": "StartColor", "StartHdrMeta": "StartHdrMeta", "StartMastering": "StartMastering",
+    # What cast media plays here (PROTOCOL.md 5, hw.play).
+    "Play": "Play", "PlayCodec": "PlayCodec", "PlayDecoder": "PlayDecoder",
+}
+# Structs (and message fields) read as the schema has them (SchemaTypes.keep), as luch-proto's msg reads them: what
+# was read writes back valid, and a struct without one of its required fields is not read at all.
+STRICT = {"Play", "PlayCodec", "PlayDecoder", "ErrorFormat", ("error", "why")}
+# Objects the schemas spell out in place, without a title: their Swift name by (message or struct, field).
+INLINE_TYPES = {
+    # media_failed's source beyond the decoders (PROTOCOL.md 4b).
+    ("error", "format"): "ErrorFormat",
 }
 # Already generated as a message's payload.
 NOT_EMITTED = {"VolumePayload"}
@@ -294,14 +304,74 @@ class SchemaTypes:
             return "[String: " + self.type_of(node["additionalProperties"], root) + "]"
         raise SystemExit(f"no Swift type for {node}")
 
-    def struct(self, node, root):
-        """A titled object: its struct, made once."""
-        name = SWIFT_TYPES[node["title"]]
+    def struct(self, node, root, name=None):
+        """A titled object (or one INLINE_TYPES names): its struct, made once."""
+        name = name or SWIFT_TYPES[node["title"]]
         if name in self.structs or name in NOT_EMITTED:
             return name
         self.structs[name] = None  # taken, for an object that holds itself
         self.structs[name] = self.fields(node, root, name)
         return name
+
+    def resolve(self, node, root):
+        while "$ref" in node and "title" not in node:
+            node, root = self.target(node["$ref"], root)
+        return node, root
+
+    def keep(self, node, root, strict):
+        """What a value read must also be to be kept, or None: ("whole", a Swift condition on `$0`, the value read,
+        which reads as absent when it fails) or ("each", a Swift suffix the decoded list or map is put through).
+        A list of a set length (minItems, maxItems) of another length always reads as absent, as luch-proto reads it.
+        In a STRICT struct a value reads as the schema has it, so that what was read writes back valid: an enum's
+        other values, a string off its pattern, a number out of its bounds, a const's other values read as absent; a
+        list keeps its allowed entries once each, a map the entries whose name and value are allowed."""
+        node, root = self.resolve(node, root)
+        lo, hi = node.get("minItems"), node.get("maxItems")
+        if lo is not None or hi is not None:
+            return ("whole", f"({lo or 0}...{hi if hi is not None else 'Int.max'}).contains($0.count)")
+        if not strict:
+            return None
+        t = node.get("type")
+        if t == "array":
+            item, _ = self.resolve(node["items"], root)
+            post = ""
+            if node.get("uniqueItems"):
+                post += ".reduce(into: []) { if !$0.contains($1) { $0.append($1) } }"
+            cond = self.condition(item, "$0")
+            if cond:
+                post += f".filter {{ {cond} }}"
+            return ("each", post) if post else None
+        if t == "object" and "properties" not in node:
+            conds = []
+            names, _ = self.resolve(node.get("propertyNames", {}), root)
+            c = self.condition(names, "$0.key")
+            if c:
+                conds.append(c)
+            each = node.get("additionalProperties")
+            if isinstance(each, dict):
+                each, _ = self.resolve(each, root)
+                c = self.condition(each, "$0.value")
+                if c:
+                    conds.append(c)
+            return ("each", ".filter { " + " && ".join(conds) + " }") if conds else None
+        c = self.condition(node, "$0")
+        return ("whole", c) if c else None
+
+    @staticmethod
+    def condition(node, v):
+        """A Swift condition on the scalar `v` for the node's enum, const, pattern and bounds, or None."""
+        conds = []
+        if "enum" in node:
+            conds.append(swift_set(node["enum"]) + f".contains({v})")
+        if "const" in node:
+            conds.append(f"{v} == {json.dumps(node['const'])}")
+        if "pattern" in node:
+            conds.append(f"{v}.range(of: {json.dumps(node['pattern'])}, options: .regularExpression) != nil")
+        if "minimum" in node:
+            conds.append(f"{v} >= {node['minimum']}")
+        if "exclusiveMinimum" in node:
+            conds.append(f"{v} > {node['exclusiveMinimum']}")
+        return " && ".join(conds) or None
 
     def fields(self, node, root, owner):
         """[(json name, swift name, swift type)] of an object, or of every object of a oneOf, and its map of
@@ -311,11 +381,21 @@ class SchemaTypes:
             for k, sub in alt.get("properties", {}).items():
                 if k != "t":
                     props.setdefault(k, sub)
-        out = [(k, SWIFT_FIELDS.get(k, k), self.type_of(sub, root)) for k, sub in props.items()]
+        out = []
+        for k, sub in props.items():
+            inline = INLINE_TYPES.get((owner, k))
+            t = self.struct(sub, root, inline) if inline else self.type_of(sub, root)
+            strict = owner in STRICT or (owner, k) in STRICT
+            out.append((k, SWIFT_FIELDS.get(k, k), t, self.keep(sub, root, strict)))
         results = None
         for pattern, sub in node.get("patternProperties", {}).items():
             results = (pattern.lstrip("^"), self.type_of(sub, root))
-        return out, results
+        required = node.get("required", []) if owner in STRICT else []
+        return out, results, required
+
+
+def swift_set(values):
+    return "[" + ", ".join(json.dumps(v) for v in values) + "]"
 
 
 def encode_expr(t):
@@ -331,9 +411,14 @@ def encode_expr(t):
     return ".object(v.dictionary)"
 
 
-def decode_expr(j, t):
+def decode_expr(j, t, keep=None):
     """How field `j` of Swift type `t` reads from the object `d`: leniently, as luch-proto's msg does. A map or a list
-    reads entry by entry (an entry of the wrong type is left out, the others kept), anything else whole."""
+    reads entry by entry (an entry of the wrong type is left out, the others kept), anything else whole; a list of a
+    set length whole or not at all, and a map's entries only as `keep` (SchemaTypes.keep) allows."""
+    if keep and keep[0] == "each":
+        return decode_expr(j, t) + keep[1]
+    if keep:
+        return f'd["{j}"]?.decode({t}.self).flatMap {{ {keep[1]} ? $0 : nil }}'
     if t.startswith("[String: "):
         return f'd["{j}"]?.object?.compactMapValues {{ $0.decode({t[len("[String: "):-1]}.self) }}'
     if t.startswith("["):
@@ -342,33 +427,33 @@ def decode_expr(j, t):
 
 
 def emit_schema_struct(name, spec, doc, payload=False):
-    fields, results = spec
+    fields, results, required = spec
     out = [f"/// {doc}", f"public struct {name}: Codable, Sendable, Equatable {{"]
     if payload:
         out.append("    /// Unknown keys the peer sent, kept for a round trip.")
     out.append("    public var extra: [String: JSONValue] = [:]")
     fields = sorted(fields, key=lambda f: f[0]) if payload else fields
-    for _, sw, t in fields:
+    for _, sw, t, _ in fields:
         out.append(f"    public var {nm(sw)}: {t}?")
     if results:
         out.append(f"    /// Keyed by `{results[0]}...` (patternProperties).")
         out.append(f"    public var results: [String: {results[1]}] = [:]")
-    args = ", ".join(f"{nm(sw)}: {t}? = nil" for _, sw, t in fields)
+    args = ", ".join(f"{nm(sw)}: {t}? = nil" for _, sw, t, _ in fields)
     if results:
         args += (", " if args else "") + f"results: [String: {results[1]}] = [:]"
     out.append(f"    public init({args}) {{")
-    for _, sw, _ in fields:
+    for _, sw, _, _ in fields:
         out.append(f"        self.{nm(sw)} = {nm(sw)}")
     if results:
         out.append("        self.results = results")
     out.append("    }")
-    known = ", ".join(f'"{j}"' for j, _, _ in fields)
+    known = ", ".join(f'"{j}"' for j, _, _, _ in fields)
     out.append(f"    private static let known: Set<String> = [{known}]")
     out.append("    public var dictionary: [String: JSONValue] {")
     out.append("        var d = extra")
     if results:
         out.append("        for (k, v) in results { d[k] = " + encode_expr(results[1]) + " }")
-    for j, sw, t in fields:
+    for j, sw, t, _ in fields:
         out.append(f'        if let v = {nm(sw)} {{ d["{j}"] = {encode_expr(t)} }}')
     out.append("        return d")
     out.append("    }")
@@ -380,13 +465,24 @@ def emit_schema_struct(name, spec, doc, payload=False):
         skip += f' && !$0.key.hasPrefix("{results[0]}")'
         out.append(f'        results = d.filter {{ $0.key.hasPrefix("{results[0]}") }}'
                    f".compactMapValues {{ $0.decode({results[1]}.self) }}")
-    out.append(f"        extra = d.filter {{ !Self.known.contains($0.key){skip} }}")
-    for j, sw, t in fields:
+    if name in STRICT:
+        # additionalProperties false: what the schema does not name is not kept, so it is not written back.
+        out.append("        extra = [:]")
+    else:
+        out.append(f"        extra = d.filter {{ !Self.known.contains($0.key){skip} }}")
+    for j, sw, t, keep in fields:
         legacy = LEGACY.get((name, j))
         if legacy:
             out.append(f'        self.{nm(sw)} = d["{j}"].flatMap {{ v -> {t}? in {legacy} }}')
         else:
-            out.append(f'        self.{nm(sw)} = {decode_expr(j, t)}')
+            out.append(f'        self.{nm(sw)} = {decode_expr(j, t, keep)}')
+    if required:
+        names = {j: sw for j, sw, _, _ in fields}
+        have = ", ".join(f"self.{nm(names[r])} != nil" for r in required)
+        out.append(f"        guard {have} else {{")
+        out.append(f'            throw DecodingError.dataCorrupted(.init(codingPath: c.codingPath, '
+                   f'debugDescription: "{name} without one of its required fields"))')
+        out.append("        }")
     out.append("    }")
     out.append("    public func encode(to encoder: Encoder) throws {")
     out.append("        var c = encoder.singleValueContainer()")

@@ -141,21 +141,24 @@ public struct Hardware: Codable, Sendable, Equatable {
     public var video: [String: VideoDecoder]?
     public var audio: [String]?
     public var audio_red: Bool?
+    public var play: Play?
     public var display: HardwareDisplay?
     public var device: HardwareDevice?
-    public init(video: [String: VideoDecoder]? = nil, audio: [String]? = nil, audio_red: Bool? = nil, display: HardwareDisplay? = nil, device: HardwareDevice? = nil) {
+    public init(video: [String: VideoDecoder]? = nil, audio: [String]? = nil, audio_red: Bool? = nil, play: Play? = nil, display: HardwareDisplay? = nil, device: HardwareDevice? = nil) {
         self.video = video
         self.audio = audio
         self.audio_red = audio_red
+        self.play = play
         self.display = display
         self.device = device
     }
-    private static let known: Set<String> = ["video", "audio", "audio_red", "display", "device"]
+    private static let known: Set<String> = ["video", "audio", "audio_red", "play", "display", "device"]
     public var dictionary: [String: JSONValue] {
         var d = extra
         if let v = video { d["video"] = .object(v.mapValues { .object($0.dictionary) }) }
         if let v = audio { d["audio"] = .array(v.map { .string($0) }) }
         if let v = audio_red { d["audio_red"] = .bool(v) }
+        if let v = play { d["play"] = .object(v.dictionary) }
         if let v = display { d["display"] = .object(v.dictionary) }
         if let v = device { d["device"] = .object(v.dictionary) }
         return d
@@ -167,6 +170,7 @@ public struct Hardware: Codable, Sendable, Equatable {
         self.video = d["video"]?.object?.compactMapValues { $0.decode(VideoDecoder.self) }
         self.audio = d["audio"]?.array?.compactMap { $0.decode(String.self) }
         self.audio_red = d["audio_red"]?.decode(Bool.self)
+        self.play = d["play"]?.decode(Play.self)
         self.display = d["display"]?.decode(HardwareDisplay.self)
         self.device = d["device"]?.decode(HardwareDevice.self)
     }
@@ -226,6 +230,147 @@ public struct VideoDecoder: Codable, Sendable, Equatable {
         self.p2160_60 = d["2160p60"]?.decode(Bool.self)
         self.ten_bit = d["10bit"]?.decode(Bool.self)
         self.low_latency = d["low_latency"]?.decode(Bool.self)
+    }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(dictionary)
+    }
+}
+
+/// A nested structure of the protocol (protocol/schema): `Play`.
+public struct Play: Codable, Sendable, Equatable {
+    public var extra: [String: JSONValue] = [:]
+    public var v: Int?
+    public var video: [String: PlayCodec]?
+    public init(v: Int? = nil, video: [String: PlayCodec]? = nil) {
+        self.v = v
+        self.video = video
+    }
+    private static let known: Set<String> = ["v", "video"]
+    public var dictionary: [String: JSONValue] {
+        var d = extra
+        if let v = v { d["v"] = .int(v) }
+        if let v = video { d["video"] = .object(v.mapValues { .object($0.dictionary) }) }
+        return d
+    }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        let d = try c.decode([String: JSONValue].self)
+        extra = [:]
+        self.v = d["v"]?.decode(Int.self).flatMap { $0 == 1 ? $0 : nil }
+        self.video = d["video"]?.object?.compactMapValues { $0.decode(PlayCodec.self) }.filter { $0.key.range(of: "^video/[a-z0-9.+-]+$", options: .regularExpression) != nil }
+    }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(dictionary)
+    }
+}
+
+/// A nested structure of the protocol (protocol/schema): `PlayCodec`.
+public struct PlayCodec: Codable, Sendable, Equatable {
+    public var extra: [String: JSONValue] = [:]
+    public var decoder: String?
+    public var hw: Bool?
+    public var max: String?
+    public var max_fps: Int?
+    public var fps: [String: Int]?
+    public var `by`: String?
+    public var profiles: [String]?
+    public var ten_bit: Bool?
+    public var hdr: [String]?
+    public var lowered: [String: Int]?
+    public var fallback: PlayDecoder?
+    public init(decoder: String? = nil, hw: Bool? = nil, max: String? = nil, max_fps: Int? = nil, fps: [String: Int]? = nil, `by`: String? = nil, profiles: [String]? = nil, ten_bit: Bool? = nil, hdr: [String]? = nil, lowered: [String: Int]? = nil, fallback: PlayDecoder? = nil) {
+        self.decoder = decoder
+        self.hw = hw
+        self.max = max
+        self.max_fps = max_fps
+        self.fps = fps
+        self.`by` = `by`
+        self.profiles = profiles
+        self.ten_bit = ten_bit
+        self.hdr = hdr
+        self.lowered = lowered
+        self.fallback = fallback
+    }
+    private static let known: Set<String> = ["decoder", "hw", "max", "max_fps", "fps", "by", "profiles", "10bit", "hdr", "lowered", "fallback"]
+    public var dictionary: [String: JSONValue] {
+        var d = extra
+        if let v = decoder { d["decoder"] = .string(v) }
+        if let v = hw { d["hw"] = .bool(v) }
+        if let v = max { d["max"] = .string(v) }
+        if let v = max_fps { d["max_fps"] = .int(v) }
+        if let v = fps { d["fps"] = .object(v.mapValues { .int($0) }) }
+        if let v = `by` { d["by"] = .string(v) }
+        if let v = profiles { d["profiles"] = .array(v.map { .string($0) }) }
+        if let v = ten_bit { d["10bit"] = .bool(v) }
+        if let v = hdr { d["hdr"] = .array(v.map { .string($0) }) }
+        if let v = lowered { d["lowered"] = .object(v.mapValues { .int($0) }) }
+        if let v = fallback { d["fallback"] = .object(v.dictionary) }
+        return d
+    }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        let d = try c.decode([String: JSONValue].self)
+        extra = [:]
+        self.decoder = d["decoder"]?.decode(String.self)
+        self.hw = d["hw"]?.decode(Bool.self)
+        self.max = d["max"]?.decode(String.self).flatMap { $0.range(of: "^([0-9]+x[0-9]+)?$", options: .regularExpression) != nil ? $0 : nil }
+        self.max_fps = d["max_fps"]?.decode(Int.self).flatMap { $0 >= 0 ? $0 : nil }
+        self.fps = d["fps"]?.object?.compactMapValues { $0.decode(Int.self) }.filter { ["2160", "1440", "1080", "720", "480"].contains($0.key) && [0, 24, 25, 30, 50, 60].contains($0.value) }
+        self.`by` = d["by"]?.decode(String.self).flatMap { ["points", "measured", "declared"].contains($0) ? $0 : nil }
+        self.profiles = d["profiles"]?.array?.compactMap { $0.decode(String.self) }.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
+        self.ten_bit = d["10bit"]?.decode(Bool.self)
+        self.hdr = d["hdr"]?.array?.compactMap { $0.decode(String.self) }.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }.filter { ["hdr10", "hdr10plus"].contains($0) }
+        self.lowered = d["lowered"]?.object?.compactMapValues { $0.decode(Int.self) }.filter { ["2160", "1440", "1080", "720", "480"].contains($0.key) && [0, 24, 25, 30, 50, 60].contains($0.value) }
+        self.fallback = d["fallback"]?.decode(PlayDecoder.self)
+        guard self.decoder != nil, self.hw != nil, self.max != nil, self.max_fps != nil, self.fps != nil else {
+            throw DecodingError.dataCorrupted(.init(codingPath: c.codingPath, debugDescription: "PlayCodec without one of its required fields"))
+        }
+    }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(dictionary)
+    }
+}
+
+/// A nested structure of the protocol (protocol/schema): `PlayDecoder`.
+public struct PlayDecoder: Codable, Sendable, Equatable {
+    public var extra: [String: JSONValue] = [:]
+    public var decoder: String?
+    public var hw: Bool?
+    public var max: String?
+    public var max_fps: Int?
+    public var fps: [String: Int]?
+    public init(decoder: String? = nil, hw: Bool? = nil, max: String? = nil, max_fps: Int? = nil, fps: [String: Int]? = nil) {
+        self.decoder = decoder
+        self.hw = hw
+        self.max = max
+        self.max_fps = max_fps
+        self.fps = fps
+    }
+    private static let known: Set<String> = ["decoder", "hw", "max", "max_fps", "fps"]
+    public var dictionary: [String: JSONValue] {
+        var d = extra
+        if let v = decoder { d["decoder"] = .string(v) }
+        if let v = hw { d["hw"] = .bool(v) }
+        if let v = max { d["max"] = .string(v) }
+        if let v = max_fps { d["max_fps"] = .int(v) }
+        if let v = fps { d["fps"] = .object(v.mapValues { .int($0) }) }
+        return d
+    }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        let d = try c.decode([String: JSONValue].self)
+        extra = [:]
+        self.decoder = d["decoder"]?.decode(String.self)
+        self.hw = d["hw"]?.decode(Bool.self)
+        self.max = d["max"]?.decode(String.self).flatMap { $0.range(of: "^([0-9]+x[0-9]+)?$", options: .regularExpression) != nil ? $0 : nil }
+        self.max_fps = d["max_fps"]?.decode(Int.self).flatMap { $0 >= 0 ? $0 : nil }
+        self.fps = d["fps"]?.object?.compactMapValues { $0.decode(Int.self) }.filter { ["2160", "1440", "1080", "720", "480"].contains($0.key) && [0, 24, 25, 30, 50, 60].contains($0.value) }
+        guard self.decoder != nil, self.hw != nil, self.max != nil, self.max_fps != nil, self.fps != nil else {
+            throw DecodingError.dataCorrupted(.init(codingPath: c.codingPath, debugDescription: "PlayDecoder without one of its required fields"))
+        }
     }
     public func encode(to encoder: Encoder) throws {
         var c = encoder.singleValueContainer()
@@ -426,6 +571,46 @@ public struct BenchResult: Codable, Sendable, Equatable {
     }
 }
 
+/// A nested structure of the protocol (protocol/schema): `ErrorFormat`.
+public struct ErrorFormat: Codable, Sendable, Equatable {
+    public var extra: [String: JSONValue] = [:]
+    public var codec: String?
+    public var w: Int?
+    public var h: Int?
+    public var fps: Double?
+    public init(codec: String? = nil, w: Int? = nil, h: Int? = nil, fps: Double? = nil) {
+        self.codec = codec
+        self.w = w
+        self.h = h
+        self.fps = fps
+    }
+    private static let known: Set<String> = ["codec", "w", "h", "fps"]
+    public var dictionary: [String: JSONValue] {
+        var d = extra
+        if let v = codec { d["codec"] = .string(v) }
+        if let v = w { d["w"] = .int(v) }
+        if let v = h { d["h"] = .int(v) }
+        if let v = fps { d["fps"] = .double(v) }
+        return d
+    }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        let d = try c.decode([String: JSONValue].self)
+        extra = [:]
+        self.codec = d["codec"]?.decode(String.self).flatMap { $0.range(of: "^video/[a-z0-9.+-]+$", options: .regularExpression) != nil ? $0 : nil }
+        self.w = d["w"]?.decode(Int.self).flatMap { $0 >= 1 ? $0 : nil }
+        self.h = d["h"]?.decode(Int.self).flatMap { $0 >= 1 ? $0 : nil }
+        self.fps = d["fps"]?.decode(Double.self).flatMap { $0 > 0 ? $0 : nil }
+        guard self.codec != nil else {
+            throw DecodingError.dataCorrupted(.init(codingPath: c.codingPath, debugDescription: "ErrorFormat without one of its required fields"))
+        }
+    }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(dictionary)
+    }
+}
+
 /// A nested structure of the protocol (protocol/schema): `StartVideoPayload`.
 public struct StartVideoPayload: Codable, Sendable, Equatable {
     public var extra: [String: JSONValue] = [:]
@@ -581,10 +766,10 @@ public struct StartMastering: Codable, Sendable, Equatable {
         let c = try decoder.singleValueContainer()
         let d = try c.decode([String: JSONValue].self)
         extra = d.filter { !Self.known.contains($0.key) }
-        self.r = d["r"]?.array?.compactMap { $0.decode(Double.self) }
-        self.g = d["g"]?.array?.compactMap { $0.decode(Double.self) }
-        self.b = d["b"]?.array?.compactMap { $0.decode(Double.self) }
-        self.white = d["white"]?.array?.compactMap { $0.decode(Double.self) }
+        self.r = d["r"]?.decode([Double].self).flatMap { (2...2).contains($0.count) ? $0 : nil }
+        self.g = d["g"]?.decode([Double].self).flatMap { (2...2).contains($0.count) ? $0 : nil }
+        self.b = d["b"]?.decode([Double].self).flatMap { (2...2).contains($0.count) ? $0 : nil }
+        self.white = d["white"]?.decode([Double].self).flatMap { (2...2).contains($0.count) ? $0 : nil }
         self.max_nits = d["max_nits"]?.decode(Double.self)
         self.min_nits = d["min_nits"]?.decode(Double.self)
     }
@@ -1753,23 +1938,29 @@ public struct ErrorPayload: Codable, Sendable, Equatable {
     public var code: String?
     public var detail: String?
     public var `for`: String?
+    public var format: ErrorFormat?
     public var id: String?
     public var sleep: String?
-    public init(code: String? = nil, detail: String? = nil, `for`: String? = nil, id: String? = nil, sleep: String? = nil) {
+    public var why: String?
+    public init(code: String? = nil, detail: String? = nil, `for`: String? = nil, format: ErrorFormat? = nil, id: String? = nil, sleep: String? = nil, why: String? = nil) {
         self.code = code
         self.detail = detail
         self.`for` = `for`
+        self.format = format
         self.id = id
         self.sleep = sleep
+        self.why = why
     }
-    private static let known: Set<String> = ["code", "detail", "for", "id", "sleep"]
+    private static let known: Set<String> = ["code", "detail", "for", "format", "id", "sleep", "why"]
     public var dictionary: [String: JSONValue] {
         var d = extra
         if let v = code { d["code"] = .string(v) }
         if let v = detail { d["detail"] = .string(v) }
         if let v = `for` { d["for"] = .string(v) }
+        if let v = format { d["format"] = .object(v.dictionary) }
         if let v = id { d["id"] = .string(v) }
         if let v = sleep { d["sleep"] = .string(v) }
+        if let v = why { d["why"] = .string(v) }
         return d
     }
     public init(from decoder: Decoder) throws {
@@ -1779,8 +1970,10 @@ public struct ErrorPayload: Codable, Sendable, Equatable {
         self.code = d["code"]?.decode(String.self)
         self.detail = d["detail"]?.decode(String.self)
         self.`for` = d["for"]?.decode(String.self)
+        self.format = d["format"]?.decode(ErrorFormat.self)
         self.id = d["id"]?.decode(String.self)
         self.sleep = d["sleep"]?.decode(String.self)
+        self.why = d["why"]?.decode(String.self).flatMap { $0.range(of: "^[a-z_]+$", options: .regularExpression) != nil ? $0 : nil }
     }
     public func encode(to encoder: Encoder) throws {
         var c = encoder.singleValueContainer()
