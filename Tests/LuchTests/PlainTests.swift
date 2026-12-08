@@ -45,7 +45,14 @@ final class PlainTests: XCTestCase {
             XCTAssertEqual(Plain.kind(text), "unreachable", text)
             XCTAssertTrue(Plain.theirs(text), text)
         }
-        for text in ["receiver went away", "channel closed", "connection reset by peer", "broken pipe"] {
+        // A connection that never came up in time: the same, as a TV off says nothing at all (luch-win: os error
+        // 10060). Timeouts on a connection that was up are not.
+        for text in ["start failed: connect 192.168.1.20:4810 timed out",
+                     "TLS to 192.168.1.20:4811: timed out"] {
+            XCTAssertTrue(Plain.theirs(text), text)
+        }
+        for text in ["receiver went away", "channel closed", "connection reset by peer", "broken pipe",
+                     "the receiver timed out", "start timed out", "TLS to 192.168.1.20:4811: no certificate"] {
             XCTAssertFalse(Plain.theirs(text), text)
         }
     }

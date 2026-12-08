@@ -72,10 +72,12 @@ public enum Plain {
                                                  "already", "playingHere", "sleepOff", "sleepOld", "localNetwork",
                                                  "screenOff", "screenNotShown"]
 
-    /// A TV that takes no connection at all: off, or not on this network. The TV's doing, as luch-win and the phone
-    /// decide too; a TV that answered and then went away mid-show stays an "unreachable" that is reported.
+    /// A TV that takes no connection at all: off, or not on this network; refused, or a connection that never came up
+    /// in time (AsyncControlChannel's and TLSLink's connect). The TV's doing, as luch-win and the phone decide too; a
+    /// TV that answered and then went away or went quiet mid-show stays an "unreachable" that is reported.
     private static let off = try! NSRegularExpression(
-        pattern: "does not answer \\(switched off|connection refused|no route to host|host is down|network is unreachable",
+        pattern: "does not answer \\(switched off|connection refused|no route to host|host is down|network is unreachable"
+            + "|connect \\S+ timed out|TLS to \\S+: timed out",
         options: [.caseInsensitive])
 
     /// Whether a failure's text is of one of those kinds, or a TV that is off.
