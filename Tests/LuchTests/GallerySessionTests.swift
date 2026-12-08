@@ -10,7 +10,7 @@ import XCTest
 @testable import LuchNet
 
 /// A receiver that shows photos and plays media: answers photo with photo_ready, fetches what it is told to.
-private final class GalleryReceiver: @unchecked Sendable {
+final class GalleryReceiver: @unchecked Sendable {
     let port: UInt16
     private let listener: Int32
     private var client: Int32 = -1

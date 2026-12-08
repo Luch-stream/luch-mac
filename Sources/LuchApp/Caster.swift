@@ -9,7 +9,9 @@ import LuchTV
 
 final class Caster {
     static let commands: Set<String> = ["cast", "media_cmd", "media_state", "stop_cast", "sleep", "volume", "page", "receiver_modes",
-                                         "present", "annotate", "quiet", "connect"]
+                                         "present", "annotate", "quiet", "connect",
+                                         // Previous and next episode for the browser's host (LuchLocal BrowserNav.swift).
+                                         "media_nav", "nav_failed", "media_go_take"]
 
     private let lock = NSLock()
     private var sessions: [String: CastSession] = [:]
@@ -67,6 +69,11 @@ final class Caster {
         lock.lock()
         defer { lock.unlock() }
         return sessions[id].flatMap { $0.isOver ? nil : $0 }
+    }
+
+    /// Keeps a session opened elsewhere as the one with its receiver (the tests' own, opened against a fake TV).
+    func adopt(_ s: CastSession) {
+        lock.withLock { sessions[s.receiver.id] = s }
     }
 
     /// Whether a receiver or another TV shows something of this Mac's now (a file it serves, a document, a link).
@@ -165,6 +172,19 @@ final class Caster {
                 return ["ok": true]
             case "receiver_modes":
                 return ["ok": true, "modes": try session(r).welcome.modes ?? []]
+            // Previous and next episode (PROTOCOL.md 4b): only to an open session, none is opened for them (the host
+            // asks media_go_take every second); a TV without Luch, or nothing open, is ok with nothing sent.
+            case "media_nav":
+                let nav = (request["nav"] as? [String: Any]).map { JSONValue.object(JSONValue.values($0)) } ?? .null
+                if let s = existing(r.id) { try runBlocking { await s.nav(nav) } }
+                return ["ok": true]
+            case "nav_failed":
+                let detail = request["detail"] as? String ?? ""
+                if let s = existing(r.id) { try runBlocking { await s.navFailed(detail) } }
+                return ["ok": true]
+            case "media_go_take":
+                guard let to = existing(r.id)?.takeGo() else { return ["ok": true] }
+                return ["ok": true, "to": to]
             case "connect":
                 // luchctl pair: an open channel says the receiver lets this Mac in (paired, or an older one).
                 let already = existing(r.id) != nil

@@ -29,6 +29,73 @@ public final class CastSession: @unchecked Sendable {
     /// Every message from the receiver, and `.stop` when what it shows for us ends (the presenter view).
     public var onMessage: ((Message) -> Void)?
 
+    // Previous and next episode (PROTOCOL.md 4b, "Episodes"). The receiver's media_go waits in `go` for whoever
+    // switches (the browser's host takes it, BrowserNav.swift); without a new media or nav_failed within
+    // `navTimeout` this sender answers nav_failed itself.
+    /// How long the browser has to switch the episode after the receiver asked. `nonisolated(unsafe)`: only a test
+    /// changes it, before any session.
+    nonisolated(unsafe) public static var navTimeout: TimeInterval = 30
+    private var go: String?
+    private var goTimer: DispatchWorkItem?
+    private var navKnown = true
+
+    /// The receiver's media_go not yet taken: "next" or "prev".
+    public var pendingGo: String? {
+        lock.withLock { go }
+    }
+
+    /// Takes the receiver's media_go: each is given once.
+    public func takeGo() -> String? {
+        lock.withLock {
+            defer { go = nil }
+            return go
+        }
+    }
+
+    /// False once the receiver said it does not know media_nav (an older one): it is sent no more.
+    public var takesNav: Bool {
+        lock.withLock { navKnown }
+    }
+
+    /// Where the media playing sits in a series, or `.null` to take the offer of other episodes away.
+    public func nav(_ nav: JSONValue) async {
+        guard takesNav else { return }
+        await ctl.send(.unknown(UnknownMessage(fields: ["t": .string("media_nav"), "nav": nav])))
+    }
+
+    /// The episode the receiver asked for cannot be switched to: it says so and goes on.
+    public func navFailed(_ detail: String) async {
+        lock.withLock { endGo() }
+        await ctl.send(.error(ErrorPayload(code: "nav_failed", detail: detail, for: "media_go")))
+    }
+
+    /// A media_go is over (switched, failed, ended): nothing waits for it. Under `lock`.
+    private func endGo() {
+        go = nil
+        goTimer?.cancel()
+        goTimer = nil
+    }
+
+    private func asked(_ to: String) {
+        let timer = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            let late = self.lock.withLock { () -> Bool in
+                guard self.goTimer != nil else { return false }
+                self.endGo()
+                return true
+            }
+            guard late else { return }
+            Task { await self.ctl.send(.error(ErrorPayload(code: "nav_failed", detail: "the browser did not switch the episode",
+                                                           for: "media_go"))) }
+        }
+        lock.withLock {
+            endGo()
+            go = to
+            goTimer = timer
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + Self.navTimeout, execute: timer)
+    }
+
     /// The receiver's volume as it last said ({"level":N,"muted":B}); nil when it keeps its volume to itself.
     public var currentVolume: VolumePayload? {
         lock.withLock { volumeNow }
@@ -99,6 +166,10 @@ public final class CastSession: @unchecked Sendable {
     private func deliver(_ m: Message) {
         if m.type != MessageType.stop.rawValue { onMessage?(m) }
         switch m {
+        case let .unknown(u) where u.fields["t"]?.string == "media_go":
+            if let to = u.fields["to"]?.string, to == "next" || to == "prev" { asked(to) }
+        case let .error(e) where e.for == "media_nav" && e.code == "unknown":
+            lock.withLock { navKnown = false }
         case let .mediaState(state):
             let ignore = lock.withLock { () -> Bool in
                 if !stopped { lastState = state }
@@ -134,6 +205,7 @@ public final class CastSession: @unchecked Sendable {
             lastState = nil
             shown = nil
             docPages = (0, 0)
+            endGo()
             return (had, was)
         }
         onMessage?(.stop(StopPayload(reason: reason)))
@@ -165,6 +237,8 @@ public final class CastSession: @unchecked Sendable {
     /// receiver to take it. Returns "media", "photo", "doc" or "app".
     public func show(_ msg: Message) async throws -> String {
         let t = msg.type
+        // A new episode is the answer to the receiver's media_go.
+        if t == MessageType.media.rawValue { lock.withLock { endGo() } }
         await ctl.drain()
         lock.withLock { stopped = false }
         await ctl.send(msg)

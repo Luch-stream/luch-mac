@@ -102,6 +102,10 @@ enum NativeHost {
             return pass(local(["cmd": "media_state", "id": receiver ?? ""])) { $0["state"] ?? [:] }
         case "stop":
             return pass(local(["cmd": "stop_cast", "id": receiver ?? ""])) { _ in true }
+        case "nav":
+            // Previous and next episode: media_nav, or the browser's nav_failed (BrowserNav.swift).
+            guard let q = BrowserNav.local(req) else { return .failure(HostError(text: "bad nav")) }
+            return pass(local(q)) { _ in true }
         case let op:
             return .failure(HostError(text: "unknown op \(op)"))
         }
@@ -127,7 +131,7 @@ enum NativeHost {
     private static let watchLock = NSLock()
 
     static func run() -> Never {
-        // State changes, once a second, as events.
+        // State changes, and the TV's asks for another episode, once a second, as events.
         Thread.detachNewThread {
             var last: [String: String] = [:]
             while true {
@@ -150,6 +154,8 @@ enum NativeHost {
                             write(["event": "state", "receiver": id, "state": ["state": "stopped"]])
                         }
                     }
+                    // The TV asked for the previous or next episode: the extension switches.
+                    if let go = BrowserNav.event(id, local(BrowserNav.take(id), timeout: 3)) { write(go) }
                 }
             }
         }
