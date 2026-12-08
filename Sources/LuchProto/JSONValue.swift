@@ -13,20 +13,12 @@ public enum JSONValue: Codable, Sendable, Equatable, Hashable {
     case array([JSONValue])
     case object([String: JSONValue])
 
-    /// The largest whole number a double holds exactly (2^53−1). A reader that keeps numbers as doubles (the TV's
-    /// JavaScript, a JSON parser's double) cannot tell a bigger one from its neighbours, so a number beyond ± this
-    /// is not passed on changed: it is read as `.null`.
-    public static let maxExactInteger = 9_007_199_254_740_991
-
     public init(from decoder: Decoder) throws {
         let c = try decoder.singleValueContainer()
         if c.decodeNil() { self = .null; return }
         if let b = try? c.decode(Bool.self) { self = .bool(b); return }
-        if let i = try? c.decode(Int.self) { self = i.magnitude <= Self.maxExactInteger ? .int(i) : .null; return }
-        if let d = try? c.decode(Double.self) {
-            self = d.magnitude <= Double(Self.maxExactInteger) ? .double(d) : .null
-            return
-        }
+        if let i = try? c.decode(Int.self) { self = .int(i); return }
+        if let d = try? c.decode(Double.self) { self = .double(d); return }
         if let s = try? c.decode(String.self) { self = .string(s); return }
         if let a = try? c.decode([JSONValue].self) { self = .array(a); return }
         self = .object(try c.decode([String: JSONValue].self))
@@ -104,20 +96,18 @@ public enum JSONValue: Codable, Sendable, Equatable, Hashable {
             case let s as String: return .string(s)
             // A number JSONSerialization read (the local socket's requests) is an NSNumber, and `as Bool` takes a
             // 0 or 1 for false or true: only a real boolean is one ("season":1 stays 1).
-            // Its integer is read as one (through a double 2^53+1 becomes 2^53), and one beyond ±(2^53−1) is
-            // .null (`maxExactInteger`); JSONSerialization makes an NSDecimalNumber of one beyond 64 bits.
+            // An integer is read as one: through a double, 2^53+1 became 2^53. Beyond Int (an unsigned one past
+            // Int.max, or the NSDecimalNumber JSONSerialization makes past 64 bits) it is a double, as JSONDecoder
+            // reads it. Numbers go on as they came: a limit where one matters is the reader's (EpisodeNav.swift keeps
+            // an episode's numbers within 2^53−1); a global one would also turn large ids or timestamps into null.
             case let n as NSNumber where CFGetTypeID(n) != CFBooleanGetTypeID():
                 let type = String(cString: n.objCType)
-                if n is NSDecimalNumber || type == "f" || type == "d" {
-                    let d = n.doubleValue
-                    return d.magnitude <= Double(maxExactInteger) ? .double(d) : .null
-                }
+                if n is NSDecimalNumber || type == "f" || type == "d" { return .double(n.doubleValue) }
                 if "CSILQ".contains(type) {
                     let u = n.uint64Value
-                    return u <= UInt64(maxExactInteger) ? .int(Int(u)) : .null
+                    return u <= UInt64(Int.max) ? .int(Int(u)) : .double(n.doubleValue)
                 }
-                let i = n.int64Value
-                return i.magnitude <= UInt64(maxExactInteger) ? .int(Int(i)) : .null
+                return .int(Int(n.int64Value))
             case let b as Bool: return .bool(b)
             case let i as Int: return .int(i)
             case let i as Int32: return .int(Int(i))
