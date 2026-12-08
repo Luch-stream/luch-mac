@@ -93,6 +93,11 @@ public enum JSONValue: Codable, Sendable, Equatable, Hashable {
         d.mapValues { value in
             switch value {
             case let s as String: return .string(s)
+            // A number JSONSerialization read (the local socket's requests) is an NSNumber, and `as Bool` takes a
+            // 0 or 1 for false or true: only a real boolean is one ("season":1 stays 1).
+            case let n as NSNumber where CFGetTypeID(n) != CFBooleanGetTypeID():
+                if let i = Int(exactly: n.doubleValue), !"fd".contains(String(cString: n.objCType)) { return .int(i) }
+                return .double(n.doubleValue)
             case let b as Bool: return .bool(b)
             case let i as Int: return .int(i)
             case let i as Int32: return .int(Int(i))
