@@ -28,7 +28,9 @@
 //   (`pending`), so that a continuation's start can be blended in over them.
 // - **Copies.** A copy of a frame in a later packet (PROTOCOL.md 4, redundancy) goes in the frame's place when the
 //   frame is not here, before it is concealed. While losses come (a copy that came before its frame, in the last 30
-//   s), the target also covers the wait for the nearest copy.
+//   s), the target also covers the wait for the nearest copy, and a lost frame whose nearest copy's packet has not
+//   come (nor any after it) is waited for, stretched, as when nothing is here: the target grows at once but the sound
+//   follows it slowly, and meanwhile the copy came a few ms after the frame was concealed and was thrown away.
 // - An empty ring (the network thread late) ramps to silence from the last sample instead of stopping on it, and the
 //   sound fades back in.
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -575,9 +577,10 @@ public final class Playout: @unchecked Sendable {
             // Nothing at all is here: the packet is late (a stall), or lost with nothing after it yet. It is waited
             // for, the sound stretched by a whole period at a time (NetEq's "expand"), so that whatever comes is
             // played, not thrown away as late; what that adds is caught up after by leaving periods out. With
-            // packets after it here, it was lost (or comes later than they): concealed for its length, and skipped.
+            // packets after it here, it was lost (or comes later than they): concealed for its length, and skipped;
+            // unless copies are sent and its copy is still on the way (`copyToCome`): that is waited for the same way.
             let before = concealed
-            let (n, stretch) = conceal(expand: waiting.isEmpty)
+            let (n, stretch) = conceal(expand: waiting.isEmpty || copyToCome(seq))
             concealed += n
             if stretch {
                 shared.add(S.stretched)
@@ -592,6 +595,21 @@ public final class Playout: @unchecked Sendable {
             }
             write(frames: n, plc: before)
         }
+    }
+
+    /// With copies sent (`redWait`: the nearest one's distance), whether frame `seq` may still come as a copy: the
+    /// packet that carries its nearest copy has not come, nor any after it. The target covers that wait only while
+    /// losses come, and once the regulator has followed it (0.1 % at most): until then, with a few ms of jitter, the
+    /// packets right behind the lost one are here before its turn, and it was concealed, its copy coming a few ms
+    /// later and thrown away (2 of 14 such losses in the test; luch-recv lost 19 of 19). The first loss of a stream
+    /// is waited for too. Waited for no longer than the copy's distance and the most the network's part of the target
+    /// may be (10 + 30 ms; the concealment holds its full level for 30 ms), so a carrier lost as well, or a network
+    /// gone quiet, ends in a concealment, not an endless stretch.
+    private func copyToCome(_ seq: UInt32) -> Bool {
+        guard redWait > 0, let h = highest,
+              Double(concealed) / rate < redWait + config.maxWaitSeconds else { return false }
+        let carrier = seq &+ UInt32(max(1, (redWait / frameSeconds).rounded()))
+        return Int32(bitPattern: h &- carrier) < 0
     }
 
     /// The sound stops: what is written fades out from where it is, all of it goes to the ring, and the next packet
