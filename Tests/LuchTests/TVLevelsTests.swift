@@ -23,9 +23,41 @@ final class TVLevelsTests: XCTestCase {
                 if let d = input["dlna"] as? [String: Any] {
                     levels.apply(dlnaVolume: d["CurrentVolume"] as? String, mute: d["CurrentMute"] as? String)
                 }
+                if let f = input["failed"] as? [String: Any] {
+                    levels.queryFailed(heardAgo: try XCTUnwrap((f["heard_s_ago"] as? NSNumber)?.doubleValue))
+                }
             }
-            XCTAssertEqual(levels.text, row["text"] as? String, row["name"] as? String ?? "?")
+            let name = row["name"] as? String ?? "?"
+            let text = try XCTUnwrap(row["text"] as? String)
+            // The Mac always has 🪫: its text is the table's `text`; `text(lowGlyph: false)` is the other systems'.
+            XCTAssertEqual(levels.text, text, name)
+            XCTAssertEqual(levels.text(lowGlyph: true), text, name)
+            XCTAssertEqual(levels.text(lowGlyph: false), row["text_no_low"] as? String ?? text, name)
         }
+    }
+
+    /// Whom the short query asks: luch-parity's `ask` table.
+    func testWhomTheQueryAsks() throws {
+        let data = try Data(contentsOf: fixture("levels.json"))
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let rows = try XCTUnwrap(root["ask"] as? [[String: Any]])
+        XCTAssertGreaterThan(rows.count, 5)
+        for row in rows {
+            let ask = TVLevels.shouldAsk(tls: try XCTUnwrap(row["tls"] as? Bool),
+                                         connected: try XCTUnwrap(row["connected"] as? Bool),
+                                         askedAgo: (row["asked_s_ago"] as? NSNumber)?.doubleValue)
+            XCTAssertEqual(ask, row["ask"] as? Bool, row["name"] as? String ?? "?")
+        }
+    }
+
+    /// A failed query keeps what was heard less than 2 minutes before, and clears what is older.
+    func testAFailedQueryKeepsYoungValuesAndClearsOldOnes() {
+        var levels = TVLevels(volume: 35, muted: true, battery: 80, charging: true)
+        levels.queryFailed(heardAgo: 119.9)
+        XCTAssertEqual(levels, TVLevels(volume: 35, muted: true, battery: 80, charging: true))
+        levels.queryFailed(heardAgo: 120)
+        XCTAssertEqual(levels, TVLevels())
+        XCTAssertEqual(levels.text, "")
     }
 
     func testATypedMessageReadsAsItsFields() {
@@ -47,6 +79,13 @@ final class TVLevelsTests: XCTestCase {
         XCTAssertEqual(d["battery"] as? Int, 80)
         XCTAssertEqual(d["charging"] as? Bool, false)
         XCTAssertTrue(TVLevels().dictionary.isEmpty)
+        // Nothing known reads as an empty object, not null or a missing field.
+        let empty = try? JSONSerialization.data(withJSONObject: TVLevels().dictionary)
+        XCTAssertEqual(empty.map { String(decoding: $0, as: UTF8.self) }, "{}")
+        // Only a mute heard: nothing to show, so nothing told.
+        var muted = TVLevels()
+        muted.apply(message: ["t": "volume", "muted": true])
+        XCTAssertTrue(muted.dictionary.isEmpty)
     }
 
     /// The short query: a probe hello on the plain port, the welcome read, bye.

@@ -24,14 +24,42 @@ public struct TVLevels: Equatable, Sendable {
     public var isEmpty: Bool { volume == nil && battery == nil }
 
     /// `🔊 35% · 🔋 80%`: the volume first (🔇 when muted), the battery after (🔌 on power, 🪫 at 20% or less).
-    public var text: String {
+    /// The Mac always has 🪫 (U+1FAAB).
+    public var text: String { text(lowGlyph: true) }
+
+    /// The text; `lowGlyph` false where the system has no 🪫 (Android before 13, Windows 10): the low battery reads
+    /// `🔋 15% !` then.
+    public func text(lowGlyph: Bool) -> String {
         var parts: [String] = []
         if let volume { parts.append("\(muted ? "🔇" : "🔊") \(volume)%") }
         if let battery {
-            let icon = charging ? "🔌" : battery <= 20 ? "🪫" : "🔋"
-            parts.append("\(icon) \(battery)%")
+            if charging {
+                parts.append("🔌 \(battery)%")
+            } else if battery <= 20 {
+                parts.append(lowGlyph ? "🪫 \(battery)%" : "🔋 \(battery)% !")
+            } else {
+                parts.append("🔋 \(battery)%")
+            }
         }
         return parts.joined(separator: " · ")
+    }
+
+    /// How long a failed query keeps what was heard (from the last line that told any of it).
+    public static let keepFor: TimeInterval = 120
+    /// A TV is not asked again sooner than this, answered or not.
+    public static let askEvery: TimeInterval = 5
+
+    /// A query of the TV failed `heardAgo` seconds after its values were last heard: they stay while younger than
+    /// 2 minutes, older ones are cleared (nothing shown until it answers again).
+    public mutating func queryFailed(heardAgo: TimeInterval) {
+        if heardAgo >= Self.keepFor { self = TVLevels() }
+    }
+
+    /// Whom the short query asks (PROTOCOL.md 4e): a TV that speaks the probe (`tls`: its last welcome carried
+    /// `tls_port`, or its mDNS TXT `tls`), that this sender is not connected or sending to, and that was not asked in
+    /// the last 5 s (`askedAgo` nil: never).
+    public static func shouldAsk(tls: Bool, connected: Bool, askedAgo: TimeInterval?) -> Bool {
+        tls && !connected && (askedAgo.map { $0 >= askEvery } ?? true)
     }
 
     /// The fields for the browser extension's popup (the native host's `levels`): those known, and the text.
@@ -73,28 +101,32 @@ public struct TVLevels: Equatable, Sendable {
 
     /// A Cast `RECEIVER_STATUS`'s `status`: `volume.level` 0...1 and `volume.muted`.
     public mutating func apply(castStatus status: [String: Any]) {
-        guard let v = status["volume"] as? [String: Any], let level = Self.number(v["level"]) else { return }
-        volume = Self.percent(level * 100)
-        muted = Self.bool(v["muted"]) ?? false
+        guard let v = status["volume"] as? [String: Any] else { return }
+        if let level = Self.number(v["level"]) { volume = Self.percent(level * 100) }
+        if let m = Self.bool(v["muted"]) { muted = m }
     }
 
     /// A DLNA renderer's RenderingControl: `CurrentVolume` (0...100) of GetVolume and `CurrentMute` of GetMute.
     public mutating func apply(dlnaVolume: String?, mute: String?) {
-        guard let s = dlnaVolume?.trimmingCharacters(in: .whitespaces), let level = Double(s), level.isFinite else { return }
-        volume = Self.percent(level)
-        let m = mute?.trimmingCharacters(in: .whitespaces).lowercased()
-        muted = m == "1" || m == "true"
+        if let s = dlnaVolume?.trimmingCharacters(in: .whitespaces), let level = Double(s), level.isFinite {
+            volume = Self.percent(level)
+        }
+        switch mute?.trimmingCharacters(in: .whitespaces).lowercased() {
+        case "1", "true": muted = true
+        case "0", "false": muted = false
+        default: break
+        }
     }
 
+    /// Each good field replaces its value, a missing or wrong-typed one changes nothing (PROTOCOL.md 4e).
     private mutating func readVolume(_ v: [String: Any]) {
-        guard let level = Self.number(v["level"]) else { return }
-        volume = Self.percent(level)
-        muted = Self.bool(v["muted"]) ?? false
+        if let level = Self.number(v["level"]) { volume = Self.percent(level) }
+        if let m = Self.bool(v["muted"]) { muted = m }
     }
 
     private mutating func readDevice(_ d: [String: Any]) {
         if let b = Self.number(d["battery"]) { battery = Self.percent(b) }
-        if d["charging"] != nil { charging = Self.bool(d["charging"]) ?? false }
+        if let c = Self.bool(d["charging"]) { charging = c }
     }
 
     /// Rounded to a whole percent, halves up, held to 0...100.

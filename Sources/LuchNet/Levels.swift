@@ -9,30 +9,29 @@ extension TVLevels {
     /// How long the menu's query waits for one TV's welcome, connecting included.
     public static let queryTimeout: TimeInterval = 1.5
 
-    /// The levels the Luch receiver at `host:port` tells in its welcome, or nil when it does not answer in `timeout`.
-    public static func query(host: String, port: UInt16, interfaceIndex: UInt32 = 0,
+    /// The levels the Luch receiver at `host:port` tells in its welcome, read onto `base` (what was known: a value
+    /// the welcome leaves out stays), or nil when it does not answer in `timeout`, connecting included.
+    public static func query(host: String, port: UInt16, interfaceIndex: UInt32 = 0, onto base: TVLevels = TVLevels(),
                              timeout: TimeInterval = queryTimeout) async -> TVLevels? {
         await withCheckedContinuation { done in
             DispatchQueue.global(qos: .userInitiated).async {
-                done.resume(returning: querySync(host: host, port: port, interfaceIndex: interfaceIndex,
+                done.resume(returning: querySync(host: host, port: port, interfaceIndex: interfaceIndex, onto: base,
                                                  timeout: timeout))
             }
         }
     }
 
-    /// Blocking: for a caller already off the main thread.
-    public static func querySync(host: String, port: UInt16, interfaceIndex: UInt32 = 0,
+    /// Blocking: for a caller on a thread of its own (a dispatch queue, never the Swift concurrency pool).
+    public static func querySync(host: String, port: UInt16, interfaceIndex: UInt32 = 0, onto base: TVLevels = TVLevels(),
                                  timeout: TimeInterval = queryTimeout) -> TVLevels? {
         guard let ip = parseIPv4(host) else { return nil }
         let me = senderIdentity()
-        let start = Date()
         let ifindex = interfaceIndex != 0 ? interfaceIndex : interfaceFor(ip)?.index ?? 0
-        // Connecting and the welcome share the one deadline.
+        // Connecting and the welcome share the one deadline: `timeout` in all. The hello is a probe hello.
         guard let w = probe(ip, port, ifindex: ifindex, me: ProbeIdentity(id: me.id, name: me.name),
-                            connectTimeout: timeout,
-                            welcomeTimeout: max(0.05, timeout - Date().timeIntervalSince(start))),
+                            connectTimeout: timeout, welcomeTimeout: timeout, within: timeout),
               w["t"] as? String == "welcome" else { return nil }
-        var levels = TVLevels()
+        var levels = base
         levels.apply(welcome: w)
         return levels
     }

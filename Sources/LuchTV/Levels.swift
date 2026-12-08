@@ -7,22 +7,23 @@ import LuchNet
 import LuchProto
 
 extension TVLevels {
-    /// The levels `d` tells now, or nil when it tells nothing in `timeout` (or is a kind that has no way to say).
-    public static func of(_ d: Device, timeout: Double = queryTimeout) -> TVLevels? {
+    /// The levels `d` tells now, read onto `base` (what was known), or nil when it tells nothing in `timeout` (or is a
+    /// kind that has no way to say).
+    public static func of(_ d: Device, onto base: TVLevels = TVLevels(), timeout: Double = queryTimeout) -> TVLevels? {
         switch d.control {
         case .dlna(_, _, let rendering?):
             let rc = DLNA.Soap(url: rendering.url, type: rendering.type)
             let master = [("InstanceID", "0"), ("Channel", "Master")]
             let start = now()
             guard case .success(let body) = rc.call("GetVolume", master, timeout: timeout) else { return nil }
-            var levels = TVLevels()
+            var levels = base
             let left = max(0.1, timeout - (now() - start))
             let mute = (try? rc.call("GetMute", master, timeout: left).get()).flatMap { XML.text($0, "CurrentMute") }
             levels.apply(dlnaVolume: XML.text(body, "CurrentVolume"), mute: mute)
             return levels.isEmpty ? nil : levels
         default:
             guard d.kind == .cast, let status = castStatus(d, timeout: timeout) else { return nil }
-            var levels = TVLevels()
+            var levels = base
             levels.apply(castStatus: status)
             return levels.isEmpty ? nil : levels
         }
