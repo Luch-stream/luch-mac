@@ -156,6 +156,65 @@ final class TVAlbumTests: XCTestCase {
         XCTAssertNil(fake.with { $0.app })
     }
 
+    /// A picture the TV takes long to load holds nothing up: a stop meanwhile ends the show at once, and the turn
+    /// asked for is told it did not happen.
+    func testAStopWhileAChromecastLoadsAPictureIsNotHeldUp() throws {
+        let fake = try FakeCast(dur: 600)
+        let d = CastDNS.device(address: "127.0.0.1", port: fake.port,
+                               txt: ["id": "1c4f3a2b9d8e7f60a1b2c3d4e5f60718", "md": "Chromecast", "fn": "Living room TV",
+                                     "ca": "4101"])!
+        let tvs = TVs()
+        tvs.saw(d)
+        let srv = try files()
+        let states = States()
+        tvs.onState = { _, m in states.add(m.dictionary.jsonObject) }
+        XCTAssertEqual(run(tvs, d.id, srv, ["cmd": "cast", "items": try album(2)])["kind"] as? String, "photo")
+        states.until("the first") { $0["photo_index"] as? Int == 0 }
+        fake.with { $0.loadsUnanswered = 1 }
+        let turned = Box<[String: Any]?>(nil)
+        let asked = expectation(description: "the turn answered")
+        DispatchQueue.global().async {
+            turned.value = self.run(tvs, d.id, srv, ["cmd": "media_cmd", "media": ["do": "next"]])
+            asked.fulfill()
+        }
+        XCTAssertTrue(waitUntil(3) { fake.with { $0.log.filter { $0 == "media LOAD" }.count == 2 } })
+        let t0 = Date()
+        XCTAssertNil(run(tvs, d.id, srv, ["cmd": "stop_cast"])["error"])
+        XCTAssertLessThan(Date().timeIntervalSince(t0), 5, "not held up by the LOAD")
+        XCTAssertEqual(states.until("stopped", timeout: 5)["reason"] as? String, "sender")
+        wait(for: [asked], timeout: 5)
+        XCTAssertNotNil(turned.value?["error"], "the turn did not happen: \(turned.value ?? [:])")
+    }
+
+    /// While a picture loads, the app closed on the TV is noticed (its RECEIVER_STATUS no longer names it).
+    func testAnAppClosedOnTheTVWhileAPictureLoadsIsNoticed() throws {
+        let fake = try FakeCast(dur: 600)
+        let d = CastDNS.device(address: "127.0.0.1", port: fake.port,
+                               txt: ["id": "1c4f3a2b9d8e7f60a1b2c3d4e5f60718", "md": "Chromecast", "fn": "Living room TV",
+                                     "ca": "4101"])!
+        let tvs = TVs()
+        tvs.saw(d)
+        let srv = try files()
+        let states = States()
+        tvs.onState = { _, m in states.add(m.dictionary.jsonObject) }
+        XCTAssertEqual(run(tvs, d.id, srv, ["cmd": "cast", "items": try album(2)])["kind"] as? String, "photo")
+        states.until("the first") { $0["photo_index"] as? Int == 0 }
+        fake.with { $0.loadsUnanswered = 1 }
+        DispatchQueue.global().async { _ = self.run(tvs, d.id, srv, ["cmd": "media_cmd", "media": ["do": "next"]]) }
+        XCTAssertTrue(waitUntil(3) { fake.with { $0.log.filter { $0 == "media LOAD" }.count == 2 } })
+        fake.with { t in
+            t.app = nil
+            t.push = t.receiverStatus(0)
+        }
+        XCTAssertEqual(states.until("stopped", timeout: 5)["state"] as? String, "stopped")
+    }
+
+    private func waitUntil(_ seconds: Double, _ done: () -> Bool) -> Bool {
+        let until = Date().addingTimeInterval(seconds)
+        while !done(), Date() < until { Thread.sleep(forTimeInterval: 0.05) }
+        return done()
+    }
+
     // MARK: - AirPlay, paired
 
     /// Several photos to a paired AirPlay TV: mirrored as stills (one `/photo` each would not turn), as luch-win.

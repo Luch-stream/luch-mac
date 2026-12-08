@@ -80,6 +80,12 @@ final class Album {
 
     private func restart() { due = interval.map { now() + $0 } }
 
+    /// A turn that did not happen: a slideshow waits its interval again before the next try.
+    func missed(_ why: String) {
+        log("tv: slideshow: \(why)")
+        restart()
+    }
+
     /// When a slideshow turns next; nil: not by itself.
     var deadline: Double? { paused || count < 2 ? nil : due }
 
