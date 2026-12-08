@@ -37,7 +37,15 @@ public final class CastSession: @unchecked Sendable {
     nonisolated(unsafe) public static var navTimeout: TimeInterval = 30
     private var go: String?
     private var goTimer: DispatchWorkItem?
+    /// The media_go waited for (its token), until it is answered, given up on or a newer one comes; nil when none.
+    private var waiting: UInt64?
+    private var lastToken: UInt64 = 0
     private var navKnown = true
+
+    /// The token of the media_go waited for now; nil when none.
+    var goToken: UInt64? {
+        lock.withLock { waiting }
+    }
 
     /// The receiver's media_go not yet taken: "next" or "prev".
     public var pendingGo: String? {
@@ -74,28 +82,35 @@ public final class CastSession: @unchecked Sendable {
     /// A media_go is over (switched, failed, ended): nothing waits for it. Under `lock`.
     private func endGo() {
         go = nil
+        waiting = nil
         goTimer?.cancel()
         goTimer = nil
     }
 
     private func asked(_ to: String) {
-        let timer = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            let late = self.lock.withLock { () -> Bool in
-                guard self.goTimer != nil else { return false }
-                self.endGo()
-                return true
-            }
-            guard late else { return }
-            Task { await self.ctl.send(.error(ErrorPayload(code: "nav_failed", detail: "the browser did not switch the episode",
-                                                           for: "media_go"))) }
-        }
-        lock.withLock {
+        let token = lock.withLock { () -> UInt64 in
             endGo()
+            lastToken &+= 1
             go = to
-            goTimer = timer
+            waiting = lastToken
+            return lastToken
         }
+        let timer = DispatchWorkItem { [weak self] in self?.goTimedOut(token) }
+        lock.withLock { if waiting == token { goTimer = timer } }
         DispatchQueue.global().asyncAfter(deadline: .now() + Self.navTimeout, execute: timer)
+    }
+
+    /// The time for the media_go `token` names is up: when it still waits, this sender answers nav_failed itself.
+    /// A timer that fires late (its cancel came while it ran) finds a newer media_go, or an answer, and does nothing.
+    func goTimedOut(_ token: UInt64) {
+        let late = lock.withLock { () -> Bool in
+            guard waiting == token else { return false }
+            endGo()
+            return true
+        }
+        guard late else { return }
+        Task { await ctl.send(.error(ErrorPayload(code: "nav_failed", detail: "the browser did not switch the episode",
+                                                  for: "media_go"))) }
     }
 
     /// The receiver's volume as it last said ({"level":N,"muted":B}); nil when it keeps its volume to itself.

@@ -245,4 +245,34 @@ final class EpisodesTests: XCTestCase {
         XCTAssertEqual(detail.unicodeScalars.count, 300)
         try? runBlocking { await s.close() }
     }
+
+    /// Each media_go's timer is its own: one that fires late (its cancel raced it) neither gives up on a newer
+    /// media_go nor answers one the browser already answered.
+    func testALateTimerLeavesANewerMediaGoAlone() throws {
+        let tv = GalleryReceiver()
+        let s = try open(tv)
+        tv.say(["t": "media_go", "to": "next"])
+        wait("media_go waits") { s.pendingGo == "next" }
+        let first = try XCTUnwrap(s.goToken)
+        tv.say(["t": "media_go", "to": "prev"])
+        wait("a newer media_go waits") { s.pendingGo == "prev" }
+        s.goTimedOut(first)
+        Thread.sleep(forTimeInterval: 0.3)
+        XCTAssertEqual(s.pendingGo, "prev", "the newer media_go still waits")
+        XCTAssertTrue(navFailed(tv).isEmpty, "no nav_failed for it")
+
+        let second = try XCTUnwrap(s.goToken)
+        try runBlocking { await s.navFailed("no previous episode") }
+        wait("the browser's answer reached the TV") { self.navFailed(tv).count == 1 }
+        s.goTimedOut(second)
+        Thread.sleep(forTimeInterval: 0.3)
+        XCTAssertEqual(navFailed(tv).count, 1, "an answered media_go is not answered again")
+
+        tv.say(["t": "media_go", "to": "next"])
+        wait("media_go waits") { s.pendingGo == "next" }
+        s.goTimedOut(try XCTUnwrap(s.goToken))
+        wait("its own timer gives up") { self.navFailed(tv).count == 2 }
+        XCTAssertEqual(navFailed(tv).last?["detail"] as? String, "the browser did not switch the episode")
+        try? runBlocking { await s.close() }
+    }
 }
