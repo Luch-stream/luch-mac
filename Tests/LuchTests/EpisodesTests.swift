@@ -206,25 +206,60 @@ final class EpisodesTests: XCTestCase {
         XCTAssertEqual((long?["detail"] as? String)?.unicodeScalars.count, 300)
     }
 
+    /// What a page might give: every kind of character the shared rule (PROTOCOL.md 4b) turns into a space, fields the
+    /// schema does not know, numbers as text, beyond 2^53−1 or below 0, an emoji where the cut falls.
     private let dirty: [String: Any] = [
-        "show": "Of\u{202E}fice\r\n", "title": "\u{0}Five\u{2066}\u{200F}  ", "season": 1, "episode": "5",
-        "prev": ["title": "Four\u{061C}\u{85}\u{7F}x\u{1B}[2J", "season": 1, "evil": "x"],
-        "next": ["title": String(repeating: "й", count: 500)], "by": "Kodik <b>", "outro_at": -3, "evil": "x",
+        "show": "Of\u{202E}fice\r\n", "title": "\u{0}Five\u{2066}\u{200F}  \u{2028}x\u{2029}y\u{200B}z\u{FEFF}",
+        "season": 1, "episode": "5",
+        "prev": ["title": "Four\u{061C}\u{85}\u{7F}x\u{1B}[2J\u{2060}\u{2065}\u{FFF9}\u{FFFB}\u{200D}.", "season": 9_007_199_254_740_992,
+                 "episode": 4, "evil": "x"],
+        "next": ["title": String(repeating: "й", count: 199) + "😀👍", "episode": 9_007_199_254_740_991],
+        "by": "Kodik", "outro_at": -3, "evil": "x",
     ]
 
     private func checkClean(_ n: [String: Any], _ file: StaticString = #filePath, _ line: UInt = #line) {
         XCTAssertEqual(n["show"] as? String, "Of fice", file: file, line: line)
-        XCTAssertEqual(n["title"] as? String, "Five", file: file, line: line)
+        XCTAssertEqual(n["title"] as? String, "Five x y z", "runs of spaces become one", file: file, line: line)
         XCTAssertEqual(n["season"] as? Int, 1, file: file, line: line)
         XCTAssertNil(n["episode"], "a number as text is no number", file: file, line: line)
-        XCTAssertNil(n["by"], "not an adapter's id", file: file, line: line)
+        XCTAssertEqual(n["by"] as? String, "kodik", "an adapter's id, lowercased", file: file, line: line)
         XCTAssertNil(n["outro_at"], "below 0", file: file, line: line)
         XCTAssertNil(n["evil"], "not in the schema", file: file, line: line)
         let prev = n["prev"] as? [String: Any] ?? [:]
-        XCTAssertEqual(prev["title"] as? String, "Four   x [2J", file: file, line: line)
+        XCTAssertEqual(prev["title"] as? String, "Four x [2J .", file: file, line: line)
+        XCTAssertNil(prev["season"], "beyond 2^53−1", file: file, line: line)
+        XCTAssertEqual(prev["episode"] as? Int, 4, file: file, line: line)
         XCTAssertNil(prev["evil"], file: file, line: line)
-        XCTAssertEqual((n["next"] as? [String: Any])?["title"] as? String, String(repeating: "й", count: 200),
+        let next = n["next"] as? [String: Any] ?? [:]
+        XCTAssertEqual(next["title"] as? String, String(repeating: "й", count: 199) + "😀", "200 code points, the emoji whole",
                        file: file, line: line)
+        XCTAssertEqual(next["episode"] as? Int, 9_007_199_254_740_991, file: file, line: line)
+    }
+
+    /// The rest of the rule: empty text is no field, a `by` that is no adapter's id is dropped, a prev or next that is
+    /// not an object is null, only JSON numbers that are finite count.
+    func testTheSharedNavRule() throws {
+        let server = FileServer()
+        try server.start(port: 0, address: "127.0.0.1")
+        defer { server.stop() }
+        func cleaned(_ nav: [String: Any]) throws -> [String: Any] {
+            let msg = try Cast.build(["https://office.test/v/5.mp4"], o: try CastOptions(json: ["nav": nav]), server: server,
+                                     client: "127.0.0.1", me: "127.0.0.1")
+            return try XCTUnwrap(msg.dictionary.jsonObject["nav"] as? [String: Any])
+        }
+        let n = try cleaned(["show": " \u{200B}\n ", "title": "", "by": "Kodik <b>", "prev": "Four", "next": 5,
+                             "season": true, "episode": 2.5, "outro_at": 1280.5])
+        XCTAssertNil(n["show"], "only spaces once cleaned")
+        XCTAssertNil(n["title"])
+        XCTAssertNil(n["by"])
+        XCTAssertTrue(n["prev"] is NSNull, "not an object")
+        XCTAssertTrue(n["next"] is NSNull)
+        XCTAssertNil(n["season"], "a boolean is no number")
+        XCTAssertEqual(n["episode"] as? Double, 2.5)
+        XCTAssertEqual(n["outro_at"] as? Double, 1280.5)
+        let e = try cleaned(["prev": ["title": "\u{2028}"], "next": NSNull()])
+        XCTAssertEqual((e["prev"] as? [String: Any])?.isEmpty, true, "an episode with nothing left")
+        XCTAssertTrue(e["next"] is NSNull)
     }
 
     /// The page's text goes to the TV's buttons as one clean line: no line breaks, controls or direction marks
