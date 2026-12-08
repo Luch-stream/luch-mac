@@ -18,8 +18,11 @@ private final class HiddenScreenReceiver: @unchecked Sendable {
     private var client: Int32 = -1
     private let lock = NSLock()
     private var got: [[String: Any]] = []
+    /// What it answers a show with: `screen_not_shown` unless told otherwise.
+    private let replies: (String) -> [[String: Any]]
 
-    init() {
+    init(replies: @escaping (String) -> [[String: Any]] = { [["t": "error", "code": "screen_not_shown", "for": $0]] }) {
+        self.replies = replies
         let listener = socket(AF_INET, SOCK_STREAM, 0)
         self.listener = listener
         var a = sockaddr_in()
@@ -53,7 +56,7 @@ private final class HiddenScreenReceiver: @unchecked Sendable {
                     switch m["t"] as? String {
                     case "hello": say(["t": "welcome", "v": 1, "name": "Living room TV", "modes": ["photo"]])
                     case let t? where ["media", "photo", "doc", "open_app"].contains(t):
-                        say(["t": "error", "code": "screen_not_shown", "for": t])
+                        for r in replies(t) { say(r) }
                     default: break
                     }
                 }
@@ -205,4 +208,128 @@ final class ScreenNotShownTests: XCTestCase {
         XCTAssertTrue(Plain.screenAdb.contains("ru.toxblh.luch "))
         XCTAssertTrue(Plain.screenAdb.contains("ru.toxblh.luch.dev"))
     }
+
+    /// Review: a late error other than screen_not_shown (the TV opened, then could not play it) ends the wait with
+    /// what the first answer would have said, not a wait that never ends.
+    func testALateErrorEndsTheWaitWithItsOwnWords() throws {
+        let tv = HiddenScreenReceiver()
+        let session = try runBlocking { try await CastSession.open(tv.receiver) }
+        let files = try files()
+        defer { files.stop() }
+        var waits: [ScreenWait] = []
+        let waitsLock = NSLock()
+        session.onWait = { w in waitsLock.withLock { waits.append(w) } }
+        _ = try runBlocking { try await session.cast([self.video()], options: CastOptions(json: [:]), server: files) }
+        XCTAssertEqual(session.waiting, "media")
+
+        tv.say(["t": "error", "code": "media_failed", "for": "media", "detail": "404"])
+        wait("the late error ends the wait") { session.waiting == nil }
+        XCTAssertNil(session.showing, "nothing is shown any more")
+        XCTAssertEqual(session.state?.state, "error")
+        XCTAssertEqual(session.state?.detail, "media_failed: 404")
+        XCTAssertFalse(session.isOver, "the link stays: the TV is there, only this show failed")
+        XCTAssertEqual(waitsLock.withLock { waits }, [.waiting("media"), .failed("media_failed: 404")])
+        XCTAssertEqual(CastSession.refusal(ErrorPayload(code: "no_app", for: "open_app")), "the TV has no YouTube app")
+        XCTAssertEqual(CastSession.refusal(ErrorPayload(code: "unknown", for: "doc")),
+                       "this receiver version cannot show that yet: update it")
+    }
+
+    /// Review: open_app has no stop in the protocol, so the wait ends here after about 70 s (as on Windows).
+    func testAnAppNobodyOpenedEndsTheWaitByItself() throws {
+        XCTAssertEqual(CastSession.appWait, 70, accuracy: 5)
+        let tv = HiddenScreenReceiver()
+        let session = try runBlocking { try await CastSession.open(tv.receiver) }
+        session.appWaitForTests = 0.3
+        let files = try files()
+        defer { files.stop() }
+        var waits: [ScreenWait] = []
+        let waitsLock = NSLock()
+        session.onWait = { w in waitsLock.withLock { waits.append(w) } }
+        let kind = try runBlocking {
+            try await session.cast(["https://www.youtube.com/watch?v=dQw4w9WgXcQ"], options: CastOptions(json: [:]), server: files)
+        }
+        XCTAssertEqual(kind, "app")
+        XCTAssertEqual(session.waiting, "app")
+        wait("nobody opened it: the wait ends by itself") { session.waiting == nil }
+        XCTAssertNil(session.showing)
+        XCTAssertEqual(waitsLock.withLock { waits }, [.waiting("app"), .nobody])
+    }
+
+    /// Review: a screen_not_shown that comes after the ready (out of order) does not start a wait again.
+    func testScreenNotShownAfterTheReadyIsIgnored() throws {
+        let tv = HiddenScreenReceiver { t in
+            [["t": "\(t)_ready"], ["t": "error", "code": "screen_not_shown", "for": t]]
+        }
+        let session = try runBlocking { try await CastSession.open(tv.receiver) }
+        let files = try files()
+        defer { files.stop() }
+        XCTAssertEqual(try runBlocking {
+            try await session.cast([self.video()], options: CastOptions(json: [:]), server: files)
+        }, "media")
+        Thread.sleep(forTimeInterval: 0.3)
+        XCTAssertNil(session.waiting, "the ready came first: the show is on")
+        XCTAssertNotEqual(session.state?.state, "waiting")
+    }
+
+    /// Review: the browser's host passes these on as they are (PROTOCOL.md 4): the wait exactly as
+    /// {"state":"waiting","reason":"screen_not_shown"}, and after a late media_ready a plain {"state":"loading"}.
+    func testTheBrowserHostGetsTheWaitAndTheLateReadyExactly() throws {
+        let tv = HiddenScreenReceiver()
+        let caster = Caster()
+        _ = caster.handle(["cmd": "cast", "items": [video()]], receivers: [tv.receiver])
+        let state = caster.handle(["cmd": "media_state"], receivers: [tv.receiver])["state"] as? [String: Any]
+        XCTAssertEqual(state as NSDictionary?, ["state": "waiting", "reason": "screen_not_shown"] as NSDictionary)
+        tv.say(["t": "media_ready"])
+        wait("the late ready") { caster.existing("test")?.waiting == nil }
+        let after = caster.handle(["cmd": "media_state"], receivers: [tv.receiver])["state"] as? [String: Any]
+        XCTAssertEqual(after as NSDictionary?, ["state": "loading"] as NSDictionary)
+    }
+
+    /// Review: the notification waits for the permission, and the steps keep their order: a wait cleared before the
+    /// permission came shows nothing.
+    func testNoticesKeepTheirOrderAcrossThePermission() {
+        let center = FakeNoticeCenter()
+        let notices = ScreenNotices(center: center)
+        let r = Receiver(id: "tv", name: "TV", model: "", address: "127.0.0.1", interfaceName: "", interfaceIndex: 0,
+                         port: 1, service: "")
+        notices.tell(r, .waiting("media"))
+        notices.tell(r, .shown)
+        center.grant()
+        notices.flush()
+        XCTAssertEqual(center.log, ["remove luch-screen-tv"], "nothing posted for a wait already over: the later step replaces it")
+        notices.tell(r, .waiting("photo"))
+        notices.flush()
+        notices.tell(r, .nobody)
+        notices.flush()
+        XCTAssertEqual(center.log.suffix(2), ["add luch-screen-tv: \(Plain.screenNotShown)",
+                                              "add luch-screen-tv: \(Plain.nobodyOpened)"])
+    }
+}
+
+/// A notification center whose permission comes when the test says.
+private final class FakeNoticeCenter: NoticeCenter, @unchecked Sendable {
+    private let lock = NSLock()
+    private var waiting: [@Sendable (Bool) -> Void] = []
+    private var granted: Bool?
+    private(set) var log: [String] = []
+
+    func authorize(_ done: @escaping @Sendable (Bool) -> Void) {
+        let now = lock.withLock { () -> Bool? in
+            if granted == nil { waiting.append(done) }
+            return granted
+        }
+        if let now { done(now) }
+    }
+
+    func grant() {
+        let all = lock.withLock { () -> [@Sendable (Bool) -> Void] in
+            granted = true
+            defer { waiting = [] }
+            return waiting
+        }
+        all.forEach { $0(true) }
+    }
+
+    func add(_ id: String, title: String, body: String) { lock.withLock { log.append("add \(id): \(body)") } }
+    func remove(_ id: String) { lock.withLock { log.append("remove \(id)") } }
 }

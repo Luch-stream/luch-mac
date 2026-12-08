@@ -149,7 +149,7 @@ final class Caster {
                     // Nobody opened the show on the TV: the reason stays, so the browser's host can pass it on.
                     return ["ok": true, "state": ["state": "stopped", "reason": why]]
                 }
-                return ["ok": true, "state": s?.state.map { Message.mediaState($0).dictionary.jsonObject } ?? [:]]
+                return ["ok": true, "state": s?.stateForBrowser ?? [:]]
             case "stop_cast":
                 lock.lock()
                 let s = sessions[r.id]

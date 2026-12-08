@@ -8,7 +8,50 @@ import LuchNet
 import LuchProto
 import UserNotifications
 
-enum ScreenNotices {
+/// Where the notifications go: the system's notification center, or a fake one in the tests.
+protocol NoticeCenter: AnyObject, Sendable {
+    /// Asks for the permission once; `done` says whether notifications may be shown.
+    func authorize(_ done: @escaping @Sendable (Bool) -> Void)
+    func add(_ id: String, title: String, body: String)
+    func remove(_ id: String)
+}
+
+final class SystemNoticeCenter: NoticeCenter {
+    func authorize(_ done: @escaping @Sendable (Bool) -> Void) {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { granted, _ in done(granted) }
+    }
+
+    func add(_ id: String, title: String, body: String) {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+    }
+
+    func remove(_ id: String) {
+        let center = UNUserNotificationCenter.current()
+        center.removeDeliveredNotifications(withIdentifiers: [id])
+        center.removePendingNotificationRequests(withIdentifiers: [id])
+    }
+}
+
+/// `@unchecked Sendable`: `granted` is only touched on `queue`.
+final class ScreenNotices: @unchecked Sendable {
+    /// Outside an app bundle (swift run) the notification center is not there at all.
+    static let shared: ScreenNotices? = Bundle.main.bundleIdentifier != nil ? ScreenNotices(center: SystemNoticeCenter()) : nil
+
+    private let center: NoticeCenter
+    /// Every step in order, each after the permission is known: a wait cleared before it was granted shows nothing.
+    private let queue = DispatchQueue(label: "luch.screen-notices")
+    private var granted: Bool?
+    /// The last step told for each notification: an older one still queued is skipped, as a later one replaces it.
+    private let lock = NSLock()
+    private var latest: [String: Int] = [:]
+
+    init(center: NoticeCenter) {
+        self.center = center
+    }
+
     static func identifier(_ r: Receiver) -> String { "luch-screen-\(r.id)" }
 
     /// What the notification says for a wait's step; nil when the notification goes.
@@ -16,28 +59,44 @@ enum ScreenNotices {
         switch w {
         case .waiting: return Plain.screenNotShown
         case .nobody: return Plain.nobodyOpened
+        case let .failed(why): return Plain.problem(why) ?? why
         case .shown: return nil
         }
     }
 
     static func tell(_ r: Receiver, _ w: ScreenWait) {
         log("app: \(r.name): \(w)")
-        // Outside an app bundle (swift run, the tests) the notification center is not there at all.
-        guard Bundle.main.bundleIdentifier != nil else { return }
-        let center = UNUserNotificationCenter.current()
-        let id = identifier(r)
-        guard let body = words(w) else {
-            center.removeDeliveredNotifications(withIdentifiers: [id])
-            center.removePendingNotificationRequests(withIdentifiers: [id])
-            return
+        shared?.tell(r, w)
+    }
+
+    func tell(_ r: Receiver, _ w: ScreenWait) {
+        let id = Self.identifier(r)
+        let body = Self.words(w)
+        let step = lock.withLock { () -> Int in
+            latest[id, default: 0] += 1
+            return latest[id]!
         }
-        center.requestAuthorization(options: [.alert]) { granted, _ in
-            guard granted else { return }
-            let content = UNMutableNotificationContent()
-            content.title = r.name
-            content.body = body
+        queue.async { [self] in
+            if granted == nil {
+                // The first step waits here for the answer, and every later one behind it.
+                let answered = DispatchSemaphore(value: 0)
+                let box = Handoff<Bool>()
+                center.authorize { ok in
+                    box.set(ok)
+                    answered.signal()
+                }
+                answered.wait()
+                granted = box.value ?? false
+            }
+            guard lock.withLock({ latest[id] == step }) else { return }
+            guard let body else { return center.remove(id) }
             // The same identifier: "nobody opened it" takes the place of "open Luch on the TV".
-            center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+            if granted == true { center.add(id, title: r.name, body: body) }
         }
+    }
+
+    /// Waits until every step told so far is done (the tests).
+    func flush() {
+        queue.sync {}
     }
 }
