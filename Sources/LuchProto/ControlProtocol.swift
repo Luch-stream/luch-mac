@@ -287,7 +287,7 @@ public struct HardwareDisplay: Codable, Sendable, Equatable {
         self.rotation = d["rotation"]?.decode(Int.self)
         self.refresh = d["refresh"]?.decode(Int.self)
         self.density = d["density"]?.decode(Double.self)
-        self.hdr = d["hdr"].flatMap { v -> [String]? in if case let .bool(b) = v { return b ? ["hdr10"] : [] }; return v.decode([String].self) }
+        self.hdr = d["hdr"].flatMap { v -> [String]? in if case let .bool(b) = v { return b ? ["hdr10"] : [] }; return v.array?.compactMap(\.string) }
         self.game_mode = d["game_mode"]?.decode(Bool.self)
         self.width = d["width"]?.decode(Int.self)
         self.height = d["height"]?.decode(Int.self)

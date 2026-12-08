@@ -241,8 +241,9 @@ SWIFT_FIELDS = {"1080p60": "p1080_60", "1080p120": "p1080_120", "2160p30": "p216
                 "10bit": "ten_bit"}
 # What older peers sent that a field still reads (protocol/legacy): Swift turning the JSONValue `v` into the field.
 LEGACY = {
-    # Mac and Windows receivers before 0.7: a Boolean. false is none, true HDR10, which every HDR screen shows.
-    ("HardwareDisplay", "hdr"): 'if case let .bool(b) = v { return b ? ["hdr10"] : [] }; return v.decode([String].self)',
+    # Mac and Windows receivers before 0.7: a Boolean. false is none, true HDR10, which every HDR screen shows. In a
+    # list the names are read and anything else (Android's number for a type not named yet) is skipped.
+    ("HardwareDisplay", "hdr"): 'if case let .bool(b) = v { return b ? ["hdr10"] : [] }; return v.array?.compactMap(\\.string)',
 }
 SCALARS = {"string": "String", "integer": "Int", "number": "Double", "boolean": "Bool"}
 
