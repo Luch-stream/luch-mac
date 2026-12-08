@@ -19,6 +19,11 @@ public final class PDFPages: @unchecked Sendable {
     private let lock = NSCondition()
     private var made = Set<Int>()
     private var making = Set<Int>()
+    /// PDFKit's document is not drawn from two threads at once (a page asked for while the next is drawn aside).
+    private let drawing = NSLock()
+    private var drawingNow = 0
+    /// The most pages drawn at the same moment (a test's: one).
+    private(set) var mostAtOnce = 0
 
     public init(_ url: URL) throws {
         guard let d = PDFDocument(url: url) else { throw TVError("\(url.lastPathComponent): not a PDF that opens") }
@@ -77,7 +82,12 @@ public final class PDFPages: @unchecked Sendable {
             lock.broadcast()
             lock.unlock()
         }
-        try draw(n)
+        try drawing.withLock {
+            drawingNow += 1
+            mostAtOnce = max(mostAtOnce, drawingNow)
+            defer { drawingNow -= 1 }
+            try draw(n)
+        }
         lock.lock()
         made.insert(n)
         lock.unlock()

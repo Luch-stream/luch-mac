@@ -251,6 +251,19 @@ final class TVAlbumTests: XCTestCase {
 
     // MARK: - PDF
 
+    /// Pages asked for from several threads (the TV's turn, the next one drawn aside) are drawn one at a time: one
+    /// PDFKit document is not drawn on two threads at once.
+    func testAPDFsPagesAreDrawnOneAtATime() throws {
+        let doc = try PDFPages(URL(fileURLWithPath: try pdf(8)))
+        let failed = Guarded(0)
+        DispatchQueue.concurrentPerform(iterations: 8) { n in
+            do { try doc.ready(n) } catch { failed.change { $0 += 1 } }
+        }
+        XCTAssertEqual(failed.value, 0)
+        for n in 0..<8 { XCTAssertTrue(doc.wait(made: n, within: 10), "page \(n + 1)") }
+        XCTAssertEqual(doc.mostAtOnce, 1)
+    }
+
     func testAPDFsPagesAreDrawn1920Wide() throws {
         let doc = try PDFPages(URL(fileURLWithPath: try pdf(3)))
         XCTAssertEqual(doc.count, 3)
