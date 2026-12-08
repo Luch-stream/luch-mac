@@ -91,9 +91,25 @@ case "list":
         let model = receiver["model"] as? String ?? ""
         // luch, cast or dlna: how the TV is reached (a TV without the Luch app plays files and links only).
         let kind = receiver["kind"] as? String ?? "luch"
-        return ["\(name)\(mirroring)", "\(address):\(port)", iface.isEmpty ? "-" : iface, kind, model]
+        // The TV's volume and battery as Luch.app last heard them (`luchctl levels` asks again).
+        let levels = (receiver["levels"] as? [String: Any])?["text"] as? String ?? ""
+        return ["\(name)\(mirroring)", "\(address):\(port)", iface.isEmpty ? "-" : iface, kind, model,
+                levels.isEmpty ? "-" : levels]
     }
-    if !rows.isEmpty { Table.print(header: ["RECEIVER", "ADDRESS", "NET", "KIND", "MODEL"], rows: rows) }
+    if !rows.isEmpty { Table.print(header: ["RECEIVER", "ADDRESS", "NET", "KIND", "MODEL", "LEVELS"], rows: rows) }
+
+case "levels":
+    // Every TV asked for its volume and battery (PROTOCOL.md 4e), the answers read once they had their time.
+    _ = call(["cmd": "levels", "refresh": true])
+    Thread.sleep(forTimeInterval: 1.7)
+    // Every TV listed, {} for one that told nothing.
+    let known = (call(["cmd": "levels"])["levels"] as? [[String: Any]] ?? []).filter {
+        !(((($0["levels"] as? [String: Any])?["text"] as? String) ?? "").isEmpty)
+    }
+    if known.isEmpty { print("no TV told a volume or a battery below 100%") }
+    for tv in known {
+        print("\(tv["name"] as? String ?? "?")\t\((tv["levels"] as? [String: Any])?["text"] as? String ?? "")")
+    }
 
 case "mirror":
     var request: [String: Any] = ["cmd": "mirror"]
@@ -190,7 +206,7 @@ case "stats":
         let mbps = (stats["mbps"] as? NSNumber)?.doubleValue ?? 0
         var line = String(format: "≈ %.0f ms · host %.1f · rtt %.1f · %.0f fps · %.1f Mbit/s", est, host, rtt, fps, mbps)
         if let decode { line += String(format: " · decode %.1f", decode) }
-        // The TV's own numbers, raw, whether or not "Watch the TV's Heat and Battery" is on.
+        // The TV's own numbers, raw, whether or not "Watch the TV's Heat" is on.
         if let battery = (stats["battery"] as? NSNumber)?.intValue {
             line += " · TV \(battery)%"
             if (stats["charging"] as? NSNumber)?.boolValue == true { line += "⚡" }
@@ -332,7 +348,7 @@ case "blank" where (2...3).contains(args.count):
     fail(callPicking(withReceiver(["cmd": "annotate", "msg": ["t": "blank", "on": word == "on"]], name)))
 
 case "watch-device" where args.count == 1 || (args.count == 2 && ["on", "off"].contains(args[1])):
-    // Watch the TV's heat and battery: a badge on a hot TV and notes in the menu, from the next start (off by default).
+    // Watch the TV's heat: a badge on a hot TV and notes in the menu, from the next start (off by default).
     let r = call(args.count == 2 ? ["cmd": "watch_device", "on": args[1] == "on"] : ["cmd": "watch_device"])
     fail(r)
     print((r["watch_device"] as? Bool) == true ? "on" : "off")
@@ -467,7 +483,7 @@ case "ping":
 
 default:
     print("""
-    usage: luchctl list | mirror [r] [fast|monitor|window|virtual|audio|asis|extend|speed|quality|mac] [display|window] [--system]
+    usage: luchctl list | levels | mirror [r] [fast|monitor|window|virtual|audio|asis|extend|speed|quality|mac] [display|window] [--system]
                           [--codec auto|h264|hevc] [--profile baseline|main|high] [--frame-ms N]
                    | stats | state | stop | ping
                    | cast <file|link>... [--to r] [--title T] [--start m:ss] [--sub file] [--relay] | stop-cast [r]
@@ -484,7 +500,7 @@ default:
            next slide, notes, timer; the mouse is a laser pointer, dragging draws, a clicker turns the slides)
            quiet: hide notification banners while presenting or mirroring (ask: the app asks once); macOS allows it
            only through Shortcuts, so the app adds two shortcuts the first time
-           watch-device: watch the TV's heat and battery (off by default): on, a hot TV shows a badge over the
+           watch-device: watch the TV's heat (off by default): on, a hot TV shows a badge over the
            picture and the menu tells the TV's battery and heat
            receive: this Mac as a receiver too: announced as a Luch receiver, a sender's screen shown in a window
            update: Luch's newest version on GitHub; install downloads it, checks its SHA-256 and signature, puts it in

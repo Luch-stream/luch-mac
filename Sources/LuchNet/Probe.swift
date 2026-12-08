@@ -64,14 +64,22 @@ public struct ProbeIdentity: Sendable {
 
 /// The receiver's welcome at `ip:port`, asked with a probe hello (and the pairing token from its QR code or sound,
 /// when there is one), or nil when nothing there speaks Luch.
+/// `welcomeTimeout`: how long the welcome is waited for once connected. `within`: the most connecting and the welcome
+/// take together (the menu's short query: 1.5 s in all, PROTOCOL.md 4e).
 public func probe(_ ip: UInt32, _ port: UInt16, ifindex: UInt32, me: ProbeIdentity, token: String? = nil,
-                  connectTimeout: TimeInterval = ProbeTimes.connect) -> [String: Any]? {
-    guard let s = tcpConnect(ip, port, ifindex: ifindex, timeout: connectTimeout) else { return nil }
+                  connectTimeout: TimeInterval = ProbeTimes.connect,
+                  welcomeTimeout: TimeInterval = ProbeTimes.welcome,
+                  within total: TimeInterval? = nil) -> [String: Any]? {
+    let start = Date()
+    guard let s = tcpConnect(ip, port, ifindex: ifindex, timeout: min(connectTimeout, total ?? connectTimeout))
+    else { return nil }
     defer { close(s) }
+    let wait = min(welcomeTimeout, (total ?? .infinity) - Date().timeIntervalSince(start))
+    guard wait > 0 else { return nil }
     var hello: [String: Any] = ["t": "hello", "v": Int(Proto.version), "id": me.id, "name": me.name,
                                 "app": Proto.app, "want": [String](), "probe": true]
     if let token { hello["token"] = token }
-    guard writeLine(s, hello), let w = readLine(s, timeout: ProbeTimes.welcome) else { return nil }
+    guard writeLine(s, hello), let w = readLine(s, timeout: wait) else { return nil }
     _ = writeLine(s, ["t": "bye"])
     return w
 }

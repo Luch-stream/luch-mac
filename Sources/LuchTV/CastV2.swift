@@ -183,8 +183,9 @@ public enum CastV2 {
         private var nextID = 0
         private(set) var lastIn = now()
 
-        init(host: String, port: UInt16) throws {
-            stream = try ByteStream.connect(host: host, port: port, parameters: ByteStream.tlsAnyCertificate(), timeout: 5)
+        init(host: String, port: UInt16, timeout: Double = 5) throws {
+            stream = try ByteStream.connect(host: host, port: port, parameters: ByteStream.tlsAnyCertificate(),
+                                            timeout: timeout)
             let (s, inbox) = (stream, inbox)
             Thread.detachNewThread {
                 while let m = CastV2.readFrame(s) { inbox.put(.message(m)) }

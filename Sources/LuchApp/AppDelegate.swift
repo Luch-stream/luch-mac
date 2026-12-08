@@ -106,7 +106,7 @@ final class Preferences: @unchecked Sendable {
         set { defaults.set(newValue, forKey: "mirrorOnLaunch") }
     }
 
-    /// "Watch the TV's Heat and Battery" (MirrorOptions.watchDevice); off until chosen.
+    /// "Watch the TV's Heat" (MirrorOptions.watchDevice); off until chosen.
     var watchDevice: Bool {
         get { (defaults.object(forKey: "watchDevice") as? NSNumber)?.boolValue ?? false }
         set { defaults.set(newValue, forKey: "watchDevice") }
@@ -131,6 +131,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
     private var needsScreenRecording = false
     private var timer: Timer?
     private(set) var receivers: [Receiver] = []
+    /// Each TV's volume and battery next to its name (Levels.swift).
+    let levels = LevelsBoard()
     private var pendingMenuRefresh = false
     private var menuOpen = false
     private var server: LocalServer?
@@ -318,7 +320,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                  "address": receiver.address, "iface": receiver.interfaceName,
                  "port": Int(receiver.port), "kind": TVKind.of(receiver.id).rawValue,
                  "mirroring": (engine != nil && currentReceiverID == receiver.id) || tvMirroring.row == receiver.id,
-                 "media_types": caster.mediaTypes(receiver.id) ?? finding.finder.cachedWelcome(receiver.id)?["media_types"] ?? NSNull()]
+                 "media_types": caster.mediaTypes(receiver.id) ?? finding.finder.cachedWelcome(receiver.id)?["media_types"] ?? NSNull(),
+                 "levels": levels.known[receiver.id]?.dictionary ?? [:]]
+            }]
+        case "levels":
+            // The TVs' volume and battery as known now, every TV listed ({} when nothing is known); with "refresh",
+            // each is asked again (not waited for), its answer in a later call.
+            if request["refresh"] as? Bool == true { askLevels() }
+            return ["levels": receivers.map { r in
+                ["id": r.id, "name": r.name, "levels": levels.known[r.id]?.dictionary ?? [:]]
             }]
         case "state":
             return ["state": state, "streaming": engine != nil, "stats": statsDictionary()]
@@ -442,6 +452,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
             return
         }
         menu.removeAllItems()
+        levels.forgetRows()
 
         // What is happening now, and the way to stop it, before anything else.
         let busy = engine != nil || state != "Idle"
@@ -475,6 +486,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
             let sub = receiver.service == "web" ? webBrowserMenu(receiver)
                 : way.way == .luch ? receiverMenu(receiver) : tvMenu(receiver)
             decorate(item, for: receiver, menu: sub, row: way)
+            levels.show(item, row: receiver.id)
             item.submenu = sub
             if caster.existing(receiver.id)?.showing != nil || currentReceiverID == receiver.id
                 || caster.tvs.session(receiver.id) != nil || tvMirroring.row == receiver.id { item.state = .on }
@@ -557,11 +569,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         }
         display.submenu = displayMenu
         settings.addItem(display)
-        let watch = NSMenuItem(title: "Watch the TV's Heat and Battery", action: #selector(toggleWatchDevice),
+        let watch = NSMenuItem(title: "Watch the TV's Heat", action: #selector(toggleWatchDevice),
                                keyEquivalent: "")
         watch.target = self
         watch.state = Preferences.shared.watchDevice ? .on : .off
-        watch.toolTip = "A 🔥 on the TV when it runs hot, and its battery in this menu. Off: nothing about them is shown"
+        watch.toolTip = "A 🔥 on the TV when it runs hot, and notes on its heat and battery in this menu. The volume and battery next to the TV's name show either way"
         settings.addItem(watch)
         settings.addItem(hotMenuItem())
 
@@ -792,6 +804,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         }
         engine.onStats = { [weak self] stats in
             DispatchQueue.main.async { self?.apply(stats) }
+        }
+        engine.onLevels = { [weak self] l in
+            DispatchQueue.main.async { self?.levels.set(receiver.id, l) }
         }
         let this = ObjectIdentifier(engine)
         engine.onStopped = { [weak self] reason in
@@ -1218,6 +1233,8 @@ extension AppDelegate: NSMenuDelegate {
     func menuWillOpen(_ menu: NSMenu) {
         guard menu === self.menu else { return }
         menuOpen = true
+        // The TVs' volume and battery fill in as they answer; the menu does not wait for them.
+        askLevels()
     }
 
     func menuDidClose(_ menu: NSMenu) {

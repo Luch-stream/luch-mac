@@ -15,13 +15,14 @@ enum Complete {
     }
 
     static let commands: [(String, String)] = [
-        ("list", "receivers on this network"), ("mirror", "show this Mac's screen on a receiver"),
+        ("list", "receivers on this network"), ("levels", "each TV's volume and battery, asked now"),
+        ("mirror", "show this Mac's screen on a receiver"),
         ("stop", "stop showing the screen"), ("stats", "how the session runs"), ("state", "what the app does now"),
         ("cast", "show a file or a link on a receiver"), ("stop-cast", "stop what a receiver plays"),
         ("media", "play, pause, seek what a receiver plays"), ("volume", "a receiver's volume"),
         ("page", "turn a document's pages"), ("blank", "black out a receiver's screen"),
         ("present", "a presentation with the presenter view here"), ("quiet", "hide notifications while showing"),
-        ("watch-device", "watch the TV's heat and battery"),
+        ("watch-device", "watch the TV's heat"),
         ("receive", "this Mac as a receiver too"), ("update", "Luch's newest version"),
         ("sleep", "put a receiver to sleep"), ("wake", "turn a receiver on"), ("find", "look harder for receivers"),
         ("add", "a receiver by its QR link or address"), ("refresh", "look for receivers again"),

@@ -30,10 +30,10 @@ public enum DLNA {
         let type: String
 
         /// Calls `action`: the response body, or the UPnP error (code and description) as text.
-        func call(_ action: String, _ args: [(String, String)]) -> Result<String, TVError> {
+        func call(_ action: String, _ args: [(String, String)], timeout: Double = 5) -> Result<String, TVError> {
             let r = HTTP.call(url, method: "POST",
                               headers: ["Content-Type": "text/xml; charset=\"utf-8\"", "SOAPAction": "\"\(type)#\(action)\""],
-                              body: Data(envelope(type, action, args).utf8), timeout: 5)
+                              body: Data(envelope(type, action, args).utf8), timeout: timeout)
             switch r {
             case .failure(let e): return .failure(TVError("\(action): \(e.message)"))
             case .success(let a):
