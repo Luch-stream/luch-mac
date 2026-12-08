@@ -578,9 +578,9 @@ public final class Playout: @unchecked Sendable {
             // for, the sound stretched by a whole period at a time (NetEq's "expand"), so that whatever comes is
             // played, not thrown away as late; what that adds is caught up after by leaving periods out. With
             // packets after it here, it was lost (or comes later than they): concealed for its length, and skipped;
-            // unless losses come and its copy is still on the way (`copyToCome`): that is waited for the same way.
+            // unless copies are sent and its copy is still on the way (`copyToCome`): that is waited for the same way.
             let before = concealed
-            let (n, stretch) = conceal(expand: waiting.isEmpty || copyToCome(seq, now: now))
+            let (n, stretch) = conceal(expand: waiting.isEmpty || copyToCome(seq))
             concealed += n
             if stretch {
                 shared.add(S.stretched)
@@ -597,15 +597,16 @@ public final class Playout: @unchecked Sendable {
         }
     }
 
-    /// While losses come (copies are waited for in the target), whether frame `seq` may still come as a copy: the
-    /// packet that carries its nearest copy (`redWait` behind it) has not come, nor any after it. The target covers
-    /// that wait only once the regulator has followed it (0.1 % at most): until then, with a few ms of jitter, the
+    /// With copies sent (`redWait`: the nearest one's distance), whether frame `seq` may still come as a copy: the
+    /// packet that carries its nearest copy has not come, nor any after it. The target covers that wait only while
+    /// losses come, and once the regulator has followed it (0.1 % at most): until then, with a few ms of jitter, the
     /// packets right behind the lost one are here before its turn, and it was concealed, its copy coming a few ms
-    /// later and thrown away (2 of 14 such losses in the test; luch-recv lost 19 of 19). Waited for no longer than
-    /// the copy's distance and the most the network's part of the target may be: what the concealment holds at full
-    /// level, so a carrier lost as well, or a network gone quiet, ends in a concealment, not an endless stretch.
-    private func copyToCome(_ seq: UInt32, now: Double) -> Bool {
-        guard redWait > 0, now - lastGap < config.copyWaitSeconds, let h = highest,
+    /// later and thrown away (2 of 14 such losses in the test; luch-recv lost 19 of 19). The first loss of a stream
+    /// is waited for too. Waited for no longer than the copy's distance and the most the network's part of the target
+    /// may be (10 + 30 ms; the concealment holds its full level for 30 ms), so a carrier lost as well, or a network
+    /// gone quiet, ends in a concealment, not an endless stretch.
+    private func copyToCome(_ seq: UInt32) -> Bool {
+        guard redWait > 0, let h = highest,
               Double(concealed) / rate < redWait + config.maxWaitSeconds else { return false }
         let carrier = seq &+ UInt32(max(1, (redWait / frameSeconds).rounded()))
         return Int32(bitPattern: h &- carrier) < 0

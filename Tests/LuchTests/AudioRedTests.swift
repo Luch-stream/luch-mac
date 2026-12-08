@@ -155,10 +155,10 @@ final class AudioRedTests: XCTestCase {
     }
 
     /// The playout: a lost frame whose copy comes in a later packet is played from it, not concealed; a frame whose
-    /// copy came first is no repair and is not played twice. A loss is known by a copy that comes before its frame:
-    /// the first one is concealed, and from then on the target waits for the nearest copy (10 ms), which the sound
-    /// reaches by a stretch while the next loss is waited for. (Before December 2026 a gap in the numbers raised the
-    /// target at once, sound put in, and the first loss was played from its copy too.)
+    /// copy came first is no repair and is not played twice. With copies sent, a lost frame whose copy is still on its
+    /// way is waited for (stretched), the first loss too; a loss is known by a copy that comes before its frame, and
+    /// from then on the target waits for the nearest copy (10 ms). (Until December 2026 the first loss was concealed:
+    /// a copy was waited for only once losses came.)
     func testACopyFillsALostFrameBeforeItIsConcealed() {
         func tone(_ k: Int) -> [UInt8] {
             (0..<240).flatMap { i -> [UInt8] in
@@ -199,9 +199,9 @@ final class AudioRedTests: XCTestCase {
             }
         }
         let s = playout.stats()
-        XCTAssertEqual(s.plc - s.stretched, 1, "50 concealed, before copies were waited for")
-        XCTAssertEqual(s.stretched, 1, "100 waited for over a stretch, as the target had grown by the copies' wait")
-        XCTAssertEqual(s.repaired, 2, "100 and 101 from copies; 203's copy came first, it was not lost")
+        XCTAssertEqual(s.plc - s.stretched, 0, "none concealed")
+        XCTAssertEqual(s.stretched, 1, "50 waited for over a stretch; by 100 the target had grown by the copies' wait")
+        XCTAssertEqual(s.repaired, 3, "50, 100 and 101 from copies; 203's copy came first, it was not lost")
         XCTAssertEqual(s.late, 0)
         XCTAssertEqual(s.underruns, 0)
         // Neither the concealment nor the stretch is heard as a click or a gap.
@@ -210,5 +210,49 @@ final class AudioRedTests: XCTestCase {
         XCTAssertEqual(r.gaps.count, 0)
         // After the stretch every loss is played from its copy without a mark.
         XCTAssertEqual(Sim.analyse(Array(played[28_800..<(played.count - 4800)])).discontinuities, 0)
+    }
+
+    /// A lost frame whose copy's packet has not come is waited for (`copyToCome`); but when that packet never comes
+    /// either and nothing more does (the network gone quiet, one packet behind the lost frame here), the wait ends:
+    /// concealed, the packet behind played, and the sound stops as any starved one does (luch-recv's and the Windows
+    /// receiver's a_copy_waited_for_is_given_up_when_nothing_more_comes).
+    func testACopyWaitedForIsGivenUpWhenNothingMoreComes() {
+        let playout = Playout(codec: PcmCodec())
+        playout.deviceFrames = 128
+        if ProcessInfo.processInfo.environment["LUCH_SIM_TRACE"] != nil { playout.trace = { note($0) } }
+        func frame(_ k: Int) -> [UInt8] {
+            let u = UInt16(bitPattern: Int16(k))
+            return (0..<480).flatMap { _ in [UInt8(u & 0xff), UInt8(u >> 8)] }
+        }
+        func send(_ k: Int, now: Double) {
+            for back in [2, 4] where k >= back {
+                let c = UInt32(k - back)
+                playout.pushCopy(seq: c, pts: c * 5000, packet: frame(k - back), carrier: UInt32(k), now: now)
+            }
+            playout.push(seq: UInt32(k), pts: UInt32(k * 5000), packet: frame(k), now: now)
+        }
+        var out = [Float](repeating: 0, count: 256)
+        var rendered = 0.0
+        var before = Playout.Stats()
+        // 2 s steady with copies; frame 200 lost, then 300 lost and only 301 after it, then 1 s of nothing.
+        for ms in 0..<2510 {
+            let now = Double(ms) / 1000
+            if ms % 5 == 0, ms / 5 <= 301, ms / 5 != 200, ms / 5 != 300 { send(ms / 5, now: now) } else { playout.tick(now: now) }
+            if ms == 1505 { before = playout.stats() }
+            while rendered + 128.0 / 48_000 <= now {
+                out.withUnsafeMutableBufferPointer { playout.render(frames: 128, into: $0.baseAddress!) }
+                rendered += 128.0 / 48_000
+            }
+        }
+        let s = playout.stats()
+        let name = "\(before)\n\(s)"
+        // Stretched by periods of 10 to 15 ms: for the copy up to redWait + maxWait (40 ms), then 301 played, then up
+        // to the 90 ms a starved sound is concealed for: (40 + 90) / 10 at most. Then it stopped.
+        XCTAssertLessThanOrEqual(s.stretched - before.stretched, 13, name)
+        XCTAssertEqual(s.underruns - before.underruns, 1, name)
+        XCTAssertEqual(s.repaired, 1, "200 from its copy: \(name)")
+        // 301 taken in after the wait, not waited for on and on: decoded, and all but 2 of its samples left out with the
+        // concealed 300 in one period (`accelerated`), to catch up the 40 ms waited (luch-recv and Windows do the same).
+        XCTAssertEqual(s.accelerated - before.accelerated, 1, "301 taken: \(name)")
     }
 }

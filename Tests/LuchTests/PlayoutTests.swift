@@ -199,7 +199,7 @@ final class PlayoutTests: XCTestCase {
                 String(format: "arrival to ear p99 %.1f ms, target %.1f ms, ", st.audioMsP99, st.targetMs) + r.line
             note(name)
             XCTAssertGreaterThan(lost, 10, name)
-            XCTAssertGreaterThanOrEqual(st.repaired * 10, lost * 8, name)
+            XCTAssertEqual(st.repaired, lost, name)
             XCTAssertGreaterThanOrEqual(st.repaired, recoverable, "a copy that came was played: \(name)")
             XCTAssertEqual(st.underruns, 0, name)
             XCTAssertEqual(st.resyncs, 0, name)
