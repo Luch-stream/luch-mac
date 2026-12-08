@@ -10,14 +10,14 @@ import XCTest
 @MainActor
 final class LevelsMenuTests: XCTestCase {
     private func receiver(_ id: String, service: String = "", address: String = "192.168.1.20", port: UInt16 = 47800,
-                          index: UInt32 = 4) -> Receiver {
+                          index: UInt32 = 4, tls: UInt16 = 47802) -> Receiver {
         Receiver(id: id, name: "Living room TV", model: "", address: address, interfaceName: "en0",
-                 interfaceIndex: index, port: port, service: service)
+                 interfaceIndex: index, port: port, service: service, tlsPort: tls)
     }
 
     func testALuchReceiverIsAskedWithAProbeOnTheInterfaceItWasFoundOn() {
         let r = receiver("3f2a")
-        XCTAssertEqual(LevelsAsk.of(r, group: nil, receivers: [r], playing: false),
+        XCTAssertEqual(LevelsAsk.of(r, group: nil, receivers: [r], connected: false, askedAgo: nil),
                        .luch(host: "192.168.1.20", port: 47800, interfaceIndex: 4))
     }
 
@@ -26,7 +26,7 @@ final class LevelsMenuTests: XCTestCase {
         let r = receiver("3f2a")
         let group = [Entry(kind: .dlna, id: "dlna:uuid:1", name: "TV", model: "", address: "192.168.1.20", port: 9197),
                      Entry(kind: .luch, id: "3f2a", name: "TV", model: "", address: "192.168.1.20", port: 47800)]
-        XCTAssertEqual(LevelsAsk.of(r, group: group, receivers: [r], playing: false),
+        XCTAssertEqual(LevelsAsk.of(r, group: group, receivers: [r], connected: false, askedAgo: nil),
                        .luch(host: "192.168.1.20", port: 47800, interfaceIndex: 4))
     }
 
@@ -34,15 +34,91 @@ final class LevelsMenuTests: XCTestCase {
         let row = receiver("dlna:uuid:1", service: "dlna", port: 9197)
         let group = [Entry(kind: .dlna, id: "dlna:uuid:1", name: "TV", model: "", address: "192.168.1.20", port: 9197),
                      Entry(kind: .cast, id: "cast:1c4f", name: "TV", model: "", address: "192.168.1.20", port: 8009)]
-        XCTAssertEqual(LevelsAsk.of(row, group: group, receivers: [], playing: false), .tv("cast:1c4f"))
+        XCTAssertEqual(LevelsAsk.of(row, group: group, receivers: [], connected: false, askedAgo: nil), .tv("cast:1c4f"))
         // While it plays for us, the session's own word is used, nothing is asked.
-        XCTAssertEqual(LevelsAsk.of(row, group: group, receivers: [], playing: true), .session)
+        XCTAssertEqual(LevelsAsk.of(row, group: group, receivers: [], connected: true, askedAgo: nil), .session)
     }
 
     func testABrowserAndAnAirPlayTVAreNotAsked() {
-        XCTAssertNil(LevelsAsk.of(receiver("web-1", service: "web"), group: nil, receivers: [], playing: false))
+        XCTAssertNil(LevelsAsk.of(receiver("web-1", service: "web"), group: nil, receivers: [], connected: false, askedAgo: nil))
         let group = [Entry(kind: .airplay, id: "airplay:AA", name: "TV", model: "", address: "192.168.1.30", port: 7000)]
-        XCTAssertNil(LevelsAsk.of(receiver("airplay:AA", service: "airplay"), group: group, receivers: [], playing: false))
+        XCTAssertNil(LevelsAsk.of(receiver("airplay:AA", service: "airplay"), group: group, receivers: [], connected: false, askedAgo: nil))
+    }
+
+    /// A TV this Mac is connected or sending to is not asked: its session's own messages keep it current.
+    func testATVThisMacIsConnectedToIsNotAsked() {
+        let r = receiver("3f2a")
+        XCTAssertEqual(LevelsAsk.of(r, group: nil, receivers: [r], connected: true, askedAgo: nil), .session)
+    }
+
+    /// A receiver older than 0.5 (no `tls_port` in its welcome, no `tls` in its TXT) takes a probe for a real hello:
+    /// its Luch way is never asked; its own Cast or DLNA way still is.
+    func testAReceiverWithoutTLSIsNotProbed() {
+        let old = receiver("3f2a", tls: 0)
+        XCTAssertNil(LevelsAsk.of(old, group: nil, receivers: [old], connected: false, askedAgo: nil))
+        let group = [Entry(kind: .luch, id: "3f2a", name: "TV", model: "", address: "192.168.1.20", port: 47800),
+                     Entry(kind: .cast, id: "cast:1c4f", name: "TV", model: "", address: "192.168.1.20", port: 8009)]
+        XCTAssertEqual(LevelsAsk.of(old, group: group, receivers: [old], connected: false, askedAgo: nil),
+                       .tv("cast:1c4f"))
+    }
+
+    /// Not asked again within 5 s, answered or not; after them it is.
+    func testATVIsNotAskedTwiceInFiveSeconds() {
+        let r = receiver("3f2a")
+        XCTAssertNil(LevelsAsk.of(r, group: nil, receivers: [r], connected: false, askedAgo: 0))
+        XCTAssertNil(LevelsAsk.of(r, group: nil, receivers: [r], connected: false, askedAgo: 4.9))
+        XCTAssertEqual(LevelsAsk.of(r, group: nil, receivers: [r], connected: false, askedAgo: 5),
+                       .luch(host: "192.168.1.20", port: 47800, interfaceIndex: 4))
+        let cast = receiver("cast:1c4f", service: "cast", port: 8009, tls: 0)
+        XCTAssertNil(LevelsAsk.of(cast, group: nil, receivers: [], connected: false, askedAgo: 1))
+        XCTAssertEqual(LevelsAsk.of(cast, group: nil, receivers: [], connected: false, askedAgo: 60), .tv("cast:1c4f"))
+    }
+
+    /// A failed query keeps values heard less than 2 minutes ago and clears older ones.
+    func testAFailedQueryKeepsYoungValuesAndClearsOldOnes() {
+        let board = LevelsBoard()
+        let item = NSMenuItem(title: "Living room TV", action: nil, keyEquivalent: "")
+        board.show(item, row: "3f2a")
+        let heard = Date()
+        board.set("3f2a", TVLevels(volume: 35, battery: 80), now: heard)
+        board.failed("3f2a", now: heard.addingTimeInterval(119))
+        XCTAssertEqual(item.attributedTitle?.string, "Living room TV   🔊 35% · 🔋 80%")
+        board.failed("3f2a", now: heard.addingTimeInterval(121))
+        XCTAssertEqual(item.attributedTitle?.string, "Living room TV")
+        XCTAssertEqual(board.known["3f2a"]?.isEmpty, true)
+    }
+
+    /// The menu never waits: asking a silent TV returns at once; it is marked asked, and asked no more for 5 s; once
+    /// given up, what it had (heard just now) stays.
+    func testAskingNeverWaitsAndASilentTVKeepsYoungValues() throws {
+        let tv = try FakeLevelsTV(welcome: nil)
+        defer { tv.close() }
+        let board = LevelsBoard()
+        board.set("3f2a", TVLevels(volume: 35))
+        let start = Date()
+        board.ask([("3f2a", .luch(host: "127.0.0.1", port: tv.port, interfaceIndex: 0))], tvs: TVs(), timeout: 0.5)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 0.2)
+        XCTAssertLessThan(try XCTUnwrap(board.askedAgo("3f2a")), 1)
+        let until = Date().addingTimeInterval(3)
+        while tv.heard.isEmpty || Date().timeIntervalSince(start) < 1, Date() < until {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        XCTAssertEqual(tv.heard.first?["probe"] as? Bool, true)
+        XCTAssertEqual(board.known["3f2a"]?.text, "🔊 35%")
+    }
+
+    /// An answer is read onto what was known: a welcome without the battery keeps it.
+    func testAnAnswerKeepsWhatItLeavesOut() throws {
+        let tv = try FakeLevelsTV(welcome: ["t": "welcome", "v": 0, "id": "3f2a", "volume": ["level": 20]])
+        defer { tv.close() }
+        let board = LevelsBoard()
+        board.set("3f2a", TVLevels(volume: 35, muted: true, battery: 80))
+        board.ask([("3f2a", .luch(host: "127.0.0.1", port: tv.port, interfaceIndex: 0))], tvs: TVs(), timeout: 1.5)
+        let until = Date().addingTimeInterval(3)
+        while board.known["3f2a"]?.volume == 35, Date() < until {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        XCTAssertEqual(board.known["3f2a"]?.text, "🔇 20% · 🔋 80%")
     }
 
     func testTheRowShowsTheLevelsAfterItsName() {

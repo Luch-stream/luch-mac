@@ -324,10 +324,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                  "levels": levels.known[receiver.id]?.dictionary ?? [:]]
             }]
         case "levels":
-            // The TVs' volume and battery as known now; with "refresh", each is asked again, its answer in a later call.
+            // The TVs' volume and battery as known now, every TV listed ({} when nothing is known); with "refresh",
+            // each is asked again (not waited for), its answer in a later call.
             if request["refresh"] as? Bool == true { askLevels() }
-            return ["levels": receivers.compactMap { r in
-                levels.known[r.id].map { ["id": r.id, "name": r.name, "levels": $0.dictionary] }
+            return ["levels": receivers.map { r in
+                ["id": r.id, "name": r.name, "levels": levels.known[r.id]?.dictionary ?? [:]]
             }]
         case "state":
             return ["state": state, "streaming": engine != nil, "stats": statsDictionary()]

@@ -102,7 +102,10 @@ case "levels":
     // Every TV asked for its volume and battery (PROTOCOL.md 4e), the answers read once they had their time.
     _ = call(["cmd": "levels", "refresh": true])
     Thread.sleep(forTimeInterval: 1.7)
-    let known = call(["cmd": "levels"])["levels"] as? [[String: Any]] ?? []
+    // Every TV listed, {} for one that told nothing.
+    let known = (call(["cmd": "levels"])["levels"] as? [[String: Any]] ?? []).filter {
+        !(((($0["levels"] as? [String: Any])?["text"] as? String) ?? "").isEmpty)
+    }
     if known.isEmpty { print("no TV told its volume or battery") }
     for tv in known {
         print("\(tv["name"] as? String ?? "?")\t\((tv["levels"] as? [String: Any])?["text"] as? String ?? "")")
