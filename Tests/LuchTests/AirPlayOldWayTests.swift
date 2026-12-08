@@ -12,6 +12,23 @@ import XCTest
 @testable import LuchTV
 
 final class AirPlayOldWayTests: XCTestCase {
+    /// The fake's `_raop._tcp` is not left behind for other tests at 127.0.0.1.
+    override func tearDown() {
+        AirPlayDNS.forgetRAOP(address: "127.0.0.1")
+        super.tearDown()
+    }
+
+    /// A projector heard at a new address is no longer at the old one, which another device may take.
+    func testARAOPHeardAtANewAddressLeavesTheOld() {
+        let txt = ["ft": "0x527FFFF7,0x1E", "et": "0,3,5"]
+        AirPlayDNS.noteRAOP(address: "192.168.1.40", port: 7001, txt: txt, instance: "AABBCCDDEEFF@Projector")
+        AirPlayDNS.noteRAOP(address: "192.168.1.41", port: 7001, txt: txt, instance: "AABBCCDDEEFF@Projector")
+        XCTAssertNil(AirPlayDNS.raop(at: "192.168.1.40"))
+        XCTAssertEqual(AirPlayDNS.raop(at: "192.168.1.41")?.port, 7001)
+        AirPlayDNS.forgetRAOP(address: "192.168.1.41")
+        XCTAssertNil(AirPlayDNS.raop(at: "192.168.1.41"))
+    }
+
     /// The projector as `dns-sd` shows it (luch-win's tests): `_airplay._tcp` on the fake's web port, `_raop._tcp`
     /// with its RTSP port and `ft` (bit 27: the raw pairing).
     func projector(_ tv: FakeAppleTV) throws -> Device {

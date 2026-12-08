@@ -170,23 +170,39 @@ public enum AirPlayDNS {
         public var password: Bool
     }
 
-    static let raops = Locked<[String: RAOP]>([:])
+    /// By address, and the address each announcing instance was last heard at.
+    static let raops = Locked<(at: [String: RAOP], instances: [String: String])>(([:], [:]))
 
-    /// Notes a `_raop._tcp` announcement (its instance is "<MAC>@<name>"); a test notes its fake's.
-    public static func noteRAOP(address: String, port: UInt16, txt: [String: String]) {
+    /// Notes a `_raop._tcp` announcement (its instance is "<MAC>@<name>"); a test notes its fake's. An instance heard
+    /// at a new address is no longer at the old one, which another device may take.
+    public static func noteRAOP(address: String, port: UInt16, txt: [String: String], instance: String? = nil) {
         let r = RAOP(port: port, features: features(txt["ft"] ?? "0"),
                      et: (txt["et"] ?? "").split(separator: ",").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) },
                      password: txt["pw"] == "true" || txt["pw"] == "1")
-        raops.withLock { $0[address] = r }
+        raops.withLock { c in
+            if let instance {
+                if let old = c.instances[instance], old != address { c.at[old] = nil }
+                c.instances[instance] = address
+            }
+            c.at[address] = r
+        }
+    }
+
+    /// Forgets what was heard at `address` (a test's fake gone).
+    public static func forgetRAOP(address: String) {
+        raops.withLock { c in
+            c.at[address] = nil
+            c.instances = c.instances.filter { $0.value != address }
+        }
     }
 
     /// The `_raop._tcp` announcement heard at `address`, if any.
-    public static func raop(at address: String) -> RAOP? { raops.withLock { $0[address] } }
+    public static func raop(at address: String) -> RAOP? { raops.withLock { $0.at[address] } }
 
     /// The browser that notes `_raop._tcp` announcements (no rows of its own).
     public static func raopBrowser() -> ServiceBrowser {
-        ServiceBrowser(type: raopType) { address, port, txt, _ in
-            noteRAOP(address: address, port: port, txt: txt)
+        ServiceBrowser(type: raopType) { address, port, txt, instance in
+            noteRAOP(address: address, port: port, txt: txt, instance: instance)
             return nil
         }
     }

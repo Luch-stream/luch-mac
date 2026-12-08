@@ -300,6 +300,11 @@ public final class TVs {
         let interval = (options["interval"] as? NSNumber)?.doubleValue
         options["interval"] = nil
         if let doc = items.first(where: { Cast.kind($0) == .document }) {
+            // A TV without Luch shows one document's pages at a time: the rest are said to be left out.
+            if items.count > 1 {
+                log("tv: \(d.name): one document at a time: \(URL(fileURLWithPath: doc).lastPathComponent) shown, "
+                    + "\(items.count - 1) other file(s) left out")
+            }
             return try castPages(row: row, device: d, file: doc, options: options, files: server, wake: wake)
         }
         options["transport"] = nil

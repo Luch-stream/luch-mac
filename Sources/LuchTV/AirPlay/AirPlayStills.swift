@@ -221,19 +221,22 @@ extension AirPlayStill {
             throw TVError("no picture buffer for the encoder")
         }
         CVPixelBufferLockBaseAddress(pb, [])
-        if let y = CVPixelBufferGetBaseAddressOfPlane(pb, 0)?.assumingMemoryBound(to: UInt8.self),
-           let uv = CVPixelBufferGetBaseAddressOfPlane(pb, 1)?.assumingMemoryBound(to: UInt8.self) {
-            let (ys, cs) = (CVPixelBufferGetBytesPerRowOfPlane(pb, 0), CVPixelBufferGetBytesPerRowOfPlane(pb, 1))
-            img.data.withUnsafeBufferPointer { d in
-                for row in 0..<img.h { (y + row * ys).update(from: d.baseAddress! + row * img.w, count: img.w) }
-                let (cw, ch) = (img.w / 2, img.h / 2)
-                let (u0, v0) = (img.w * img.h, img.w * img.h + cw * ch)
-                for row in 0..<ch {
-                    let line = uv + row * cs
-                    for x in 0..<cw {
-                        line[2 * x] = d[u0 + row * cw + x]
-                        line[2 * x + 1] = d[v0 + row * cw + x]
-                    }
+        // A buffer without its planes would go out as a picture of nothing: no picture then.
+        guard let y = CVPixelBufferGetBaseAddressOfPlane(pb, 0)?.assumingMemoryBound(to: UInt8.self),
+              let uv = CVPixelBufferGetBaseAddressOfPlane(pb, 1)?.assumingMemoryBound(to: UInt8.self) else {
+            CVPixelBufferUnlockBaseAddress(pb, [])
+            throw TVError("the encoder's picture buffer has no planes")
+        }
+        let (ys, cs) = (CVPixelBufferGetBytesPerRowOfPlane(pb, 0), CVPixelBufferGetBytesPerRowOfPlane(pb, 1))
+        img.data.withUnsafeBufferPointer { d in
+            for row in 0..<img.h { (y + row * ys).update(from: d.baseAddress! + row * img.w, count: img.w) }
+            let (cw, ch) = (img.w / 2, img.h / 2)
+            let (u0, v0) = (img.w * img.h, img.w * img.h + cw * ch)
+            for row in 0..<ch {
+                let line = uv + row * cs
+                for x in 0..<cw {
+                    line[2 * x] = d[u0 + row * cw + x]
+                    line[2 * x + 1] = d[v0 + row * cw + x]
                 }
             }
         }
@@ -372,6 +375,7 @@ extension AirPlayStill {
         /// two ids, so the one after the other always differs from the one sent before).
         var idr = 0
         var next = 0.0
+        /// When the first picture went out (`run`): a mirror that ends soon after was woken too early.
         var began = now()
         var woken = false
         /// What the mirroring session said: a keyframe wanted, its end.
@@ -423,6 +427,7 @@ extension AirPlayStill {
         }
 
         func run() {
+            began = now()
             send()
             session.finish(loop())
         }

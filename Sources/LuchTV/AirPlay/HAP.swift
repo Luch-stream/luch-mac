@@ -29,7 +29,8 @@ enum HAP {
 
     static func random(_ n: Int) -> [UInt8] {
         var b = [UInt8](repeating: 0, count: n)
-        _ = SecRandomCopyBytes(kSecRandomDefault, n, &b)
+        // Keys and nonces come from here: zeros instead would be no secret at all.
+        precondition(SecRandomCopyBytes(kSecRandomDefault, n, &b) == errSecSuccess, "no random bytes from the system")
         return b
     }
 

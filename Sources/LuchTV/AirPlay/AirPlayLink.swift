@@ -267,6 +267,11 @@ public final class AirPlayLink: @unchecked Sendable {
 
     /// The raw pairing with a key of this session: the X25519 secret, or nil when the device takes no pair-setup
     /// (its key is then used as it is).
+    ///
+    /// Not an authentication: the device's Ed25519 key is taken as its pair-setup gives it, unpinned and unchecked
+    /// (the old way has no code to prove it, as in luch-win's and UxPlay's), so someone in between on the network at
+    /// that moment can pose as the TV and see the picture. It only keeps a listener who joins later out, as FairPlay
+    /// alone would too. Nothing of this Mac's goes over it but the screen asked for.
     static func rawPair(_ c: AirPlayRTSP.Client) throws -> [UInt8]? {
         let seed = HAP.random(32)
         let octets = "application/octet-stream"
