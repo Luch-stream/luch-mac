@@ -560,7 +560,39 @@ receiver → {"t":"volume","level":N,"muted":B}         its music volume now: af
 ```
 
 `welcome` carries the same `"volume":{"level":N,"muted":B}` when the receiver lets apps set its volume, and leaves it
-out when it does not (some TVs keep the volume in the amplifier, out of Android's reach).
+out when it does not (some TVs keep the volume in the amplifier, out of Android's reach). Older receivers sent
+`"volume":null` then: read it as left out.
+
+**The TV's levels next to its name.** A sender shows each TV's volume, and its battery when it has one, in its menu
+or list as soon as it opens, not only after its person changed something:
+
+```
+receiver → {"t":"device","battery":N,"charging":B}    the battery now: after its percent or the cable changed
+```
+
+- *Where they come from.* `welcome.volume` and `welcome.hw.device` (`battery`, absent without a battery;
+  `charging`, section 5). The receiver sends `volume` (above) and `device` to every connected sender whenever they
+  change, in a session or not: `device` on every percent the battery moves and at once when the cable goes in or
+  out, never for the battery broadcast's other news; no `battery` in it without a battery. In a session `stats`
+  repeats them too (section 5): the last one heard of any of these wins.
+- *The short query.* When its menu, tray or popup opens, a sender asks every Luch TV it lists with the probe hello
+  of section 1b (`"probe":true`; the TV shows nothing, keeps nothing and runs no bench) on the plain port, or on the
+  TLS port with its pin for a paired TV, and reads the welcome. The connections go out together, each given
+  1.5 s for the welcome, then `bye`. The menu never waits for them: it opens with what the sender knew (its last
+  query, its discovery's welcome, a session's messages) and fills in each answer as it comes. A TV that does not
+  answer in time keeps its last values, and is not retried until the menu opens again. A connected sender (a
+  session) asks nothing: the pushes keep it current.
+- *Other TVs.* A Google Cast TV: `volume.level` (0..1) and `volume.muted` of its `RECEIVER_STATUS`, from a
+  `GET_STATUS` when the menu opens and from every status it sends in a cast. A DLNA renderer with
+  RenderingControl: `GetVolume` (`CurrentVolume`, 0..100) and `GetMute` (`CurrentMute`, `1`/`true` is muted) of
+  channel `Master`. Neither has a battery. A TV or way that tells nothing shows nothing.
+- *How it reads,* the same text on every sender (luch-parity's `spec/levels.json` holds them to it). The volume: the
+  level rounded to a whole percent (halves up) and held to 0..100, after 🔊, or after 🔇 when muted: `🔊 35%`,
+  `🔇 35%`. The battery, only when `battery` is present: 🔌 when `charging`, else 🪫 at 20% or less, else 🔋:
+  `🔋 80%`, `🔌 80%`, `🪫 15%`. Both: volume first, ` · ` between: `🔊 35% · 🔋 80%`. A field of the wrong type is
+  read as absent (`level` a number, `muted` and `charging` booleans, a missing `muted` or `charging` false). The
+  battery is shown whatever "Watch the TV's heat and battery" says: that switch is for the heat badge and the
+  warnings (section 5).
 
 ## 4f. The TV's own apps
 
@@ -1060,8 +1092,9 @@ The device counts as hot at 0.7 or higher, or at a thermal status of moderate or
 **Watching the device is opt-in.** The receiver reports the fields above to every sender (reporting costs nothing),
 but shows its heat badge (🔥 in a corner over the picture) only in a session whose `start` carried
 `"watch_device":true`. Missing or false means no badge, which is what older senders get. Senders keep it off unless
-their person turns on "Watch the TV's heat and battery", and with it off say nothing about the TV's battery or heat
-in their menus and status lines (numbers in a details view or a command's raw stats are fine).
+their person turns on "Watch the TV's heat and battery", and with it off say nothing about the TV's heat, nor warn
+about its battery, in their menus and status lines (numbers in a details view or a command's raw stats are fine; the
+battery's level next to the TV's name is shown always, section 4e).
 
 The receiver measures by itself after install, an app update or a firmware update, and at a sender's first hello
 when there is no result yet, but only while nothing plays (a video would lose its decoder); then it sends
