@@ -129,6 +129,8 @@ public struct MirrorOptions {
     public var synthetic = false
     /// The test switch that makes encoders refuse or break (LUCH_ENCODER, EncoderFault): the ladder without a bad GPU.
     public var encoderFault = EncoderFault.fromEnvironment
+    /// The colour a show goes in whatever the screen and the TV say (tests: no HDR screen or TV here); nil: chosen.
+    public var colorForTests: StreamColor?
     /// With `synthetic`: a steady sine of this many Hz as the sound (picture and sound both, or sound only), for a
     /// test that records what the receiver plays; nil sends silence in sound only and no sound with a picture.
     public var toneHz: Double?
@@ -276,7 +278,7 @@ public final class Engine: @unchecked Sendable {
     private var control: AsyncControlChannel?
     /// The channel's events, one task for the session.
     private var events: Task<Void, Never>?
-    private var videoTx: UdpSender?
+    private(set) var videoTx: UdpSender?
     private var audioTx: UdpSender?
     private var encoder: VideoEncoder?
     /// The encoder's rung of the show's ladder (EncoderLadder), the ladder's climb, and the rungs that refused or
@@ -287,6 +289,19 @@ public final class Engine: @unchecked Sendable {
     /// What the colour is chosen from for each rung's codec: the screen's HDR transfers and the 10-bit encoders.
     private var colorScreen: [String] = []
     private var colorTenBit: [String] = []
+    /// An HDR show's encoder broke and no other rung carries HDR: every later show of this run goes in SDR, as the
+    /// words that ended it say.
+    private static let hdrLock = NSLock()
+    nonisolated(unsafe) private static var hdrBroke = false
+    static var hdrBrokeInThisRun: Bool {
+        get { hdrLock.withLock { hdrBroke } }
+        set { hdrLock.withLock { hdrBroke = newValue } }
+    }
+    /// The media key of the connection's last `ready`: a later start must bring another, as its frame numbers, and
+    /// so its nonces, start again from 0 (PROTOCOL.md 4, "A later start").
+    private var mediaKey: [UInt8]?
+    /// Each new picture sender, before its first frame (the tests' look at the wire).
+    var onVideoSender: ((UdpSender) -> Void)?
     /// The last start sent: a step to another codec sends it again with that codec.
     private var lastStart: StartPayload?
     /// One step down the ladder at a time: a broken encoder may say so from several frames at once.
@@ -364,6 +379,7 @@ public final class Engine: @unchecked Sendable {
         self.caps = caps
         failedRungs = []
         lastStart = nil
+        mediaKey = nil
         if options.soundOnly {
             try await startSound(ctl, caps: caps, receiver: r)
             return
@@ -568,6 +584,17 @@ public final class Engine: @unchecked Sendable {
         return ScreenCapture.hdrTransfers(displayID: options.displayID)
     }
 
+    /// The colour of a show in `codec`: SDR for the rest of the run once an HDR show's encoder broke, a test's own,
+    /// else by the one rule (StreamColor.choose).
+    private func colorChoice(_ codec: VideoCodec) -> ColorChoice {
+        if Self.hdrBrokeInThisRun, options.colorForTests != nil || !colorScreen.isEmpty {
+            return ColorChoice(color: .sdr, toneMap: !colorScreen.isEmpty,
+                               why: "an HDR show's encoder broke earlier: SDR until Luch is started again")
+        }
+        if let c = options.colorForTests { return ColorChoice(color: c, toneMap: false, why: "set by a test") }
+        return StreamColor.choose(caps: caps, codec: codec.rawValue, screen: colorScreen, tenBit: colorTenBit)
+    }
+
     /// The sound's format for this receiver: the person's choice when it plays it, else its own best (said in the
     /// log); nil when it plays nothing this Mac sends.
     private func soundCodec(_ caps: ReceiverCaps) -> String? {
@@ -587,7 +614,7 @@ public final class Engine: @unchecked Sendable {
             var p = plan
             p.codec = r.codec
             let choice = keeping.map { ColorChoice(color: $0, toneMap: false, why: "kept from the show") }
-                ?? StreamColor.choose(caps: caps, codec: r.codec.rawValue, screen: colorScreen, tenBit: colorTenBit)
+                ?? colorChoice(r.codec)
             if let e = VideoEncoder(codec: r.codec, width: p.width, height: p.height, fps: p.fps,
                                     kbps: options.videoKbps(p), profile: options.profile, modes: [r.mode],
                                     color: choice.color, fault: options.encoderFault) {
@@ -601,6 +628,19 @@ public final class Engine: @unchecked Sendable {
         return .failure(.refused(climb.endWords))
     }
 
+    /// Why an HDR show ended when its encoder broke and the next rung could not carry HDR.
+    static func hdrBrokeWords(_ was: EncoderRung, _ why: String) -> String {
+        "the HDR picture's encoder \(was) broke (\(why)) and only HEVC carries HDR: start again, it goes in SDR"
+    }
+
+    /// A later start's `ready` must bring a media key of its own: its frames are numbered from 0 again, and the same
+    /// numbers under the same key would be the same nonces (PROTOCOL.md 4). A receiver that repeats it is refused.
+    static func checkFreshKey(_ key: [UInt8]?, after last: [UInt8]?) throws {
+        if let key, key == last {
+            throw EngineError.refused("the receiver gave the same media key for a later start (it must give a new one)")
+        }
+    }
+
     /// The media sockets of a `ready`: the picture's, and the sound's when the start had sound and the receiver gave
     /// it a port.
     private func openSockets(_ ready: ReadyPayload, _ r: Receiver, audio: Bool) throws -> (UdpSender, UdpSender?) {
@@ -609,11 +649,15 @@ public final class Engine: @unchecked Sendable {
         }
         log("ready: video port \(videoPort), audio port \(ready.audio_port ?? 0)")
         // Over TLS the receiver gives this session's media key: every frame is sealed with it (PROTOCOL.md 4).
-        let seal = try MediaSeal.key(ready: ready).flatMap { MediaSeal(key: $0) }
+        let key = try MediaSeal.key(ready: ready)
+        try Self.checkFreshKey(key, after: mediaKey)
+        mediaKey = key
+        let seal = key.flatMap { MediaSeal(key: $0) }
         guard let vtx = UdpSender.open(kind: .video, ip: r.address, port: videoPort,
                                        interfaceIndex: r.interfaceIndex, dscp: 40, seal: seal) else {
             throw EngineError.socket
         }
+        onVideoSender?(vtx)
         var atx: UdpSender?
         if audio, let audioPort = ready.audio_port.map({ UInt16(truncatingIfNeeded: $0) }), audioPort > 0 {
             atx = UdpSender.open(kind: .audio, ip: r.address, port: audioPort,
@@ -646,6 +690,9 @@ public final class Engine: @unchecked Sendable {
         defer { stepLock.withLock { stepping = false } }
         guard running, !stopping, let was = rung, var plan, let ctl = control, let r = receiver else { return }
         encoder = nil
+        // No repeats of the broken encoder's last frame, stamped "now", while the next one opens and starts: the
+        // next one's first frames were captured before them, and their pts would go back.
+        lastAU = nil
         failedRungs.insert(was)
         _ = climb.failed(why)
         log(EncoderClimb.failureLine(was, why, midShow: midShow, next: climb.rung))
@@ -658,9 +705,10 @@ public final class Engine: @unchecked Sendable {
             return
         }
         // The capture gives HDR frames, and only HEVC carries them: a step to another codec would show them in the
-        // wrong colours. The show ends, saying so; started again it goes in SDR.
+        // wrong colours. The show ends, saying so; started again (in this run) it goes in SDR.
         if fresh.color != color {
-            await stop(reason: "the HDR picture's encoder \(was) \(why), and only HEVC carries HDR: start again for SDR")
+            Self.hdrBrokeInThisRun = true
+            await stop(reason: Self.hdrBrokeWords(was, why))
             return
         }
         plan.codec = next.codec
@@ -674,8 +722,6 @@ public final class Engine: @unchecked Sendable {
                 let ready = try await startWhenAllowed(ctl, .start(start))
                 let (vtx, atx) = try openSockets(ready, r, audio: start.audio != nil)
                 lastStart = start
-                // What was encoded in the old codec is not repeated to the new decoder.
-                lastAU = nil
                 videoTx = vtx
                 audioTx = atx
                 if let atx, let caps { redundancy(atx, caps: caps) }

@@ -22,6 +22,8 @@ public final class UdpSender {
     private var delay: UInt16 = 0
     /// A group's stream: its first frame says its pts start anew.
     private var timeline = false
+    /// Each frame's number and pts as it goes out (the tests' look at the wire); set before the first send.
+    var onFrame: ((_ seq: UInt32, _ ptsUS: UInt32) -> Void)?
     private var bytesSent: UInt64 = 0
     private var framesSent: UInt64 = 0
     private var latencySum: UInt64 = 0
@@ -116,6 +118,7 @@ public final class UdpSender {
         var flags = first && timeline ? flags.union(.timeline) : flags
         first = false
         lock.unlock()
+        if !head { onFrame?(sq, ptsUS) }
 
         // Sealed, the frame on the wire is the ciphertext and its tag, and every header says that length.
         let length = frame.count + (seal == nil ? 0 : MediaSeal.tag)

@@ -5,9 +5,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import CoreMedia
 import Foundation
-import LuchEngine
+@testable import LuchEngine
 import LuchMedia
-import LuchNet
+@testable import LuchNet
 import LuchProto
 import LuchReceive
 import VideoToolbox
@@ -36,15 +36,16 @@ final class EncoderStepDownTests: XCTestCase {
         XCTAssertEqual(EncoderLadder.build(first: .hevc, chosen: true, shows: all, hardware: all), [hevcHW, h264SW])
     }
 
-    /// A step in the middle of an HDR show keeps the capture's colour only on a rung whose codec carries it: H.264
-    /// comes out SDR whatever it is asked, which the step sees (the encoder's `color`) and ends the show instead of
-    /// showing PQ frames as BT.709.
-    func testARungOfAnotherCodecCannotKeepAnHDRShowsColour() throws {
-        let avc = try XCTUnwrap(VideoEncoder(codec: .h264, width: 1280, height: 720, fps: 30, kbps: 4000, color: .pq))
-        XCTAssertEqual(avc.color, .sdr)
-        XCTAssertNotEqual(avc.color, StreamColor.pq, "the step ends the show")
-        let sdr = try XCTUnwrap(VideoEncoder(codec: .h264, width: 1280, height: 720, fps: 30, kbps: 4000, color: .sdr))
-        XCTAssertEqual(sdr.color, .sdr, "an SDR show steps on to H.264 as before")
+    /// A later start's ready must bring a new media key: the frames are numbered from 0 again, and under the same
+    /// key the same numbers would be the same nonces.
+    func testALaterStartUnderTheSameMediaKeyIsRefused() {
+        let k: [UInt8] = Array(repeating: 7, count: 16)
+        XCTAssertNoThrow(try Engine.checkFreshKey(k, after: nil), "the first start")
+        XCTAssertNoThrow(try Engine.checkFreshKey(Array(repeating: 8, count: 16), after: k), "a new key")
+        XCTAssertNoThrow(try Engine.checkFreshKey(nil, after: nil), "plain media (v0)")
+        XCTAssertThrowsError(try Engine.checkFreshKey(k, after: k)) { e in
+            XCTAssertTrue(e.localizedDescription.contains("same media key"), e.localizedDescription)
+        }
     }
 
     func testEachRungHasItsEncodersName() {
@@ -161,9 +162,16 @@ final class EncoderStepDownTests: XCTestCase {
 
     /// H.264 (the person's choice) breaks in hardware: the software encoder of the same codec takes over without a
     /// new start.
+    /// The frames' numbers run on without a gap or a step back, their pts keep increasing, and the TV's grant of
+    /// control (its input flow's token) stays as it was: the same sockets and key, only another encoder.
     func testTheSameCodecOnAnotherEncoderNeedsNoNewStart() throws {
-        let run = try show(codec: .h264, fault: "fail-after:20:h264_videotoolbox")
+        let run = try show(codec: .h264, fault: "fail-after:20:h264_videotoolbox", input: true)
         defer { run.end() }
+        let input = try XCTUnwrap(run.engine.input)
+        run.waitUntil { input.token != nil && input.granted }
+        let token = try XCTUnwrap(input.token, "the grant went out with the picture")
+        XCTAssertTrue(input.granted)
+        let status = run.receiver.input.status
         try run.waitFor("no new start, a keyframe first")
         let before = run.sink.count
         run.waitUntil { run.sink.count >= before + 15 }
@@ -173,6 +181,39 @@ final class EncoderStepDownTests: XCTestCase {
         XCTAssertTrue(log.contains("video/avc goes on with h264_videotoolbox_sw: no new start, a keyframe first"), log)
         XCTAssertFalse(log.contains("start again"), log)
         XCTAssertNil(run.stopped.value)
+
+        let frames = run.wire.value
+        XCTAssertEqual(run.senders.value, 1, "one picture sender for the whole show")
+        XCTAssertGreaterThan(frames.count, 30, "frames of both encoders")
+        for (a, b) in zip(frames, frames.dropFirst()) {
+            XCTAssertEqual(b.seq, a.seq &+ 1, "numbers run on across the handover")
+            XCTAssertGreaterThan(b.pts, a.pts, "pts keep increasing across the handover")
+        }
+        XCTAssertEqual(input.token, token, "the same input flow")
+        XCTAssertTrue(input.granted, "control stays granted")
+        XCTAssertEqual(run.receiver.input.status, status, "the TV saw no new grant, no \"off\"")
+    }
+
+    /// An HDR show whose HEVC breaks and whose next rung is H.264: H.264 cannot carry the capture's HDR frames, so
+    /// the show ends saying so, and the next show of this run goes in SDR as those words promise.
+    func testAnHDRShowWhoseHEVCBreaksEndsAndTheNextGoesInSDR() throws {
+        try XCTSkipUnless(VideoEncoder.supportsTenBit(.hevc), "no 10-bit HEVC encoder on this Mac")
+        Engine.hdrBrokeInThisRun = false
+        defer { Engine.hdrBrokeInThisRun = false }
+        let run = try show(codec: .auto, fault: "fail-after:20:video/hevc", color: .pq)
+        run.waitUntil { run.stopped.value != nil }
+        let why = try XCTUnwrap(run.stopped.value, run.log())
+        XCTAssertEqual(why, Engine.hdrBrokeWords(EncoderRung(codec: .hevc, mode: .hardware),
+                                                 "encode failed: -12903 (the session is no longer valid)"))
+        XCTAssertTrue(run.log().contains("color: \(StreamColor.pq)"), run.log())
+        XCTAssertFalse(run.log().contains("start again with video/avc"), "no PQ frames sent as H.264")
+        run.end()
+
+        let again = try show(codec: .auto, fault: "", color: .pq)
+        defer { again.end() }
+        again.waitUntil { again.sink.count >= 10 }
+        XCTAssertTrue(again.log().contains("color: \(StreamColor.sdr) — an HDR show's encoder broke earlier"),
+                      again.log())
     }
 
     /// Every encoder breaks: each is tried once, and the show ends with words naming each.
@@ -209,6 +250,9 @@ final class EncoderStepDownTests: XCTestCase {
         let engine: Engine
         let path: String
         let stopped = Box<String?>(nil)
+        /// Every picture frame on the wire, and how many picture senders the show had.
+        let wire = Guarded<[(seq: UInt32, pts: UInt32)]>([])
+        let senders = Guarded(0)
 
         init(sink: FrameSink, receiver: LuchReceive.Receiver, engine: Engine, path: String) {
             self.sink = sink
@@ -237,12 +281,12 @@ final class EncoderStepDownTests: XCTestCase {
         }
     }
 
-    private func show(codec: CodecChoice, fault: String) throws -> Run {
+    private func show(codec: CodecChoice, fault: String, input: Bool = false, color: StreamColor? = nil) throws -> Run {
         let path = NSTemporaryDirectory() + "luch-stepdown-\(UUID().uuidString).log"
         setLogFile(path)
         let sink = FrameSink()
         let receiver = LuchReceive.Receiver(name: "Test Mac", sink: sink, port: 0, announce: false,
-                                            id: UUID().uuidString)
+                                            id: UUID().uuidString, inputDevices: input ? ["keyboard", "mouse"] : [])
         try receiver.start()
         var o = MirrorOptions()
         o.synthetic = true
@@ -253,9 +297,18 @@ final class EncoderStepDownTests: XCTestCase {
         o.explicitSize = true
         o.codec = codec
         o.encoderFault = EncoderFault(fault)
+        o.colorForTests = color
         let engine = Engine(options: o)
         let run = Run(sink: sink, receiver: receiver, engine: engine, path: path)
         engine.onStopped = { why in run.stopped.value = why }
+        engine.onVideoSender = { tx in
+            run.senders.change { $0 += 1 }
+            tx.onFrame = { seq, pts in run.wire.change { $0.append((seq, pts)) } }
+        }
+        if input {
+            engine.input = InputControl(always: true, ask: { _, _, reply in reply(.always) }, remember: { _ in },
+                                        permission: InputPermission(allowed: { true }, request: {}), post: { _ in })
+        }
         let target = LuchNet.Receiver(id: receiver.id, name: "Test Mac", model: "", address: "127.0.0.1",
                                       interfaceName: "lo0", interfaceIndex: 0, port: receiver.port, service: "luch")
         let started = expectation(description: "the engine starts")
@@ -269,6 +322,15 @@ final class EncoderStepDownTests: XCTestCase {
 }
 
 /// Counts the decoded frames the receiver hands to its picture.
+/// A value written from the sender's threads and read by the test.
+final class Guarded<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var v: T
+    init(_ v: T) { self.v = v }
+    var value: T { lock.withLock { v } }
+    func change(_ f: (inout T) -> Void) { lock.withLock { f(&v) } }
+}
+
 final class FrameSink: VideoSink, @unchecked Sendable {
     private let lock = NSLock()
     private var frames = 0

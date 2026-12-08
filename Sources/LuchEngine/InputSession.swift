@@ -190,6 +190,8 @@ public final class InputControl {
     public static let want = "input"
 
     public var granted: Bool { q.sync { gate.granted } }
+    /// The token of the picture's input flow; nil with none (the tests' look at a handover).
+    var token: UInt64? { q.sync { link?.token } }
 
     /// The receiver's welcome: whether it captures any input at all.
     public func welcome(_ msg: WelcomePayload, name: String) {
