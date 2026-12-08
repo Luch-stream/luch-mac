@@ -35,6 +35,21 @@ final class PlainTests: XCTestCase {
         XCTAssertFalse(Plain.theirs("receiver went away"), "a TV gone is still told to the developers")
     }
 
+    /// A TV that is off takes no connection at all: that is the TV's doing, told in plain words and not reported (as
+    /// luch-win's `persons_answer` and the phone's CastService decide; parity `error/tv-off`). One that answered
+    /// and then went away mid-show is still reported.
+    func testATVThatTakesNoConnectionIsTheirs() {
+        for text in ["Living room TV: it does not answer (switched off, or on another network): Connection refused",
+                     "connect: Connection refused", "connect: No route to host", "connect: Host is down",
+                     "connect: Network is unreachable"] {
+            XCTAssertEqual(Plain.kind(text), "unreachable", text)
+            XCTAssertTrue(Plain.theirs(text), text)
+        }
+        for text in ["receiver went away", "channel closed", "connection reset by peer", "broken pipe"] {
+            XCTAssertFalse(Plain.theirs(text), text)
+        }
+    }
+
 
     /// LUCH-N: two situations said "no displays to capture". This Mac's screen locked or asleep is the person's
     /// situation, not reported; the TV's screen that never came up is told apart, with what to do.

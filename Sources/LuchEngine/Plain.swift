@@ -72,8 +72,17 @@ public enum Plain {
                                                  "already", "playingHere", "sleepOff", "sleepOld", "localNetwork",
                                                  "screenOff", "screenNotShown"]
 
-    /// Whether a failure's text is of one of those kinds.
-    public static func theirs(_ text: String) -> Bool { theirKinds.contains(kind(text)) }
+    /// A TV that takes no connection at all: off, or not on this network. The TV's doing, as luch-win and the phone
+    /// decide too; a TV that answered and then went away mid-show stays an "unreachable" that is reported.
+    private static let off = try! NSRegularExpression(
+        pattern: "does not answer \\(switched off|connection refused|no route to host|host is down|network is unreachable",
+        options: [.caseInsensitive])
+
+    /// Whether a failure's text is of one of those kinds, or a TV that is off.
+    public static func theirs(_ text: String) -> Bool {
+        theirKinds.contains(kind(text))
+            || off.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+    }
 
     /// The kind of trouble a refusal is, or "other" for one told as it is.
     public static func kind(_ text: String) -> String {
