@@ -563,8 +563,8 @@ receiver → {"t":"volume","level":N,"muted":B}         its music volume now: af
 out when it does not (some TVs keep the volume in the amplifier, out of Android's reach). Older receivers sent
 `"volume":null` then: read it as left out.
 
-**The TV's levels next to its name.** A sender shows each TV's volume, and its battery when it has one and it is not full, in its menu
-or list as soon as it opens, not only after its person changed something:
+**The TV's levels next to its name.** A sender shows each TV's volume, and its battery when it has one and it is not
+full, in its menu or list as soon as it opens, not only after its person changed something:
 
 ```
 receiver → {"t":"device","battery":N,"charging":B}    the battery now: after its percent or the cable changed

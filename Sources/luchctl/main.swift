@@ -106,7 +106,7 @@ case "levels":
     let known = (call(["cmd": "levels"])["levels"] as? [[String: Any]] ?? []).filter {
         !(((($0["levels"] as? [String: Any])?["text"] as? String) ?? "").isEmpty)
     }
-    if known.isEmpty { print("no TV told its volume or battery") }
+    if known.isEmpty { print("no TV told a volume or a battery below 100%") }
     for tv in known {
         print("\(tv["name"] as? String ?? "?")\t\((tv["levels"] as? [String: Any])?["text"] as? String ?? "")")
     }
