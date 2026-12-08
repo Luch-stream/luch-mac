@@ -120,6 +120,16 @@ final class Caster {
         return server.url(host: me, token: token, name: mime == "image/png" ? "cover.png" : "cover.jpg")
     }
 
+    /// The refusal for a request about a receiver's episodes from anyone but the browser's host that cast to it; nil
+    /// when it is that host.
+    private func notOwner(_ request: [String: Any], _ r: Receiver) -> [String: Any]? {
+        let owner = lock.withLock { owners[r.id] }
+        guard let host = request["host"] as? String, host == owner else {
+            return ["error": "\(r.name) shows another's cast: its episodes are not this browser's"]
+        }
+        return nil
+    }
+
     func handle(_ request: [String: Any], receivers: [Receiver], mirroring: String? = nil) -> [String: Any] {
         if request["cmd"] as? String == "quiet" { return presenter.quiet(request["mode"] as? String) }
         guard let r = find(request, in: receivers, mirroring: mirroring) else {
@@ -187,13 +197,18 @@ final class Caster {
                 return ["ok": true, "modes": try session(r).welcome.modes ?? []]
             // Previous and next episode (PROTOCOL.md 4b): only to an open session, none is opened for them (the host
             // follows media_state every second); a TV without Luch, or nothing open, is ok with nothing sent.
+            // Only from the browser's host whose cast the receiver shows: another's page has no say in its episodes.
             case "media_nav":
+                guard let s = existing(r.id) else { return ["ok": true] }
+                if let refused = notOwner(request, r) { return refused }
                 let nav = (request["nav"] as? [String: Any]).map { JSONValue.object(JSONValue.values($0)) } ?? .null
-                if let s = existing(r.id) { try runBlocking { await s.nav(nav) } }
+                try runBlocking { await s.nav(nav) }
                 return ["ok": true]
             case "nav_failed":
+                guard let s = existing(r.id) else { return ["ok": true] }
+                if let refused = notOwner(request, r) { return refused }
                 let detail = request["detail"] as? String ?? ""
-                if let s = existing(r.id) { try runBlocking { await s.navFailed(detail) } }
+                try runBlocking { await s.navFailed(detail) }
                 return ["ok": true]
             case "connect":
                 // luchctl pair: an open channel says the receiver lets this Mac in (paired, or an older one).

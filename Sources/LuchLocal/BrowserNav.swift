@@ -7,8 +7,10 @@
 // The host tells it, unasked: {"event":"go","receiver":R,"to":"next"|"prev"}  (the TV sent media_go)
 //
 // Luch.app's local socket (Caster.swift):
-//   {"cmd":"media_nav","id":R,"nav":{…}|null}   → {"ok":true}  media_nav to the receiver, when a Luch session is open
-//   {"cmd":"nav_failed","id":R,"detail":"why"}  → {"ok":true}  error nav_failed for media_go to it
+//   {"cmd":"media_nav","id":R,"nav":{…}|null,"host":H}   → {"ok":true}  media_nav to the receiver, when a Luch
+//                                                          session is open; {"error":…} when H did not cast to it
+//   {"cmd":"nav_failed","id":R,"detail":"why","host":H}  → {"ok":true}  error nav_failed for media_go to it; the same
+//                                                          refusal
 //   {"cmd":"media_state","id":R,"host":H}       → {"ok":true,"state":{…},"go":"next"|"prev"}: the host asks every
 //                                                 second; `go`, once for each media_go, only to the host whose
 //                                                 cast ({"cmd":"cast",…,"host":H}) the TV shows
@@ -27,9 +29,10 @@ public enum BrowserNav {
             // Any `failed` is a failure; a reason that is not text gets luch-linux's words, and is cut at 300
             // characters (Unicode scalars, as Rust's `chars` counts them) as luch-linux and luch-win cut it.
             let why = req["failed"] as? String ?? "the page could not switch the episode"
-            return ["cmd": "nav_failed", "id": receiver, "detail": String(String.UnicodeScalarView(why.unicodeScalars.prefix(300)))]
+            return ["cmd": "nav_failed", "id": receiver, "detail": String(String.UnicodeScalarView(why.unicodeScalars.prefix(300))),
+                    "host": hostID]
         }
-        return ["cmd": "media_nav", "id": receiver, "nav": req["nav"] as? [String: Any] ?? NSNull()]
+        return ["cmd": "media_nav", "id": receiver, "nav": req["nav"] as? [String: Any] ?? NSNull(), "host": hostID]
     }
 
     /// This host's id, for as long as it runs: its casts and its media_state polls carry it.

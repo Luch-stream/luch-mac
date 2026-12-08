@@ -143,10 +143,17 @@ final class EpisodesTests: XCTestCase {
 
         let s = try open(tv)
         caster.adopt(s)
-        XCTAssertEqual(caster.handle(["cmd": "media_nav", "id": r.id, "nav": nav], receivers: [r])["ok"] as? Bool, true)
+        let server = FileServer()
+        try server.start(port: 0, address: "127.0.0.1")
+        defer { server.stop() }
+        caster.useFiles(server)
+        // Host "c" casts; its episodes are heard (another's are refused: testOnlyTheHostThatCastSetsTheEpisodesOrFails).
+        let cast: [String: Any] = ["cmd": "cast", "id": r.id, "items": ["https://office.test/v/5.mp4"], "host": "c"]
+        XCTAssertEqual(caster.handle(cast, receivers: [r])["kind"] as? String, "media")
+        XCTAssertEqual(caster.handle(["cmd": "media_nav", "id": r.id, "nav": nav, "host": "c"], receivers: [r])["ok"] as? Bool, true)
         wait("media_nav reached the TV") { tv.heard("media_nav").count == 1 }
         XCTAssertEqual((tv.heard("media_nav")[0]["nav"] as? [String: Any])?["show"] as? String, "Office")
-        _ = caster.handle(["cmd": "media_nav", "id": r.id, "nav": NSNull()], receivers: [r])
+        _ = caster.handle(["cmd": "media_nav", "id": r.id, "nav": NSNull(), "host": "c"], receivers: [r])
         wait("null too") { tv.heard("media_nav").count == 2 }
         XCTAssertTrue(tv.heard("media_nav")[1]["nav"] is NSNull)
 
@@ -156,7 +163,7 @@ final class EpisodesTests: XCTestCase {
                      "nothing was cast by that host")
         XCTAssertEqual(s.takeGo(), "next")
 
-        let failed = caster.handle(["cmd": "nav_failed", "id": r.id, "detail": "the tab was closed"], receivers: [r])
+        let failed = caster.handle(["cmd": "nav_failed", "id": r.id, "detail": "the tab was closed", "host": "c"], receivers: [r])
         XCTAssertEqual(failed["ok"] as? Bool, true)
         wait("nav_failed reached the TV") { self.navFailed(tv).first?["detail"] as? String == "the tab was closed" }
         try? runBlocking { await s.close() }
@@ -363,6 +370,44 @@ final class EpisodesTests: XCTestCase {
         XCTAssertNil(poll("host-a"))
         XCTAssertNil(poll("host-b"))
         XCTAssertEqual(s.pendingGo, "next")
+        try? runBlocking { await s.close() }
+    }
+
+    /// A receiver's episodes are the cast's: media_nav and nav_failed from another browser's host (or with none) are
+    /// refused with an error and not sent; the host that cast is heard.
+    func testOnlyTheHostThatCastSetsTheEpisodesOrFails() throws {
+        let tv = GalleryReceiver()
+        let caster = Caster()
+        let server = FileServer()
+        try server.start(port: 0, address: "127.0.0.1")
+        defer { server.stop() }
+        caster.useFiles(server)
+        let r = tv.receiver
+        let s = try open(tv)
+        caster.adopt(s)
+        let cast: [String: Any] = ["cmd": "cast", "id": r.id, "items": ["https://office.test/v/5.mp4"], "host": "host-a"]
+        XCTAssertEqual(caster.handle(cast, receivers: [r])["kind"] as? String, "media")
+
+        for host in ["host-b", nil] as [String?] {
+            var q: [String: Any] = ["cmd": "media_nav", "id": r.id, "nav": nav]
+            q["host"] = host
+            XCTAssertNotNil(caster.handle(q, receivers: [r])["error"], "media_nav from \(host ?? "no host")")
+            var f: [String: Any] = ["cmd": "nav_failed", "id": r.id, "detail": "not mine"]
+            f["host"] = host
+            XCTAssertNotNil(caster.handle(f, receivers: [r])["error"], "nav_failed from \(host ?? "no host")")
+        }
+        Thread.sleep(forTimeInterval: 0.3)
+        XCTAssertTrue(tv.heard("media_nav").isEmpty)
+        XCTAssertTrue(navFailed(tv).isEmpty)
+
+        XCTAssertEqual(caster.handle(["cmd": "media_nav", "id": r.id, "nav": nav, "host": "host-a"], receivers: [r])["ok"] as? Bool,
+                       true)
+        wait("the owner's media_nav reached the TV") { tv.heard("media_nav").count == 1 }
+        XCTAssertEqual(caster.handle(["cmd": "nav_failed", "id": r.id, "detail": "mine", "host": "host-a"],
+                                     receivers: [r])["ok"] as? Bool, true)
+        wait("the owner's nav_failed reached the TV") { self.navFailed(tv).first?["detail"] as? String == "mine" }
+        XCTAssertEqual(BrowserNav.local(["op": "nav", "receiver": "tv1", "nav": NSNull()])?["host"] as? String, BrowserNav.hostID)
+        XCTAssertEqual(BrowserNav.local(["op": "nav", "receiver": "tv1", "failed": "x"])?["host"] as? String, BrowserNav.hostID)
         try? runBlocking { await s.close() }
     }
 }
