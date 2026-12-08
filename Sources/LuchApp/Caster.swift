@@ -163,9 +163,14 @@ final class Caster {
             case "media_state":
                 let (s, owner) = lock.withLock { (sessions[r.id], owners[r.id]) }
                 var answer: [String: Any] = ["ok": true, "state": s?.state.map { Message.mediaState($0).dictionary.jsonObject } ?? [:]]
-                // The TV asked for the previous or next episode: for the browser's host that cast, once (BrowserNav.swift).
-                if let host = request["host"] as? String, host == owner, let s, !s.isOver, let to = s.takeGo() {
-                    answer["go"] = to
+                // The TV asked for the previous or next episode: for the browser's host that cast, with its number, in
+                // each of its answers until the host acknowledges that number (go_ack) (BrowserNav.swift).
+                if let host = request["host"] as? String, host == owner, let s, !s.isOver {
+                    if let ack = request["go_ack"] as? NSNumber { s.ackGo(ack.uint64Value) }
+                    if let go = s.offeredGo {
+                        answer["go"] = go.to
+                        answer["go_seq"] = go.seq
+                    }
                 }
                 return answer
             case "stop_cast":

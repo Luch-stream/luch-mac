@@ -11,9 +11,11 @@
 //                                                          session is open; {"error":…} when H did not cast to it
 //   {"cmd":"nav_failed","id":R,"detail":"why","host":H}  → {"ok":true}  error nav_failed for media_go to it; the same
 //                                                          refusal
-//   {"cmd":"media_state","id":R,"host":H}       → {"ok":true,"state":{…},"go":"next"|"prev"}: the host asks every
-//                                                 second; `go`, once for each media_go, only to the host whose
-//                                                 cast ({"cmd":"cast",…,"host":H}) the TV shows
+//   {"cmd":"media_state","id":R,"host":H,"go_ack":N?} → {"ok":true,"state":{…},"go":"next"|"prev","go_seq":N}: the
+//                                                 host asks every second; `go` only to the host whose cast
+//                                                 ({"cmd":"cast",…,"host":H}) the TV shows, in every answer until the
+//                                                 host acknowledges its number N (go_ack), so a lost answer is not a
+//                                                 lost go
 // H is the host's own id for its life (`hostID`): with two browsers, each with its own host, the TV's ask goes to the
 // one that cast, and another's polling neither sees nor takes it.
 // Other TVs (Cast, AirPlay, DLNA) have no episodes: ok, nothing is sent.
@@ -38,15 +40,30 @@ public enum BrowserNav {
     /// This host's id, for as long as it runs: its casts and its media_state polls carry it.
     public static let hostID = UUID().uuidString
 
-    /// What the host asks Luch.app each second for a receiver it follows: its state, and the TV's media_go when this
-    /// host cast what it shows.
-    public static func state(_ receiver: String, host: String = hostID) -> [String: Any] {
-        ["cmd": "media_state", "id": receiver, "host": host]
-    }
+    /// The host's side of the TV's media_go, on the thread that asks Luch.app each second: each go becomes one event
+    /// for the extension, however many answers carry it, and its number is acknowledged on every later poll (an ack
+    /// that is lost is sent again; one for an older go changes nothing in Luch.app).
+    public struct GoFollower {
+        /// For each receiver, the number of the last go given to the extension.
+        private var given: [String: UInt64] = [:]
 
-    /// The event for the extension from `state`'s answer; nil when the TV asked for nothing.
-    public static func event(_ receiver: String, _ answer: [String: Any]) -> [String: Any]? {
-        guard let to = answer["go"] as? String, to == "next" || to == "prev" else { return nil }
-        return ["event": "go", "receiver": receiver, "to": to]
+        public init() {}
+
+        /// What the host asks Luch.app each second for a receiver it follows: its state, the TV's media_go when this
+        /// host cast what it shows, and the acknowledgement of the go it has.
+        public func state(_ receiver: String, host: String = hostID) -> [String: Any] {
+            var q: [String: Any] = ["cmd": "media_state", "id": receiver, "host": host]
+            if let seq = given[receiver] { q["go_ack"] = seq }
+            return q
+        }
+
+        /// The event for the extension from `state`'s answer; nil when the TV asked for nothing or the extension
+        /// already has this go.
+        public mutating func event(_ receiver: String, _ answer: [String: Any]) -> [String: Any]? {
+            guard let to = answer["go"] as? String, to == "next" || to == "prev",
+                  let seq = (answer["go_seq"] as? NSNumber)?.uint64Value, given[receiver] != seq else { return nil }
+            given[receiver] = seq
+            return ["event": "go", "receiver": receiver, "to": to]
+        }
     }
 }

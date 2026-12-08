@@ -47,17 +47,24 @@ public final class CastSession: @unchecked Sendable {
         lock.withLock { waiting }
     }
 
-    /// The receiver's media_go not yet taken: "next" or "prev".
+    /// The receiver's media_go the browser's host has not acknowledged yet: "next" or "prev".
     public var pendingGo: String? {
         lock.withLock { go }
     }
 
-    /// Takes the receiver's media_go: each is given once.
-    public func takeGo() -> String? {
+    /// The receiver's media_go for the browser's host, with its number, until the host acknowledges that number
+    /// (`ackGo`): an answer lost on its way to the host is given again on its next poll.
+    public var offeredGo: (to: String, seq: UInt64)? {
         lock.withLock {
-            defer { go = nil }
-            return go
+            guard let go, let waiting else { return nil }
+            return (go, waiting)
         }
+    }
+
+    /// The host has the media_go numbered `seq`: it is not offered again. The wait for the switch goes on (its
+    /// timer, the browser's media or nav_failed end it). Another number (an older go's) changes nothing.
+    public func ackGo(_ seq: UInt64) {
+        lock.withLock { if waiting == seq { go = nil } }
     }
 
     /// False once the receiver said it does not know media_nav (an older one): it is sent no more.

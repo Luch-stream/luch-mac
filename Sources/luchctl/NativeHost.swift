@@ -136,13 +136,14 @@ enum NativeHost {
         // State changes, and the TV's asks for another episode, once a second, as events.
         Thread.detachNewThread {
             var last: [String: String] = [:]
+            var goes = BrowserNav.GoFollower()
             while true {
                 Thread.sleep(forTimeInterval: 1)
                 watchLock.lock()
                 let ids = watched
                 watchLock.unlock()
                 for id in ids {
-                    let r = local(BrowserNav.state(id), timeout: 3)
+                    let r = local(goes.state(id), timeout: 3)
                     let state = r["state"] as? [String: Any] ?? [:]
                     var key = state
                     key.removeValue(forKey: "pos") // moves on by itself: not news
@@ -158,7 +159,7 @@ enum NativeHost {
                     }
                     // The TV asked for the previous or next episode (in the same answer, to this host only): the
                     // extension switches.
-                    if let go = BrowserNav.event(id, r) { write(go) }
+                    if let go = goes.event(id, r) { write(go) }
                 }
             }
         }
