@@ -129,14 +129,15 @@ final class EpisodesTests: XCTestCase {
         try? runBlocking { await s.close() }
     }
 
-    /// The local socket's commands as Luch.app answers them (the browser's host polls media_go_take every second).
+    /// The local socket's commands as Luch.app answers them (the browser's host follows media_state every second).
     func testTheLocalCommands() throws {
         let tv = GalleryReceiver()
         let caster = Caster()
         let r = tv.receiver
         // No session with it: nothing to send, nothing waits, and none is opened for it.
         XCTAssertEqual(caster.handle(["cmd": "media_nav", "id": r.id, "nav": nav], receivers: [r])["ok"] as? Bool, true)
-        XCTAssertEqual(caster.handle(["cmd": "media_go_take", "id": r.id], receivers: [r])["ok"] as? Bool, true)
+        XCTAssertEqual(caster.handle(["cmd": "media_state", "id": r.id, "host": "h"], receivers: [r])["ok"] as? Bool, true)
+        XCTAssertFalse(Caster.commands.contains("media_go_take"), "the go comes with media_state")
         XCTAssertNil(caster.existing(r.id))
         XCTAssertTrue(tv.heard("hello").isEmpty)
 
@@ -151,9 +152,9 @@ final class EpisodesTests: XCTestCase {
 
         tv.say(["t": "media_go", "to": "next"])
         wait("media_go waits") { s.pendingGo != nil }
-        let taken = caster.handle(["cmd": "media_go_take", "id": r.id], receivers: [r])
-        XCTAssertEqual(taken["to"] as? String, "next")
-        XCTAssertNil(caster.handle(["cmd": "media_go_take", "id": r.id], receivers: [r])["to"])
+        XCTAssertNil(caster.handle(["cmd": "media_state", "id": r.id, "host": "h"], receivers: [r])["go"],
+                     "nothing was cast by that host")
+        XCTAssertEqual(s.takeGo(), "next")
 
         let failed = caster.handle(["cmd": "nav_failed", "id": r.id, "detail": "the tab was closed"], receivers: [r])
         XCTAssertEqual(failed["ok"] as? Bool, true)
@@ -179,14 +180,18 @@ final class EpisodesTests: XCTestCase {
         XCTAssertEqual(failed?["detail"] as? String, "no next episode")
         XCTAssertNil(BrowserNav.local(["id": 6, "op": "state", "receiver": "tv1"]))
 
-        XCTAssertEqual(BrowserNav.take("tv1")["cmd"] as? String, "media_go_take")
-        let go = BrowserNav.event("tv1", ["ok": true, "to": "prev"])
+        let poll = BrowserNav.state("tv1")
+        XCTAssertEqual(poll["cmd"] as? String, "media_state")
+        XCTAssertEqual(poll["id"] as? String, "tv1")
+        XCTAssertEqual(poll["host"] as? String, BrowserNav.hostID)
+        let go = BrowserNav.event("tv1", ["ok": true, "state": [:] as [String: Any], "go": "prev"])
         XCTAssertEqual(go?["event"] as? String, "go")
         XCTAssertEqual(go?["receiver"] as? String, "tv1")
         XCTAssertEqual(go?["to"] as? String, "prev")
         XCTAssertNil(BrowserNav.event("tv1", ["ok": true]))
         XCTAssertNil(BrowserNav.event("tv1", ["error": "Luch.app is not running"]))
-        XCTAssertNil(BrowserNav.event("tv1", ["ok": true, "to": "sideways"]))
+        XCTAssertNil(BrowserNav.event("tv1", ["ok": true, "go": "sideways"]))
+        XCTAssertNil(BrowserNav.event("tv1", ["ok": true, "to": "next"]), "the old media_go_take answer")
     }
 
     /// A `failed` that is not text is still a failure (the same words as luch-linux's luchctl), and its reason is cut
@@ -273,6 +278,56 @@ final class EpisodesTests: XCTestCase {
         s.goTimedOut(try XCTUnwrap(s.goToken))
         wait("its own timer gives up") { self.navFailed(tv).count == 2 }
         XCTAssertEqual(navFailed(tv).last?["detail"] as? String, "the browser did not switch the episode")
+        try? runBlocking { await s.close() }
+    }
+
+    /// The TV's media_go goes to the browser's host that cast, in the answer to the media_state it asks every second:
+    /// another browser's host (another luchctl) following the same TV is not given it, nor can it take it away.
+    func testTheMediaGoGoesToTheHostThatCast() throws {
+        let tv = GalleryReceiver()
+        let caster = Caster()
+        let server = FileServer()
+        try server.start(port: 0, address: "127.0.0.1")
+        defer { server.stop() }
+        caster.server = server
+        let r = tv.receiver
+        let s = try open(tv)
+        caster.adopt(s)
+        func cast(_ host: String?) {
+            var q: [String: Any] = ["cmd": "cast", "id": r.id, "items": ["https://office.test/v/5.mp4"], "options": ["nav": nav]]
+            q["host"] = host
+            XCTAssertEqual(caster.handle(q, receivers: [r])["kind"] as? String, "media")
+        }
+        func poll(_ host: String?) -> String? {
+            var q: [String: Any] = ["cmd": "media_state", "id": r.id]
+            q["host"] = host
+            let a = caster.handle(q, receivers: [r])
+            XCTAssertEqual(a["ok"] as? Bool, true)
+            return a["go"] as? String
+        }
+
+        cast("host-a")
+        tv.say(["t": "media_go", "to": "next"])
+        wait("media_go waits") { s.pendingGo == "next" }
+        XCTAssertNil(poll("host-b"), "another browser's host")
+        XCTAssertNil(poll(nil), "luchctl media state, the extension's own state op")
+        XCTAssertEqual(poll("host-a"), "next", "the host that cast, though another asked first")
+        XCTAssertNil(poll("host-a"), "once")
+
+        // Another browser casts to the TV: its host is the one asked now.
+        cast("host-b")
+        tv.say(["t": "media_go", "to": "prev"])
+        wait("media_go waits") { s.pendingGo == "prev" }
+        XCTAssertNil(poll("host-a"))
+        XCTAssertEqual(poll("host-b"), "prev")
+
+        // luchctl cast (no host): no browser switches; the 30 s timer answers.
+        cast(nil)
+        tv.say(["t": "media_go", "to": "next"])
+        wait("media_go waits") { s.pendingGo == "next" }
+        XCTAssertNil(poll("host-a"))
+        XCTAssertNil(poll("host-b"))
+        XCTAssertEqual(s.pendingGo, "next")
         try? runBlocking { await s.close() }
     }
 }

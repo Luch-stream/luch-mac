@@ -11,11 +11,15 @@ final class Caster {
     static let commands: Set<String> = ["cast", "media_cmd", "media_state", "stop_cast", "sleep", "volume", "page", "receiver_modes",
                                          "present", "annotate", "quiet", "connect",
                                          // Previous and next episode for the browser's host (LuchLocal BrowserNav.swift).
-                                         "media_nav", "nav_failed", "media_go_take"]
+                                         "media_nav", "nav_failed"]
 
     private let lock = NSLock()
     private var sessions: [String: CastSession] = [:]
-    private var server: FileServer?
+    /// The browser's host (its `host` id) whose cast a receiver shows: it is given the receiver's media_go, in the
+    /// answer to its media_state. None for a cast from elsewhere (luchctl, the menu). Guarded by `lock`.
+    private var owners: [String: String] = [:]
+    /// The file server for all casts, started with the first (a test gives one on a port of its own).
+    var server: FileServer?
     /// Chromecasts and DLNA TVs: found, and what plays on them (Caster+TV.swift).
     let tvs = TVs()
 
@@ -129,6 +133,7 @@ final class Caster {
                 let s = try session(r)
                 let server = try files()
                 let kind = try runBlocking { try await s.cast(items, options: options, server: server) }
+                lock.withLock { owners[r.id] = request["host"] as? String }
                 return ["ok": true, "kind": kind]
             case "media_cmd":
                 guard let cmd = request["media"] as? [String: Any], cmd["do"] is String else { return ["error": "no media command"] }
@@ -141,10 +146,13 @@ final class Caster {
                 try runBlocking { await target.command(payload) }
                 return ["ok": true]
             case "media_state":
-                lock.lock()
-                let s = sessions[r.id]
-                lock.unlock()
-                return ["ok": true, "state": s?.state.map { Message.mediaState($0).dictionary.jsonObject } ?? [:]]
+                let (s, owner) = lock.withLock { (sessions[r.id], owners[r.id]) }
+                var answer: [String: Any] = ["ok": true, "state": s?.state.map { Message.mediaState($0).dictionary.jsonObject } ?? [:]]
+                // The TV asked for the previous or next episode: for the browser's host that cast, once (BrowserNav.swift).
+                if let host = request["host"] as? String, host == owner, let s, !s.isOver, let to = s.takeGo() {
+                    answer["go"] = to
+                }
+                return answer
             case "stop_cast":
                 lock.lock()
                 let s = sessions[r.id]
@@ -173,7 +181,7 @@ final class Caster {
             case "receiver_modes":
                 return ["ok": true, "modes": try session(r).welcome.modes ?? []]
             // Previous and next episode (PROTOCOL.md 4b): only to an open session, none is opened for them (the host
-            // asks media_go_take every second); a TV without Luch, or nothing open, is ok with nothing sent.
+            // follows media_state every second); a TV without Luch, or nothing open, is ok with nothing sent.
             case "media_nav":
                 let nav = (request["nav"] as? [String: Any]).map { JSONValue.object(JSONValue.values($0)) } ?? .null
                 if let s = existing(r.id) { try runBlocking { await s.nav(nav) } }
@@ -182,9 +190,6 @@ final class Caster {
                 let detail = request["detail"] as? String ?? ""
                 if let s = existing(r.id) { try runBlocking { await s.navFailed(detail) } }
                 return ["ok": true]
-            case "media_go_take":
-                guard let to = existing(r.id)?.takeGo() else { return ["ok": true] }
-                return ["ok": true, "to": to]
             case "connect":
                 // luchctl pair: an open channel says the receiver lets this Mac in (paired, or an older one).
                 let already = existing(r.id) != nil

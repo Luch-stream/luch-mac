@@ -92,7 +92,9 @@ enum NativeHost {
                 options["via"] = "sender"
                 options["through"] = g.prefix
             }
-            return pass(local(["cmd": "cast", "id": receiver ?? "", "items": items, "options": options])) {
+            // `host`: the TV's ask for another episode comes back to this host (BrowserNav.swift).
+            return pass(local(["cmd": "cast", "id": receiver ?? "", "items": items, "options": options,
+                               "host": BrowserNav.hostID])) {
                 $0["kind"] ?? "media"
             }
         case "cmd":
@@ -140,7 +142,7 @@ enum NativeHost {
                 let ids = watched
                 watchLock.unlock()
                 for id in ids {
-                    let r = local(["cmd": "media_state", "id": id], timeout: 3)
+                    let r = local(BrowserNav.state(id), timeout: 3)
                     let state = r["state"] as? [String: Any] ?? [:]
                     var key = state
                     key.removeValue(forKey: "pos") // moves on by itself: not news
@@ -154,8 +156,9 @@ enum NativeHost {
                             write(["event": "state", "receiver": id, "state": ["state": "stopped"]])
                         }
                     }
-                    // The TV asked for the previous or next episode: the extension switches.
-                    if let go = BrowserNav.event(id, local(BrowserNav.take(id), timeout: 3)) { write(go) }
+                    // The TV asked for the previous or next episode (in the same answer, to this host only): the
+                    // extension switches.
+                    if let go = BrowserNav.event(id, r) { write(go) }
                 }
             }
         }

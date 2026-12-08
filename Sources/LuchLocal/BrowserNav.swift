@@ -9,8 +9,11 @@
 // Luch.app's local socket (Caster.swift):
 //   {"cmd":"media_nav","id":R,"nav":{…}|null}   → {"ok":true}  media_nav to the receiver, when a Luch session is open
 //   {"cmd":"nav_failed","id":R,"detail":"why"}  → {"ok":true}  error nav_failed for media_go to it
-//   {"cmd":"media_go_take","id":R}              → {"ok":true,"to":"next"|"prev"} once for each media_go, else
-//                                                 {"ok":true}; the host asks every second with media_state
+//   {"cmd":"media_state","id":R,"host":H}       → {"ok":true,"state":{…},"go":"next"|"prev"}: the host asks every
+//                                                 second; `go`, once for each media_go, only to the host whose
+//                                                 cast ({"cmd":"cast",…,"host":H}) the TV shows
+// H is the host's own id for its life (`hostID`): with two browsers, each with its own host, the TV's ask goes to the
+// one that cast, and another's polling neither sees nor takes it.
 // Other TVs (Cast, AirPlay, DLNA) have no episodes: ok, nothing is sent.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
@@ -29,14 +32,18 @@ public enum BrowserNav {
         return ["cmd": "media_nav", "id": receiver, "nav": req["nav"] as? [String: Any] ?? NSNull()]
     }
 
-    /// What the host asks Luch.app each second for a receiver it follows.
-    public static func take(_ receiver: String) -> [String: Any] {
-        ["cmd": "media_go_take", "id": receiver]
+    /// This host's id, for as long as it runs: its casts and its media_state polls carry it.
+    public static let hostID = UUID().uuidString
+
+    /// What the host asks Luch.app each second for a receiver it follows: its state, and the TV's media_go when this
+    /// host cast what it shows.
+    public static func state(_ receiver: String, host: String = hostID) -> [String: Any] {
+        ["cmd": "media_state", "id": receiver, "host": host]
     }
 
-    /// The event for the extension from `take`'s answer; nil when the TV asked for nothing.
+    /// The event for the extension from `state`'s answer; nil when the TV asked for nothing.
     public static func event(_ receiver: String, _ answer: [String: Any]) -> [String: Any]? {
-        guard let to = answer["to"] as? String, to == "next" || to == "prev" else { return nil }
+        guard let to = answer["go"] as? String, to == "next" || to == "prev" else { return nil }
         return ["event": "go", "receiver": receiver, "to": to]
     }
 }
