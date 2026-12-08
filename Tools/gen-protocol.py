@@ -231,6 +231,8 @@ SWIFT_TYPES = {
     "Volume": "VolumePayload",
     # `start`'s blocks (PROTOCOL.md 4, 4k).
     "StartVideo": "StartVideoPayload", "StartAudio": "StartAudioPayload", "StartGroup": "StartGroup",
+    # The picture's colour in `start.video` (PROTOCOL.md 4, Colour).
+    "StartColor": "StartColor", "StartHdrMeta": "StartHdrMeta", "StartMastering": "StartMastering",
 }
 # Already generated as a message's payload.
 NOT_EMITTED = {"VolumePayload"}
