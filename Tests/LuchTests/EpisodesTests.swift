@@ -324,7 +324,7 @@ final class EpisodesTests: XCTestCase {
         let server = FileServer()
         try server.start(port: 0, address: "127.0.0.1")
         defer { server.stop() }
-        caster.server = server
+        caster.useFiles(server)
         let r = tv.receiver
         let s = try open(tv)
         caster.adopt(s)

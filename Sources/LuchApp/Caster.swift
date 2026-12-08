@@ -18,8 +18,8 @@ final class Caster {
     /// The browser's host (its `host` id) whose cast a receiver shows: it is given the receiver's media_go, in the
     /// answer to its media_state. None for a cast from elsewhere (luchctl, the menu). Guarded by `lock`.
     private var owners: [String: String] = [:]
-    /// The file server for all casts, started with the first (a test gives one on a port of its own).
-    var server: FileServer?
+    /// The file server for all casts, started with the first (`files()`); a test gives its own (`useFiles`).
+    private(set) var server: FileServer?
     /// Chromecasts and DLNA TVs: found, and what plays on them (Caster+TV.swift).
     let tvs = TVs()
 
@@ -93,6 +93,11 @@ final class Caster {
         var q = request
         q["id"] = r.id
         return handle(q, receivers: [r])
+    }
+
+    /// For tests: casts use `s`, a server on a port of their own, not one started on the default port.
+    func useFiles(_ s: FileServer) {
+        lock.withLock { server = s }
     }
 
     func files() throws -> FileServer {
