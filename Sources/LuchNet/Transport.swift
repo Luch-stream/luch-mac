@@ -41,7 +41,8 @@ public final class UdpSender {
         self.seal = seal
     }
 
-    /// The socket goes with its sender (a ClockResponder on it holds the sender until its thread ends).
+    /// The socket goes with the sender. Whoever reads it holds the sender itself (ClockResponder's thread, an
+    /// InputSession's), so it is not closed under them.
     deinit { Darwin.close(fd) }
 
     /// Opens and connects the socket; nil on any failure (details are logged).

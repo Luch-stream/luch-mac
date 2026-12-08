@@ -8,7 +8,11 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     /// A tab of its own (MainView), not a sheet: no Done button.
     var inTab = false
+    /// The TVs this phone paired with (the gallery's and the screen broadcast's): Forget TVs. Nil: no such card.
+    var tvs: TVs?
     @State private var keepsVideo = BackgroundKeeper.keepsVideo
+    @State private var confirmForget = false
+    @State private var forgot = false
 
     var body: some View {
         NavigationStack {
@@ -19,6 +23,7 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 16) {
                     codecCard
                     galleryCard
+                    if tvs != nil { pairingsCard }
                     infoCard
                     hintCard
                     Spacer(minLength: 0)
@@ -91,6 +96,36 @@ struct SettingsView: View {
                 .foregroundStyle(LuchStyle.secondaryText)
         }
         .padding(16)
+        .glassSurface(cornerRadius: 20)
+    }
+
+    /// A TV whose Luch was reinstalled or reset shows another key, and the phone refuses it until it forgets the
+    /// old one; the broadcast extension keeps pins of its own, and hears this over its line at its next start.
+    private var pairingsCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button(role: .destructive) {
+                confirmForget = true
+            } label: {
+                Label("Забыть телевизоры", systemImage: "lock.open")
+            }
+            .font(.subheadline)
+            .confirmationDialog("Забыть все сопряжённые телевизоры?", isPresented: $confirmForget,
+                                titleVisibility: .visible) {
+                Button("Забыть", role: .destructive) {
+                    tvs?.forgetPairings()
+                    forgot = true
+                }
+            }
+            Text(forgot
+                ? "Забыто. Телевизор покажет новый код при следующем показе; повтор экрана забудет свои сопряжения, "
+                    + "когда начнётся."
+                : "Нужно, если Luch на телевизоре переустановили или сбросили и телефон больше к нему не подключается. "
+                    + "Каждый телевизор попросит код снова.")
+                .font(.caption)
+                .foregroundStyle(LuchStyle.secondaryText)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .glassSurface(cornerRadius: 20)
     }
 

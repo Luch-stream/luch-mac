@@ -46,6 +46,9 @@ targets:
         product: LuchCast
       - package: Luch
         product: LuchGallery
+      # The line to the broadcast extension (BroadcastLink): the TV to mirror to, the pairing code back.
+      - package: Luch
+        product: LuchScreenSend
       - target: LuchBroadcast
         embed: true
     info:
@@ -103,6 +106,11 @@ targets:
         embed: false
       - package: Luch
         product: LuchProto
+      # The Mac's connection to a TV: TLS and pairing (LuchNet's Connector), Allow on the TV, sealed media.
+      - package: Luch
+        product: LuchNet
+      - package: Luch
+        product: LuchScreenSend
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.luch.ios.broadcast

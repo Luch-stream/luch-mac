@@ -1,0 +1,435 @@
+// A phone's screen on a TV: the conversation the iOS broadcast extension has with a receiver, the Mac's own
+// (PROTOCOL.md 3, 3a, 4). TLS with this phone's certificate and the receiver's pinned once paired, through LuchNet's
+// Connector, as the Mac and the gallery connect; the plain port only for an older receiver that offers no TLS. A
+// receiver not paired yet shows a code: the person types it in the app, which hands it here (`enterCode`). A receiver
+// that asks its person first answers `not_allowed` until they press Allow and says nothing when they do: the start
+// goes again until it is taken. Every frame is sealed with the session's key when `ready` gives one. Whatever ends
+// the broadcast ends it with words for the person (`ended`), which the extension shows as the system's alert.
+// SPDX-License-Identifier: GPL-3.0-or-later
+import Foundation
+import LuchNet
+import LuchProto
+
+/// Where a broadcast stands.
+public enum ScreenSendState: Sendable, Equatable {
+    case connecting
+    /// The TV asks about this phone: "allow" (press Allow on the TV first) or "code" (type the code it shows in the
+    /// app).
+    case pairing(step: String)
+    /// An older receiver on the plain port asks its person: Allow on the TV.
+    case waitingForAllow
+    /// The TV took the start: frames go now, in `codec`; `sealed` over TLS.
+    case streaming(codec: String, sealed: Bool)
+    /// Over: why, in words for the person; nil when it was stopped here.
+    case ended(String?)
+}
+
+/// What the broadcast is and who sends it.
+public struct ScreenSendSetup: Sendable {
+    public var receiver: Receiver
+    /// This sender in the hello: its own id (the extension's, not the app's: the TV pairs each with its own key).
+    public var id: String
+    public var name: String
+    public var app: String
+    public var width: Int
+    public var height: Int
+    public var fps: Int
+    /// The phone sends its sound as PCM when the TV plays it.
+    public var pcmAudio: Bool
+
+    public init(receiver: Receiver, id: String, name: String, app: String, width: Int, height: Int, fps: Int,
+                pcmAudio: Bool = true) {
+        self.receiver = receiver
+        self.id = id
+        self.name = name
+        self.app = app
+        self.width = width
+        self.height = height
+        self.fps = fps
+        self.pcmAudio = pcmAudio
+    }
+}
+
+/// `@unchecked Sendable`: the encoder's and ReplayKit's threads send media, the app's line hands in the code, the
+/// session runs in its own task; everything they share is under `lock`.
+public final class ScreenSender: @unchecked Sendable {
+    public struct Timing: Sendable {
+        /// Between two starts while the TV asks its person (the Mac's Engine: 1.5 s).
+        public var allowRetry: TimeInterval = 1.5
+        /// How long the TV's person has to press Allow (the TV itself asks for 60 s).
+        public var allowFor: TimeInterval = 60
+        /// How long Allow and the code may take together (the Connector's pairing gives up after 130 s).
+        public var pairFor: TimeInterval = 130
+        /// Connecting and the welcome.
+        public var connect: TimeInterval = 5
+        /// The TV's answer to one start (ready, or not_allowed while its person decides).
+        public var answer: TimeInterval = 5
+        public init() {}
+    }
+
+    /// Every change, on the session's task or the caller of `stop`.
+    public var onState: (@Sendable (ScreenSendState) -> Void)?
+
+    private let setup: ScreenSendSetup
+    private let connector: Connector
+    private let timing: Timing
+    private let chooseVideo: @Sendable ([String: Any]) -> String
+
+    private let lock = NSLock()
+    private var current: ScreenSendState = .connecting
+    private var over = false
+    private var stopping = false
+    private var channel: AsyncControlChannel?
+    private var video: UdpSender?
+    private var audio: UdpSender?
+    private var keyframeWanted = false
+    private var task: Task<Void, Never>?
+
+    /// `chooseVideo`: the codec to send, as a MIME type, from the TV's welcome (what this device can encode is the
+    /// caller's business: CodecChoice in the iOS app).
+    public init(_ setup: ScreenSendSetup, connector: Connector = .shared, timing: Timing = Timing(),
+                chooseVideo: @escaping @Sendable ([String: Any]) -> String) {
+        self.setup = setup
+        self.connector = connector
+        self.timing = timing
+        self.chooseVideo = chooseVideo
+    }
+
+    public var state: ScreenSendState {
+        lock.withLock { current }
+    }
+
+    /// Connects, pairs or waits for Allow as the TV asks, and starts the picture; `onState` says how it goes.
+    public func start() {
+        lock.withLock {
+            guard task == nil else { return }
+            task = Task { [self] in
+                let words = await session()
+                finish(words)
+            }
+        }
+    }
+
+    /// The code the TV shows, as typed in the app. Nil when the TV took it (the broadcast then goes on by itself),
+    /// else why not, in words.
+    public func enterCode(_ code: String) async -> String? {
+        do {
+            try await connector.pair(setup.receiver.id, code: code)
+            return nil
+        } catch {
+            return Self.words(pairing: error.localizedDescription, tv: setup.receiver.name)
+        }
+    }
+
+    /// Ends the broadcast here: the TV is told (its code taken down while it waits for one), nothing more is sent.
+    public func stop() async {
+        let (ctl, pairing, running) = lock.withLock { () -> (AsyncControlChannel?, Bool, Task<Void, Never>?) in
+            stopping = true
+            if case .pairing = current { return (channel, true, task) }
+            return (channel, false, task)
+        }
+        if pairing {
+            let id = setup.receiver.id
+            await connector.cancelPairing(id)
+            // The pairing task sees it within a moment; wait for it, so a new broadcast does not find it pending.
+            let until = Date().addingTimeInterval(2)
+            while Date() < until, ["allow", "code"].contains(connector.pairing(id)["step"] as? String ?? "") {
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        if let ctl {
+            await ctl.send(.stop(StopPayload()))
+            await ctl.bye()
+            await ctl.closeChannel("stopped")
+        }
+        if let running {
+            await running.value
+        } else {
+            finish(nil)
+        }
+    }
+
+    // MARK: - media, from the encoder's and ReplayKit's threads
+
+    public func sendVideo(_ frame: [UInt8], ptsUS: UInt32, keyframe: Bool) {
+        guard let tx = lock.withLock({ video }) else { return }
+        tx.send(frame: frame, flags: keyframe ? .idr : [], ptsUS: ptsUS, hostLat: 0)
+    }
+
+    public func sendAudio(_ frame: [UInt8], ptsUS: UInt32) {
+        guard let tx = lock.withLock({ audio }) else { return }
+        tx.send(frame: frame, flags: [], ptsUS: ptsUS, hostLat: 0)
+    }
+
+    /// Whether the TV asked for a fresh IDR since the last call (it lost a frame).
+    public func takeKeyframeRequest() -> Bool {
+        lock.withLock {
+            defer { keyframeWanted = false }
+            return keyframeWanted
+        }
+    }
+
+    // MARK: - the session
+
+    private var isStopping: Bool { lock.withLock { stopping } }
+
+    /// The whole broadcast; returns why it ended, nil when stopped here.
+    private func session() async -> String? {
+        let r = setup.receiver
+        set(.connecting)
+        let hello = HelloPayload(app: setup.app, id: setup.id, name: setup.name, v: Int(Proto.version),
+                                 want: ["mirror"])
+        let pairUntil = Date().addingTimeInterval(timing.pairFor)
+        var connection: Connection?
+        while connection == nil {
+            if isStopping { return nil }
+            do {
+                connection = try await connector.open(r, hello: hello, timeout: timing.connect)
+            } catch let ConnectError.pairingNeeded(_, _, allowFirst) {
+                set(.pairing(step: allowFirst ? "allow" : "code"))
+                // Paired: connect again, now let in. Anything else ends it.
+                if case let .ended(words) = await pairing(until: pairUntil) { return words }
+            } catch let ConnectError.refused(why) {
+                return Self.words(refused: why, tv: r.name)
+            } catch {
+                return "Не удалось подключиться к «\(r.name)»: \(error.localizedDescription)"
+            }
+        }
+        guard let connection else { return nil }
+        let ctl = connection.channel
+        lock.withLock { channel = ctl }
+        if isStopping { return nil }
+
+        let welcome = Self.dictionary(connection.welcome)
+        let codec = chooseVideo(welcome)
+        let sound = setup.pcmAudio && Self.playsPCM(welcome)
+        let start = StartPayload(
+            audio: sound ? StartAudioPayload(codec: "audio/pcm", rate: 48_000, channels: 2, frame_ms: 5) : nil,
+            mode: "mirror",
+            video: StartVideoPayload(codec: codec, width: setup.width, height: setup.height, fps: setup.fps))
+        let ready: ReadyPayload
+        switch await startWhenAllowed(ctl, .start(start)) {
+        case let .ready(r): ready = r
+        case let .ended(words): return words
+        }
+
+        let seal: MediaSeal?
+        do {
+            seal = try MediaSeal.key(ready: ready).flatMap { MediaSeal(key: $0) }
+        } catch {
+            return "«\(r.name)»: \(error.localizedDescription)"
+        }
+        let videoPort = UInt16(truncatingIfNeeded: ready.video_port ?? 0)
+        let audioPort = UInt16(truncatingIfNeeded: ready.audio_port ?? 0)
+        // As the Mac sends: CS5 picture, CS6 sound, on the interface the TV was found on.
+        guard videoPort > 0, let vtx = UdpSender.open(kind: .video, ip: r.address, port: videoPort,
+                                                       interfaceIndex: r.interfaceIndex, dscp: 40, seal: seal) else {
+            return "«\(r.name)» не дал порт для изображения"
+        }
+        let atx = sound && audioPort > 0
+            ? UdpSender.open(kind: .audio, ip: r.address, port: audioPort, interfaceIndex: r.interfaceIndex,
+                             dscp: 48, seal: seal)
+            : nil
+        lock.withLock {
+            video = vtx
+            audio = atx
+            keyframeWanted = true
+        }
+        set(.streaming(codec: codec, sealed: seal != nil))
+        return await follow(ctl)
+    }
+
+    private enum PairOutcome { case paired, ended(String?) }
+
+    /// While the TV asks about this phone: its Allow, then the code typed in the app (`enterCode`).
+    private func pairing(until: Date) async -> PairOutcome {
+        let r = setup.receiver
+        var shown = ""
+        while true {
+            if isStopping { return .ended(nil) }
+            let state = connector.pairing(r.id)
+            let step = state["step"] as? String ?? ""
+            switch step {
+            case "paired":
+                return .paired
+            case "failed":
+                return .ended(Self.words(pairing: state["reason"] as? String ?? "", tv: r.name))
+            case "allow", "code":
+                if step != shown {
+                    shown = step
+                    set(.pairing(step: step))
+                }
+            default:
+                break
+            }
+            if Date() > until {
+                await connector.cancelPairing(r.id)
+                return .ended("«\(r.name)» ждал код слишком долго. Начните трансляцию снова.")
+            }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+    }
+
+    private enum StartOutcome { case ready(ReadyPayload), ended(String?) }
+
+    /// Sends `start` until the TV takes it, as the Mac's Engine does: not_allowed for the start means its person has
+    /// not pressed Allow yet (and nothing is said when they do); not_allowed for nothing, or "refused", is Deny.
+    private func startWhenAllowed(_ ctl: AsyncControlChannel, _ start: Message) async -> StartOutcome {
+        let tv = setup.receiver.name
+        let until = Date().addingTimeInterval(timing.allowFor)
+        var told = false
+        while true {
+            await ctl.send(start)
+            guard let answer = await ctl.waitFor(["ready", "error"], timeout: timing.answer) else {
+                if isStopping { return .ended(nil) }
+                return .ended(await ctl.isClosed ? "«\(tv)» закрыл соединение" : "«\(tv)» не ответил на запрос показа")
+            }
+            if case let .ready(ready) = answer { return .ready(ready) }
+            guard case let .error(e) = answer else { return .ended("«\(tv)» ответил непонятно") }
+            let detail = e.detail ?? e.code ?? "refused"
+            guard e.code == "not_allowed" else { return .ended("«\(tv)» не начал показ: \(detail)") }
+            if e.for == nil || detail.contains("refused") {
+                return .ended("На «\(tv)» отказали в подключении (\(detail))")
+            }
+            if !told {
+                told = true
+                set(.waitingForAllow)
+            }
+            if Date() > until { return .ended("На «\(tv)» никто не нажал «Разрешить». Начните трансляцию снова.") }
+            try? await Task.sleep(for: .seconds(timing.allowRetry))
+            if isStopping { return .ended(nil) }
+        }
+    }
+
+    /// The TV's word while the picture plays: keyframe requests, and whatever ends it.
+    private func follow(_ ctl: AsyncControlChannel) async -> String? {
+        let tv = setup.receiver.name
+        while true {
+            guard let m = await ctl.waitFor(["keyframe", "stop", "bye", "error"], timeout: 5) else {
+                if isStopping { return nil }
+                if await ctl.isClosed { return "Связь с «\(tv)» потеряна" }
+                continue
+            }
+            switch m {
+            case .keyframe:
+                lock.withLock { keyframeWanted = true }
+            case .stop:
+                return isStopping ? nil : "Трансляцию остановили на «\(tv)»"
+            case .bye:
+                return isStopping ? nil : "«\(tv)» закрыл соединение"
+            case let .error(e) where e.for == nil || e.for == "start":
+                return "«\(tv)»: \(e.detail ?? e.code ?? "ошибка")"
+            default:
+                // An error about something else (a request this sender did not make): not the picture's business.
+                continue
+            }
+        }
+    }
+
+    private func finish(_ words: String?) {
+        let (ctl, first) = lock.withLock { () -> (AsyncControlChannel?, Bool) in
+            guard !over else { return (nil, false) }
+            over = true
+            video = nil
+            audio = nil
+            let c = channel
+            channel = nil
+            return (c, true)
+        }
+        guard first else { return }
+        if let ctl {
+            Task {
+                await ctl.bye()
+                await ctl.closeChannel("broadcast over")
+            }
+        }
+        set(.ended(words))
+    }
+
+    private func set(_ next: ScreenSendState) {
+        let changed = lock.withLock { () -> Bool in
+            if case .ended = current { return false }
+            current = next
+            return true
+        }
+        if changed { onState?(next) }
+    }
+
+    // MARK: - words and the welcome
+
+    /// The Connector's refusal (another certificate than the paired one, a receiver that let this phone in unpaired,
+    /// a paired one that now offers no TLS), in the phone's words: its own `luchctl forget` hint means nothing here.
+    static func words(refused why: String, tv: String, russian: Bool = prefersRussian) -> String {
+        let forget = russian
+            ? "Если Luch на телевизоре переустановили или сбросили, в приложении Luch откройте «Настройки» → "
+                + "«Забыть телевизоры» и начните трансляцию снова: «\(tv)» покажет новый код."
+            : "If Luch on the TV was reinstalled or reset, open Settings → Forget TVs in the Luch app and start the "
+                + "broadcast again: \(tv) will show a new code."
+        if why.contains(pinMismatch) {
+            return (russian
+                ? "«\(tv)» показал не тот ключ, с которым это устройство сопрягалось: подключение отменено. "
+                : "\(tv) showed another key than the one this device paired with: not connected. ") + forget
+        }
+        if why.contains("offers no encryption") {
+            return (russian
+                ? "«\(tv)» был сопряжён, а теперь не предлагает шифрования: подключение отменено (это может быть "
+                    + "другое устройство под его именем или старый Luch). "
+                : "\(tv) was paired but now offers no encryption: not connected (another device under its name, or "
+                    + "an older Luch). ") + forget
+        }
+        if why.contains("without pairing") {
+            return russian
+                ? "«\(tv)» пустил это устройство без сопряжения: ему нельзя доверять, ничего не отправлено."
+                : "\(tv) let this device in without pairing: not trusted, nothing sent."
+        }
+        return russian ? "«\(tv)» не принят: \(why)" : "\(tv) refused: \(why)"
+    }
+
+    /// The phone speaks Russian first: the extension's other words are Russian only, as the app's.
+    static var prefersRussian: Bool {
+        Locale.preferredLanguages.first.map { $0.hasPrefix("ru") } ?? true
+    }
+
+    /// Settings → Forget TVs in the app, carried over the line (BroadcastLink `forget`): the extension's pin of one
+    /// receiver, or of all (nil); the next broadcast to it pairs again with a new code. Returns how many it forgot.
+    @discardableResult
+    public static func forget(_ id: String?, connector: Connector = .shared) -> Int {
+        let ids = id.map { [$0] } ?? connector.paired().compactMap { $0["id"] as? String }
+        return ids.filter { (try? connector.forget($0)) != nil }.count
+    }
+
+    /// A pairing that did not end paired (Pairing.explain's words, in English, turned into the person's).
+    static func words(pairing reason: String, tv: String) -> String {
+        if reason.contains("wrong code") || reason.contains("code check") || reason.contains("digits") {
+            return "Неверный код. Начните трансляцию снова: «\(tv)» покажет новый код."
+        }
+        if reason.contains("refused the connection") {
+            return "На «\(tv)» отказали в подключении"
+        }
+        if reason.contains("ignores this computer") || reason.contains("refused too often") {
+            return "«\(tv)» временно не принимает это устройство после отказов. Его можно разблокировать в настройках "
+                + "Luch на телевизоре. (\(reason))"
+        }
+        if reason.contains("in time") || reason.contains("timeout") {
+            return "На «\(tv)» никто не ответил вовремя. Начните трансляцию снова."
+        }
+        if reason.contains("closed on") {
+            return "Запрос закрыли на «\(tv)»"
+        }
+        return "Сопряжение с «\(tv)» не получилось: \(reason)"
+    }
+
+    /// The welcome as plain JSON, for the codec choice.
+    static func dictionary(_ welcome: Message) -> [String: Any] {
+        guard let line = ControlLine.encode(welcome),
+              let object = try? JSONSerialization.jsonObject(with: line.dropLast()) as? [String: Any] else { return [:] }
+        return object
+    }
+
+    /// The TV plays PCM sound: in its decoders, or in `hw.audio`.
+    static func playsPCM(_ welcome: [String: Any]) -> Bool {
+        let decoders = welcome["decoders"] as? [String] ?? []
+        let hw = (welcome["hw"] as? [String: Any])?["audio"] as? [String] ?? []
+        return decoders.contains("audio/pcm") || hw.contains("audio/pcm")
+    }
+}

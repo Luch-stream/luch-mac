@@ -23,6 +23,8 @@ let package = Package(
         .library(name: "LuchNet", targets: ["LuchNet"]),
         .library(name: "LuchCast", targets: ["LuchCast"]),
         .library(name: "LuchGallery", targets: ["LuchGallery"]),
+        // The iOS broadcast extension's conversation with the TV: TLS and pairing, Allow on the TV, sealed media.
+        .library(name: "LuchScreenSend", targets: ["LuchScreenSend"]),
         .library(name: "LuchAudio", targets: ["LuchAudio"]),
         // The receivers' sound between network and device, for the Mac and the iOS app alike.
         .library(name: "LuchPlayout", targets: ["LuchPlayout"]),
@@ -49,6 +51,9 @@ let package = Package(
         .target(name: "LuchCast", dependencies: ["LuchProto", "LuchNet"], path: "Sources/LuchCast"),
         // A phone's photos and videos on a TV (the iOS gallery): what goes when, in which format, and following the TV.
         .target(name: "LuchGallery", dependencies: ["LuchProto"], path: "Sources/LuchGallery"),
+        // A phone's screen on a TV (the iOS broadcast extension): the Mac's connection (TLS, pairing, sealed media)
+        // with ReplayKit's frames behind it, and the line between the extension and the app.
+        .target(name: "LuchScreenSend", dependencies: ["LuchProto", "LuchNet"], path: "Sources/LuchScreenSend"),
         .target(name: "LuchTV", dependencies: ["LuchProto", "LuchNet", "LuchCast"], path: "Sources/LuchTV"),
         .target(name: "LuchWeb", dependencies: ["LuchProto", "LuchNet", "LuchTV"], path: "Sources/LuchWeb"),
         // Crashes and failures to the developers' GlitchTip on their own: the signal handler is C (luch_crash.c).
@@ -93,7 +98,7 @@ let package = Package(
                     dependencies: ["LuchProto", "LuchNet", "LuchMedia", "LuchEngine", "LuchCast", "LuchLocal",
                                    "LuchPresent", "LuchFind", "LuchTV", "LuchWeb", "LuchReport", "LuchReceive",
                                    "LuchCrash", "LuchCrashProbe", "LuchUpdate", "LuchApp", "LuchPlayout", "LuchAudio",
-                                   "COpus", "LuchWays", "LuchGallery", "LuchReceiveUI"],
+                                   "COpus", "LuchWays", "LuchGallery", "LuchReceiveUI", "LuchScreenSend"],
                     path: "Tests/LuchTests"),
     ]
 )
