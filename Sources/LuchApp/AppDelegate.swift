@@ -204,6 +204,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         }
         startLocalServer()
         caster.onChange = { [weak self] in DispatchQueue.main.async { self?.rebuildMenu() } }
+        caster.onWait = { r, w in ScreenNotices.tell(r, w) }
         pairPrompt.start()
         pairPrompt.onChange = { [weak self] in self?.rebuildMenu() }
         ReportNotices.shared.start()
@@ -1082,6 +1083,17 @@ extension AppDelegate {
     /// The controls for what is shown: a video's, a document's pages, or just Stop.
     private func addShowing(_ kind: String, session s: CastSession, to m: NSMenu, receiver r: Receiver) {
         let state = s.state
+        if s.waiting != nil {
+            // The TV's screen did not come up: the show waits there for someone to open Luch.
+            // A sentence a line: the menu does not wrap.
+            for line in Plain.screenNotShown.components(separatedBy: ". ") {
+                let note = NSMenuItem.label(line.hasSuffix(".") ? line : line + ".")
+                note.toolTip = "Or by hand: " + Plain.screenAdb
+                m.addItem(note)
+            }
+            m.addItem(.run("Stop Showing", symbol: "xmark.circle") { [weak self] in self?.send(["cmd": "stop_cast"], to: r) })
+            return
+        }
         switch kind {
         case "media":
             let title = state?.extra["title"]?.string.flatMap { $0.isEmpty ? nil : $0 } ?? "Video"

@@ -25,6 +25,19 @@ public final class CastSession: @unchecked Sendable {
     /// What is shown changed: something started or ended, a page turned, the video paused (the menu follows it).
     public var onShowing: (() -> Void)?
     private var shown: String?
+    /// What waits on the TV for its screen (`screen_not_shown`): "media", "photo", "doc" or "app"; nil when nothing.
+    private var waitingFor: String?
+    /// Why the session ended ("screen_not_shown", "back", "sender"...); nil while it is on.
+    private var endedWith: String?
+    /// This show's ready came: a `screen_not_shown` after it (out of order) is old news.
+    private var readied = false
+    /// The show an `open_app` timer belongs to: a later show makes it stale.
+    private var showNumber = 0
+    /// `lastState` is this side's own (the wait, or "loading" after a late ready), not the receiver's.
+    private var stateIsOurs = false
+    /// The TV's screen did not come up for a show and it waits there (`.waiting` with its kind), the screen came up
+    /// late (`.shown`), or nobody opened it in that minute (`.nobody`). Called on any thread.
+    public var onWait: ((ScreenWait) -> Void)?
     private var volumeNow: VolumePayload?
     /// Every message from the receiver, and `.stop` when what it shows for us ends (the presenter view).
     public var onMessage: ((Message) -> Void)?
@@ -36,18 +49,18 @@ public final class CastSession: @unchecked Sendable {
     /// changes it, before any session.
     nonisolated(unsafe) public static var navTimeout: TimeInterval = 30
     /// How long a media waits for the receiver's media_ready: a slow TV opening its player takes a while, as long as a
-    /// page is given to switch an episode (luch-win's READY_WAIT). Photos, documents and apps wait 10 s.
+    /// page is given to switch an episode (luch-win's READY_WAIT). Photos, documents and apps wait `firstAnswer`.
     public static let mediaReadyWait: TimeInterval = 30
     private var go: String?
     private var goTimer: DispatchWorkItem?
     /// The media_go waited for (its token), until it is answered, given up on or a newer one comes; nil when none.
-    private var waiting: UInt64?
+    private var goWaiting: UInt64?
     private var lastToken: UInt64 = 0
     private var navKnown = true
 
     /// The token of the media_go waited for now; nil when none.
     var goToken: UInt64? {
-        lock.withLock { waiting }
+        lock.withLock { goWaiting }
     }
 
     /// The receiver's media_go the browser's host has not acknowledged yet: "next" or "prev".
@@ -59,15 +72,15 @@ public final class CastSession: @unchecked Sendable {
     /// (`ackGo`): an answer lost on its way to the host is given again on its next poll.
     public var offeredGo: (to: String, seq: UInt64)? {
         lock.withLock {
-            guard let go, let waiting else { return nil }
-            return (go, waiting)
+            guard let go, let goWaiting else { return nil }
+            return (go, goWaiting)
         }
     }
 
     /// The host has the media_go numbered `seq`: it is not offered again. The wait for the switch goes on (its
     /// timer, the browser's media or nav_failed end it). Another number (an older go's) changes nothing.
     public func ackGo(_ seq: UInt64) {
-        lock.withLock { if waiting == seq { go = nil } }
+        lock.withLock { if goWaiting == seq { go = nil } }
     }
 
     /// False once the receiver said it does not know media_nav (an older one): it is sent no more.
@@ -92,7 +105,7 @@ public final class CastSession: @unchecked Sendable {
     /// A media_go is over (switched, failed, ended): nothing waits for it. Under `lock`.
     private func endGo() {
         go = nil
-        waiting = nil
+        goWaiting = nil
         goTimer?.cancel()
         goTimer = nil
     }
@@ -102,11 +115,11 @@ public final class CastSession: @unchecked Sendable {
             endGo()
             lastToken &+= 1
             go = to
-            waiting = lastToken
+            goWaiting = lastToken
             return lastToken
         }
         let timer = DispatchWorkItem { [weak self] in self?.goTimedOut(token) }
-        lock.withLock { if waiting == token { goTimer = timer } }
+        lock.withLock { if goWaiting == token { goTimer = timer } }
         DispatchQueue.global().asyncAfter(deadline: .now() + Self.navTimeout, execute: timer)
     }
 
@@ -114,7 +127,7 @@ public final class CastSession: @unchecked Sendable {
     /// A timer that fires late (its cancel came while it ran) finds a newer media_go, or an answer, and does nothing.
     func goTimedOut(_ token: UInt64) {
         let late = lock.withLock { () -> Bool in
-            guard waiting == token else { return false }
+            guard goWaiting == token else { return false }
             endGo()
             return true
         }
@@ -199,7 +212,10 @@ public final class CastSession: @unchecked Sendable {
             lock.withLock { navKnown = false }
         case let .mediaState(state):
             let ignore = lock.withLock { () -> Bool in
-                if !stopped { lastState = state }
+                if !stopped {
+                    lastState = state
+                    stateIsOurs = false
+                }
                 if !stopped, state.state == "stopped", shown == "media" { shown = nil }
                 return stopped
             }
@@ -209,8 +225,16 @@ public final class CastSession: @unchecked Sendable {
             }
         case .mediaReady:
             lock.withLock { stopped = false }
+            shownLate()
+        case .photoReady, .appOpened:
+            shownLate()
         case let .docReady(ready):
             lock.withLock { docPages = (0, ready.pages ?? 0) }
+            shownLate()
+        case let .error(e) where e.code == "screen_not_shown":
+            notShown(e.for)
+        case let .error(e):
+            failedLate(e)
         case let .docPage(page):
             lock.withLock { docPages.page = page.page ?? 0 }
             onShowing?()
@@ -224,8 +248,94 @@ public final class CastSession: @unchecked Sendable {
         }
     }
 
+    /// The kind a show's message makes ("app" for `open_app`).
+    static func kind(of wire: String?) -> String {
+        wire == MessageType.openApp.rawValue ? "app" : (wire ?? "media")
+    }
+
+    /// The TV's screen did not come up for `wire` (PROTOCOL.md 4, "When the screen does not come up"): no failure. The
+    /// show waits on the TV for a minute; this session goes on (its files served, its commands sent) meanwhile. Said
+    /// once, both by the first answer's wait and by the channel's events.
+    private func notShown(_ wire: String?) {
+        let kind = Self.kind(of: wire)
+        let (new, state, show) = lock.withLock { () -> (Bool, MediaStatePayload?, Int) in
+            guard !over, !readied, waitingFor != kind else { return (false, nil, 0) }
+            waitingFor = kind
+            shown = kind
+            guard kind == "media", !stopped else { return (true, nil, showNumber) }
+            let s = MediaStatePayload(reason: "screen_not_shown", state: "waiting")
+            lastState = s
+            stateIsOurs = true
+            return (true, s, showNumber)
+        }
+        guard new else { return }
+        if kind == "app" {
+            // open_app has no stop (PROTOCOL.md 4): nobody opened it once the receiver's minute is over.
+            DispatchQueue.global().asyncAfter(deadline: .now() + (appWaitForTests ?? Self.appWait)) { [weak self] in
+                self?.nobodyOpenedApp(show)
+            }
+        }
+        if let state { onState?(state) }
+        onShowing?()
+        onWait?(.waiting(kind))
+    }
+
+    /// A ready after `screen_not_shown`: someone opened Luch on the TV, the show goes on as if it had just come.
+    private func shownLate() {
+        let (was, state) = lock.withLock { () -> (Bool, MediaStatePayload?) in
+            readied = true
+            guard waitingFor != nil else { return (false, nil) }
+            waitingFor = nil
+            guard lastState?.state == "waiting" else { return (true, nil) }
+            let s = MediaStatePayload(state: "loading")
+            lastState = s
+            stateIsOurs = true
+            return (true, s)
+        }
+        guard was else { return }
+        if let state { onState?(state) }
+        onShowing?()
+        onWait?(.shown)
+    }
+
+    /// An error for the show that waited (the TV opened it, then could not play it: media_failed, no_app...): the
+    /// wait is over, said as the first answer's wait would have said it. The link stays: only this show failed.
+    private func failedLate(_ e: ErrorPayload) {
+        let words = Self.refusal(e)
+        let (was, state) = lock.withLock { () -> (Bool, MediaStatePayload?) in
+            guard let kind = waitingFor, e.for == nil || Self.kind(of: e.for) == kind else { return (false, nil) }
+            waitingFor = nil
+            shown = nil
+            guard kind == "media" else { return (true, nil) }
+            let s = MediaStatePayload(detail: words, reason: e.code, state: "error")
+            lastState = s
+            stateIsOurs = false
+            return (true, s)
+        }
+        guard was else { return }
+        if let state { onState?(state) }
+        onShowing?()
+        onWait?(.failed(words))
+    }
+
+    /// The `open_app` of show `number` still waits when the receiver's minute is over: nobody opened it.
+    private func nobodyOpenedApp(_ number: Int) {
+        let was = lock.withLock { () -> Bool in
+            guard waitingFor == "app", showNumber == number else { return false }
+            waitingFor = nil
+            shown = nil
+            return true
+        }
+        guard was else { return }
+        onShowing?()
+        onWait?(.nobody)
+    }
+
     private func ended(_ reason: String) {
-        let (had, was) = lock.withLock { () -> (Bool, String?) in
+        let (had, was, waited) = lock.withLock { () -> (Bool, String?, Bool) in
+            let waited = waitingFor != nil
+            waitingFor = nil
+            if !over { endedWith = reason }
             over = true
             let had = lastState != nil
             let was = shown
@@ -233,15 +343,57 @@ public final class CastSession: @unchecked Sendable {
             shown = nil
             docPages = (0, 0)
             endGo()
-            return (had, was)
+            return (had, was, waited)
         }
         onMessage?(.stop(StopPayload(reason: reason)))
         if was != nil { onShowing?() }
         if had { onState?(MediaStatePayload(reason: reason, state: "stopped")) }
+        if reason == "screen_not_shown" { onWait?(.nobody) } else if waited { onWait?(.shown) }
     }
 
     public var state: MediaStatePayload? {
         lock.withLock { lastState }
+    }
+
+    /// The state as the browser's host passes it on (PROTOCOL.md 4): this side's own as just its state and reason
+    /// ({"state":"waiting","reason":"screen_not_shown"}, {"state":"loading"}), the receiver's as it said it.
+    public var stateForBrowser: [String: Any]? {
+        lock.withLock { () -> [String: Any]? in
+            guard let s = lastState else { return nil }
+            guard stateIsOurs else { return Message.mediaState(s).dictionary.jsonObject as? [String: Any] }
+            var d: [String: Any] = ["state": s.state ?? ""]
+            if let reason = s.reason { d["reason"] = reason }
+            return d
+        }
+    }
+
+    /// How long a show's first answer is waited for.
+    /// at least 10 s (PROTOCOL.md 4), as a TV whose screen does not come up says so at about 6.5 s; a little more for
+    /// a slow network.
+    public static let firstAnswer: TimeInterval = 12
+
+    /// How long an `open_app` waits for its screen before this side gives up: the protocol has no stop for it, so the
+    /// receiver's minute and a little more (as luch-win's SCREEN_WAIT).
+    public static let appWait: TimeInterval = 70
+    /// A shorter wait in the tests.
+    var appWaitForTests: TimeInterval?
+
+    /// What a show's error says, as the first answer's wait says it.
+    public static func refusal(_ e: ErrorPayload) -> String {
+        let code = e.code ?? "error"
+        if code == "unknown" { return "this receiver version cannot show that yet: update it" }
+        if code == "no_app" { return "the TV has no YouTube app" }
+        return code + (e.detail.map { ": \($0)" } ?? "")
+    }
+
+    /// What waits on the TV for its screen to come up ("media", "photo", "doc", "app"); nil when nothing does.
+    public var waiting: String? {
+        lock.withLock { waitingFor }
+    }
+
+    /// Why the session ended ("screen_not_shown" when nobody opened the show on the TV); nil while it is on.
+    public var endReason: String? {
+        lock.withLock { endedWith }
     }
 
     /// Sends what `items` make, and waits for the receiver to take it. Returns "media", "photo", "doc" or "app".
@@ -267,19 +419,24 @@ public final class CastSession: @unchecked Sendable {
         // A new episode is the answer to the receiver's media_go.
         if t == MessageType.media.rawValue { lock.withLock { endGo() } }
         await ctl.drain()
-        lock.withLock { stopped = false }
+        lock.withLock {
+            stopped = false
+            waitingFor = nil
+            readied = false
+            showNumber += 1
+        }
         await ctl.send(msg)
         guard let r = await ctl.waitFor(["media_ready", "photo_ready", "doc_ready", "app_opened", "error"],
-                                        timeout: t == MessageType.media.rawValue ? Self.mediaReadyWait : 10) else {
+                                        timeout: t == MessageType.media.rawValue ? Self.mediaReadyWait : Self.firstAnswer) else {
             throw CastError.bad("\(receiver.name) did not answer")
         }
-        if case let .error(e) = r {
-            let code = e.code ?? "error"
-            if code == "unknown" { throw CastError.bad("this receiver version cannot show that yet: update it") }
-            if code == "no_app" { throw CastError.bad("the TV has no YouTube app") }
-            throw CastError.bad(code + (e.detail.map { ": \($0)" } ?? ""))
+        let kind = Self.kind(of: t)
+        if case let .error(e) = r, e.code == "screen_not_shown" {
+            // Not a failure: the show waits on the TV until someone opens Luch there, or a minute.
+            notShown(e.for ?? t)
+            return kind
         }
-        let kind = t == MessageType.openApp.rawValue ? "app" : t
+        if case let .error(e) = r { throw CastError.bad(Self.refusal(e)) }
         lock.withLock { shown = kind }
         onShowing?()
         return kind
@@ -359,4 +516,16 @@ public final class CastSession: @unchecked Sendable {
     public func close() async {
         await ctl.bye()
     }
+}
+
+/// A show whose screen the TV could not bring up (PROTOCOL.md 4, "When the screen does not come up").
+public enum ScreenWait: Equatable, Sendable {
+    /// It waits on the TV: "media", "photo", "doc" or "app".
+    case waiting(String)
+    /// The screen came up late, or the show ended otherwise: the wait is over.
+    case shown
+    /// Nobody opened Luch on the TV in that minute: the TV stopped it.
+    case nobody
+    /// The TV opened it and then could not show it: what the first answer would have said.
+    case failed(String)
 }

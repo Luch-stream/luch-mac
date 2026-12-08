@@ -849,9 +849,14 @@ public final class Engine: @unchecked Sendable {
         case let .error(e):
             log("<- error: \(e.code ?? "error"): \(e.detail ?? "")")
             // "unknown": a receiver that does not do what this Mac asked for in passing (PROTOCOL.md 3), not a failure.
-            if e.code != "unknown" {
+            // "screen_not_shown": the TV's own setting (PROTOCOL.md 4), told to the person, not a fault.
+            if e.code != "unknown", e.code != "screen_not_shown" {
                 Failures.report("receiver", "\(e.code ?? "error"): \(e.detail ?? "")")
             }
+        case let .stop(s) where s.reason == "screen_not_shown":
+            // Mirroring answered ready, but nobody opened its screen on the TV in a minute (PROTOCOL.md 4).
+            log("<- stop: screen_not_shown")
+            await stop(reason: "screen_not_shown")
         case .stop, .bye:
             log("<- \(msg.type)")
             await stop(reason: "receiver stopped")

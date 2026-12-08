@@ -281,6 +281,11 @@ case "cast":
     guard !items.isEmpty else { print("usage: luchctl cast <file|link>... [--to receiver] [--title T] [--start m:ss] [--sub file] [--relay]"); exit(2) }
     let response = callPicking(withReceiver(["cmd": "cast", "items": items, "options": options], name), timeout: 60)
     fail(response)
+    // The TV's screen did not come up: the show waits there for someone to open Luch (PROTOCOL.md 4).
+    if let note = response["note"] as? String {
+        print(note)
+        exit(0)
+    }
     switch response["kind"] as? String ?? "" {
     case "media": print("playing on the receiver; `luchctl media` follows it")
     case "doc": print("the document is on the receiver; `luchctl page next` turns its pages")

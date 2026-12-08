@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
 import LuchCast
+import LuchEngine
 import LuchNet
 import LuchProto
 import LuchTV
@@ -49,6 +50,7 @@ final class Caster {
         onOpen?(r)
         s.onShowing = { [weak self] in self?.onChange?() }
         s.onMessage = { [weak self] m in self?.presenter.heard(r.id, m) }
+        s.onWait = { [weak self] w in self?.onWait?(r, w) }
         lock.lock()
         sessions[r.id] = s
         lock.unlock()
@@ -57,6 +59,10 @@ final class Caster {
 
     /// A session with a receiver was opened (it is then remembered for waking). Called on any thread.
     var onOpen: ((Receiver) -> Void)?
+
+    /// A show waits on a receiver whose screen did not come up, came up late, or nobody opened it (the menu tells the
+    /// person). Called on any thread.
+    var onWait: ((Receiver, ScreenWait) -> Void)?
 
     /// Something shown on a receiver started, ended or changed (the menu follows it). Called on any thread.
     var onChange: (() -> Void)?
@@ -149,6 +155,8 @@ final class Caster {
                 let server = try files()
                 let kind = try runBlocking { try await s.cast(items, options: options, server: server) }
                 lock.withLock { owners[r.id] = request["host"] as? String }
+                // The TV's screen did not come up: the show waits there, and the person is told what to do.
+                if s.waiting != nil { return ["ok": true, "kind": kind, "note": Plain.screenNotShown] }
                 return ["ok": true, "kind": kind]
             case "media_cmd":
                 guard let cmd = request["media"] as? [String: Any], cmd["do"] is String else { return ["error": "no media command"] }
@@ -162,7 +170,11 @@ final class Caster {
                 return ["ok": true]
             case "media_state":
                 let (s, owner) = lock.withLock { (sessions[r.id], owners[r.id]) }
-                var answer: [String: Any] = ["ok": true, "state": s?.state.map { Message.mediaState($0).dictionary.jsonObject } ?? [:]]
+                if let s, s.state == nil, s.isOver, let why = s.endReason, why == "screen_not_shown" {
+                    // Nobody opened the show on the TV: the reason stays, so the browser's host can pass it on.
+                    return ["ok": true, "state": ["state": "stopped", "reason": why]]
+                }
+                var answer: [String: Any] = ["ok": true, "state": s?.stateForBrowser ?? [:]]
                 // The TV asked for the previous or next episode: for the browser's host that cast, with its number, in
                 // each of its answers until the host acknowledges that number (go_ack) (BrowserNav.swift).
                 if let host = request["host"] as? String, host == owner, let s, !s.isOver {

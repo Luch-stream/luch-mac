@@ -104,7 +104,7 @@ final class PlainTests: XCTestCase {
             "playingHere": "TV is playing already: stop it first", "codec": "TV cannot decode HEVC, the picture of this group",
             "update": "this receiver version cannot sleep yet: update it", "unreachable": "receiver went away",
             "localNetwork": "NWError error 50 - Network is down", "screenOff": "no displays to capture",
-            "tvScreen": "the TV's screen did not come up",
+            "tvScreen": "the TV's screen did not come up", "screenNotShown": "screen_not_shown",
         ][kind] ?? kind
     }
 }
