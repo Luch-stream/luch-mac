@@ -21,7 +21,10 @@ public enum BrowserNav {
         guard req["op"] as? String == "nav" else { return nil }
         let receiver = req["receiver"] as? String ?? ""
         if req.keys.contains("failed") {
-            return ["cmd": "nav_failed", "id": receiver, "detail": req["failed"] as? String ?? ""]
+            // Any `failed` is a failure; a reason that is not text gets luch-linux's words, and is cut at 300
+            // characters (Unicode scalars, as Rust's `chars` counts them) as luch-linux and luch-win cut it.
+            let why = req["failed"] as? String ?? "the page could not switch the episode"
+            return ["cmd": "nav_failed", "id": receiver, "detail": String(String.UnicodeScalarView(why.unicodeScalars.prefix(300)))]
         }
         return ["cmd": "media_nav", "id": receiver, "nav": req["nav"] as? [String: Any] ?? NSNull()]
     }

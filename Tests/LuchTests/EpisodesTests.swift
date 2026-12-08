@@ -188,4 +188,61 @@ final class EpisodesTests: XCTestCase {
         XCTAssertNil(BrowserNav.event("tv1", ["error": "Luch.app is not running"]))
         XCTAssertNil(BrowserNav.event("tv1", ["ok": true, "to": "sideways"]))
     }
+
+    /// A `failed` that is not text is still a failure (the same words as luch-linux's luchctl), and its reason is cut
+    /// at 300 characters as luch-linux and luch-win cut it.
+    func testTheBrowsersFailureIsAFailureWhateverItsTypeAndIsCut() {
+        for odd in [42, NSNull(), ["why": "x"], true] as [Any] {
+            let q = BrowserNav.local(["id": 1, "op": "nav", "receiver": "tv1", "failed": odd])
+            XCTAssertEqual(q?["cmd"] as? String, "nav_failed", "\(odd)")
+            XCTAssertEqual(q?["detail"] as? String, "the page could not switch the episode", "\(odd)")
+        }
+        let long = BrowserNav.local(["id": 2, "op": "nav", "receiver": "tv1", "failed": String(repeating: "я", count: 1000)])
+        XCTAssertEqual((long?["detail"] as? String)?.unicodeScalars.count, 300)
+    }
+
+    private let dirty: [String: Any] = [
+        "show": "Of\u{202E}fice\r\n", "title": "\u{0}Five\u{2066}\u{200F}  ", "season": 1, "episode": "5",
+        "prev": ["title": "Four\u{061C}\u{85}\u{7F}x\u{1B}[2J", "season": 1, "evil": "x"],
+        "next": ["title": String(repeating: "й", count: 500)], "by": "Kodik <b>", "outro_at": -3, "evil": "x",
+    ]
+
+    private func checkClean(_ n: [String: Any], _ file: StaticString = #filePath, _ line: UInt = #line) {
+        XCTAssertEqual(n["show"] as? String, "Of fice", file: file, line: line)
+        XCTAssertEqual(n["title"] as? String, "Five", file: file, line: line)
+        XCTAssertEqual(n["season"] as? Int, 1, file: file, line: line)
+        XCTAssertNil(n["episode"], "a number as text is no number", file: file, line: line)
+        XCTAssertNil(n["by"], "not an adapter's id", file: file, line: line)
+        XCTAssertNil(n["outro_at"], "below 0", file: file, line: line)
+        XCTAssertNil(n["evil"], "not in the schema", file: file, line: line)
+        let prev = n["prev"] as? [String: Any] ?? [:]
+        XCTAssertEqual(prev["title"] as? String, "Four   x [2J", file: file, line: line)
+        XCTAssertNil(prev["evil"], file: file, line: line)
+        XCTAssertEqual((n["next"] as? [String: Any])?["title"] as? String, String(repeating: "й", count: 200),
+                       file: file, line: line)
+    }
+
+    /// The page's text goes to the TV's buttons as one clean line: no line breaks, controls or direction marks
+    /// (a right-to-left override would turn the title around), at most 200 characters, only the schema's fields.
+    func testNavTextFromThePageIsOneCleanLineOnTheTV() throws {
+        let tv = GalleryReceiver()
+        let s = try open(tv)
+        try runBlocking { await s.nav(.object(JSONValue.values(self.dirty))) }
+        wait("media_nav reached the TV") { tv.heard("media_nav").count == 1 }
+        checkClean(try XCTUnwrap(tv.heard("media_nav").first?["nav"] as? [String: Any]))
+
+        let server = FileServer()
+        try server.start(port: 0, address: "127.0.0.1")
+        defer { server.stop() }
+        let msg = try Cast.build(["https://office.test/v/5.mp4"], o: try CastOptions(json: ["nav": dirty]), server: server,
+                                 client: "127.0.0.1", me: "127.0.0.1")
+        checkClean(try XCTUnwrap(msg.dictionary.jsonObject["nav"] as? [String: Any]))
+
+        try runBlocking { await s.navFailed("bad\npage\u{202E}" + String(repeating: "x", count: 400)) }
+        wait("nav_failed reached the TV") { self.navFailed(tv).count == 1 }
+        let detail = try XCTUnwrap(navFailed(tv).first?["detail"] as? String)
+        XCTAssertTrue(detail.hasPrefix("bad page x"), detail)
+        XCTAssertEqual(detail.unicodeScalars.count, 300)
+        try? runBlocking { await s.close() }
+    }
 }

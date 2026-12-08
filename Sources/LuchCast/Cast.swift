@@ -55,7 +55,8 @@ public struct CastOptions {
                                w: (entry["w"] as? NSNumber)?.intValue, h: (entry["h"] as? NSNumber)?.intValue,
                                codec: entry["codec"] as? String)
         }.prefix(12))
-        if let n = json["nav"] as? [String: Any] { nav = .object(JSONValue.values(n)) }
+        // The page's own words: one clean line each, only the schema's fields (EpisodeNav.swift).
+        if let n = json["nav"] as? [String: Any] { nav = EpisodeNav.clean(.object(JSONValue.values(n))) }
         for (k, v) in json["headers"] as? [String: Any] ?? [:] {
             guard let name = CastOptions.passedHeaders.first(where: { $0.caseInsensitiveCompare(k) == .orderedSame }),
                   let value = v as? String, !value.contains("\r"), !value.contains("\n") else { continue }

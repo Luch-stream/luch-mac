@@ -60,13 +60,15 @@ public final class CastSession: @unchecked Sendable {
     /// Where the media playing sits in a series, or `.null` to take the offer of other episodes away.
     public func nav(_ nav: JSONValue) async {
         guard takesNav else { return }
-        await ctl.send(.unknown(UnknownMessage(fields: ["t": .string("media_nav"), "nav": nav])))
+        // From the page: one clean line of text each, only the schema's fields (EpisodeNav.swift).
+        await ctl.send(.unknown(UnknownMessage(fields: ["t": .string("media_nav"), "nav": EpisodeNav.clean(nav)])))
     }
 
     /// The episode the receiver asked for cannot be switched to: it says so and goes on.
     public func navFailed(_ detail: String) async {
         lock.withLock { endGo() }
-        await ctl.send(.error(ErrorPayload(code: "nav_failed", detail: detail, for: "media_go")))
+        let why = EpisodeNav.text(detail, limit: EpisodeNav.maxReason)
+        await ctl.send(.error(ErrorPayload(code: "nav_failed", detail: why, for: "media_go")))
     }
 
     /// A media_go is over (switched, failed, ended): nothing waits for it. Under `lock`.
