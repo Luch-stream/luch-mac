@@ -299,7 +299,9 @@ final class AutoReportsTests: XCTestCase {
         var http: TestHTTPServer!
 
         init() {
-            http = TestHTTPServer { [unowned self] r in
+            // weak: a reporter of a test already over may still post here after the test let its Server go.
+            http = TestHTTPServer { [weak self] r in
+                guard let self else { return TestResponse(status: 503) }
                 lock.lock()
                 defer { lock.unlock() }
                 got.append(r)
