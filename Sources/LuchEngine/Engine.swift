@@ -265,7 +265,7 @@ public final class Engine: @unchecked Sendable {
     private var videoTx: UdpSender?
     private var audioTx: UdpSender?
     private var encoder: VideoEncoder?
-    private var audio: OpusAudio?
+    private(set) var audio: OpusAudio?
     private var capture: ScreenCapture?
     private var statsTimer: DispatchSourceTimer?
     private var keepaliveTimer: DispatchSourceTimer?
@@ -643,6 +643,12 @@ public final class Engine: @unchecked Sendable {
         watcher?.stop()
         watcher = nil
         await capture?.stop()
+        // The session's sockets and its sound encoder go now, not whenever the engine itself does.
+        capture = nil
+        encoder = nil
+        videoTx = nil
+        audioTx = nil
+        audio = nil
         // Only once nothing captures it: this Mac's screen first, then the windows on the TV's go back to it.
         displayMirror = nil
         virtualScreen = nil
@@ -688,8 +694,9 @@ public final class Engine: @unchecked Sendable {
 
     private func wireAudio() {
         guard let audio else { return }
-        audio.onPacket = { [weak self] data, pts in
-            guard let self, let tx = self.audioTx else { return }
+        // `audio` weakly: the encoder holds this closure, and a strong reference kept every session's encoder.
+        audio.onPacket = { [weak self, weak audio] data, pts in
+            guard let self, let audio, let tx = self.audioTx else { return }
             if self.needHead.take(), audio.needsHead {
                 tx.send(frame: [UInt8](audio.head), flags: .config, ptsUS: self.relativeUS(pts), hostLat: 0)
             }

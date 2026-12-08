@@ -688,8 +688,9 @@ public final class GroupSession: @unchecked Sendable {
             }
             self.audio = audio
             needHead.set()
-            audio.onPacket = { [weak self] data, pts in
-                guard let self else { return }
+            // `audio` weakly: the encoder holds this closure, and a strong reference kept every session's encoder.
+            audio.onPacket = { [weak self, weak audio] data, pts in
+                guard let self, let audio else { return }
                 let head = self.needHead.take()
                 let bytes = [UInt8](data)
                 for tx in self.audioSenders(head: head) {
