@@ -10,12 +10,14 @@ import XCTest
 @testable import LuchNet
 
 /// A receiver that shows photos and plays media: answers photo with photo_ready, fetches what it is told to.
-private final class GalleryReceiver: @unchecked Sendable {
+final class GalleryReceiver: @unchecked Sendable {
     let port: UInt16
     private let listener: Int32
     private var client: Int32 = -1
     private let lock = NSLock()
     private var got: [[String: Any]] = []
+    /// How long it takes to answer a media with media_ready: a slow TV opening its player.
+    var mediaReadyDelay: TimeInterval = 0
 
     init() {
         let listener = socket(AF_INET, SOCK_STREAM, 0)
@@ -53,7 +55,12 @@ private final class GalleryReceiver: @unchecked Sendable {
                         say(["t": "welcome", "v": 0, "name": "Living room TV", "modes": ["photo", "media"],
                              "decoders": ["video/avc", "video/hevc"], "max": "3840x2160"])
                     case "photo": say(["t": "photo_ready"])
-                    case "media": say(["t": "media_ready"])
+                    case "media":
+                        if mediaReadyDelay > 0 {
+                            DispatchQueue.global().asyncAfter(deadline: .now() + mediaReadyDelay) { self.say(["t": "media_ready"]) }
+                        } else {
+                            say(["t": "media_ready"])
+                        }
                     default: break
                     }
                 }

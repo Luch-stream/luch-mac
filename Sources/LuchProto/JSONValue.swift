@@ -47,7 +47,8 @@ public enum JSONValue: Codable, Sendable, Equatable, Hashable {
     public var int: Int? {
         switch self {
         case let .int(i): return i
-        case let .double(d): return Int(d)
+        // A double beyond Int (or not a number) is none, not a trap.
+        case let .double(d): return Int(exactly: d.rounded(.towardZero))
         case let .string(s): return Int(s)
         default: return nil
         }
@@ -93,6 +94,20 @@ public enum JSONValue: Codable, Sendable, Equatable, Hashable {
         d.mapValues { value in
             switch value {
             case let s as String: return .string(s)
+            // A number JSONSerialization read (the local socket's requests) is an NSNumber, and `as Bool` takes a
+            // 0 or 1 for false or true: only a real boolean is one ("season":1 stays 1).
+            // An integer is read as one: through a double, 2^53+1 became 2^53. Beyond Int (an unsigned one past
+            // Int.max, or the NSDecimalNumber JSONSerialization makes past 64 bits) it is a double, as JSONDecoder
+            // reads it. Numbers go on as they came: a limit where one matters is the reader's (EpisodeNav.swift keeps
+            // an episode's numbers within 2^53−1); a global one would also turn large ids or timestamps into null.
+            case let n as NSNumber where CFGetTypeID(n) != CFBooleanGetTypeID():
+                let type = String(cString: n.objCType)
+                if n is NSDecimalNumber || type == "f" || type == "d" { return .double(n.doubleValue) }
+                if "CSILQ".contains(type) {
+                    let u = n.uint64Value
+                    return u <= UInt64(Int.max) ? .int(Int(u)) : .double(n.doubleValue)
+                }
+                return .int(Int(n.int64Value))
             case let b as Bool: return .bool(b)
             case let i as Int: return .int(i)
             case let i as Int32: return .int(Int(i))

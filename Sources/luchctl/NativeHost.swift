@@ -56,7 +56,11 @@ enum NativeHost {
     }
 
     static func local(_ req: [String: Any], timeout: TimeInterval = 30) -> [String: Any] {
-        (try? LocalClient.request(req, timeout: timeout)) ?? ["error": "Luch.app is not running"]
+        do {
+            return try LocalClient.request(req, timeout: timeout)
+        } catch {
+            return ["error": LocalClient.failure(error)]
+        }
     }
 
     /// One request from the extension; the answer's `ok` value, or the reason it failed.
@@ -101,7 +105,9 @@ enum NativeHost {
                 options["via"] = "sender"
                 options["through"] = g.prefix
             }
-            return pass(local(["cmd": "cast", "id": receiver ?? "", "items": items, "options": options])) {
+            // `host`: the TV's ask for another episode comes back to this host (BrowserNav.swift).
+            return pass(local(["cmd": "cast", "id": receiver ?? "", "items": items, "options": options,
+                               "host": BrowserNav.hostID], timeout: LocalClient.castTimeout)) {
                 $0["kind"] ?? "media"
             }
         case "cmd":
@@ -111,6 +117,10 @@ enum NativeHost {
             return pass(local(["cmd": "media_state", "id": receiver ?? ""])) { $0["state"] ?? [:] }
         case "stop":
             return pass(local(["cmd": "stop_cast", "id": receiver ?? ""])) { _ in true }
+        case "nav":
+            // Previous and next episode: media_nav, or the browser's nav_failed (BrowserNav.swift).
+            guard let q = BrowserNav.local(req) else { return .failure(HostError(text: "bad nav")) }
+            return pass(local(q)) { _ in true }
         case let op:
             return .failure(HostError(text: "unknown op \(op)"))
         }
@@ -166,16 +176,17 @@ enum NativeHost {
     private static let watchLock = NSLock()
 
     static func run() -> Never {
-        // State changes, once a second, as events.
+        // State changes, and the TV's asks for another episode, once a second, as events.
         Thread.detachNewThread {
             var last: [String: String] = [:]
+            var goes = BrowserNav.GoFollower()
             while true {
                 Thread.sleep(forTimeInterval: 1)
                 watchLock.lock()
                 let ids = watched
                 watchLock.unlock()
                 for id in ids {
-                    let r = local(["cmd": "media_state", "id": id], timeout: 3)
+                    let r = local(goes.state(id), timeout: 3)
                     let state = r["state"] as? [String: Any] ?? [:]
                     var key = state
                     key.removeValue(forKey: "pos") // moves on by itself: not news
@@ -189,6 +200,9 @@ enum NativeHost {
                             write(["event": "state", "receiver": id, "state": ["state": "stopped"]])
                         }
                     }
+                    // The TV asked for the previous or next episode (in the same answer, to this host only): the
+                    // extension switches.
+                    if let go = goes.event(id, r) { write(go) }
                 }
             }
         }

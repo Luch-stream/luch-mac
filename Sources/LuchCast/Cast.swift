@@ -24,6 +24,9 @@ public struct CastOptions {
     public var poster: String?
     /// The same video in several qualities, best first; the receiver plays what its screen shows.
     public var sources: [MediaSource] = []
+    /// Where the video sits in a series (PROTOCOL.md 4b, "Episodes"): `media`'s `nav`, as the page found it; nil
+    /// when it gave none (or null).
+    public var nav: JSONValue?
 
     public static let passedHeaders = ["Referer", "User-Agent", "Origin", "Cookie", "Authorization"]
 
@@ -52,6 +55,8 @@ public struct CastOptions {
                                w: (entry["w"] as? NSNumber)?.intValue, h: (entry["h"] as? NSNumber)?.intValue,
                                codec: entry["codec"] as? String)
         }.prefix(12))
+        // The page's own words: one clean line each, only the schema's fields (EpisodeNav.swift).
+        if let n = json["nav"] as? [String: Any] { nav = EpisodeNav.clean(.object(JSONValue.values(n))) }
         for (k, v) in json["headers"] as? [String: Any] ?? [:] {
             guard let name = CastOptions.passedHeaders.first(where: { $0.caseInsensitiveCompare(k) == .orderedSame }),
                   let value = v as? String, !value.contains("\r"), !value.contains("\n") else { continue }
@@ -257,6 +262,7 @@ public enum Cast {
         var msg = MediaPayload(paused: o.paused ? true : nil, rate: o.rate, src: list,
                                start: o.start > 0 ? o.start : nil, title: title, via: via)
         if via == "direct" && !o.headers.isEmpty { msg.headers = o.headers }
+        if let nav = o.nav { msg.extra["nav"] = nav }
         var subs: [MediaSubtitle] = []
         for (n, s) in (o.subs + items.filter { kind($0) == .subtitle }).enumerated() {
             let (u, _) = try shareOne(s, mime: mime(s), relay: relay || via == "sender", o: o, server: server,

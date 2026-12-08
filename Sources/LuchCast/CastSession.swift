@@ -29,6 +29,100 @@ public final class CastSession: @unchecked Sendable {
     /// Every message from the receiver, and `.stop` when what it shows for us ends (the presenter view).
     public var onMessage: ((Message) -> Void)?
 
+    // Previous and next episode (PROTOCOL.md 4b, "Episodes"). The receiver's media_go waits in `go` for whoever
+    // switches (the browser's host takes it, BrowserNav.swift); without a new media or nav_failed within
+    // `navTimeout` this sender answers nav_failed itself.
+    /// How long the browser has to switch the episode after the receiver asked. `nonisolated(unsafe)`: only a test
+    /// changes it, before any session.
+    nonisolated(unsafe) public static var navTimeout: TimeInterval = 30
+    /// How long a media waits for the receiver's media_ready: a slow TV opening its player takes a while, as long as a
+    /// page is given to switch an episode (luch-win's READY_WAIT). Photos, documents and apps wait 10 s.
+    public static let mediaReadyWait: TimeInterval = 30
+    private var go: String?
+    private var goTimer: DispatchWorkItem?
+    /// The media_go waited for (its token), until it is answered, given up on or a newer one comes; nil when none.
+    private var waiting: UInt64?
+    private var lastToken: UInt64 = 0
+    private var navKnown = true
+
+    /// The token of the media_go waited for now; nil when none.
+    var goToken: UInt64? {
+        lock.withLock { waiting }
+    }
+
+    /// The receiver's media_go the browser's host has not acknowledged yet: "next" or "prev".
+    public var pendingGo: String? {
+        lock.withLock { go }
+    }
+
+    /// The receiver's media_go for the browser's host, with its number, until the host acknowledges that number
+    /// (`ackGo`): an answer lost on its way to the host is given again on its next poll.
+    public var offeredGo: (to: String, seq: UInt64)? {
+        lock.withLock {
+            guard let go, let waiting else { return nil }
+            return (go, waiting)
+        }
+    }
+
+    /// The host has the media_go numbered `seq`: it is not offered again. The wait for the switch goes on (its
+    /// timer, the browser's media or nav_failed end it). Another number (an older go's) changes nothing.
+    public func ackGo(_ seq: UInt64) {
+        lock.withLock { if waiting == seq { go = nil } }
+    }
+
+    /// False once the receiver said it does not know media_nav (an older one): it is sent no more.
+    public var takesNav: Bool {
+        lock.withLock { navKnown }
+    }
+
+    /// Where the media playing sits in a series, or `.null` to take the offer of other episodes away.
+    public func nav(_ nav: JSONValue) async {
+        guard takesNav else { return }
+        // From the page: one clean line of text each, only the schema's fields (EpisodeNav.swift).
+        await ctl.send(.unknown(UnknownMessage(fields: ["t": .string("media_nav"), "nav": EpisodeNav.clean(nav)])))
+    }
+
+    /// The episode the receiver asked for cannot be switched to: it says so and goes on.
+    public func navFailed(_ detail: String) async {
+        lock.withLock { endGo() }
+        let why = EpisodeNav.text(detail, limit: EpisodeNav.maxReason)
+        await ctl.send(.error(ErrorPayload(code: "nav_failed", detail: why, for: "media_go")))
+    }
+
+    /// A media_go is over (switched, failed, ended): nothing waits for it. Under `lock`.
+    private func endGo() {
+        go = nil
+        waiting = nil
+        goTimer?.cancel()
+        goTimer = nil
+    }
+
+    private func asked(_ to: String) {
+        let token = lock.withLock { () -> UInt64 in
+            endGo()
+            lastToken &+= 1
+            go = to
+            waiting = lastToken
+            return lastToken
+        }
+        let timer = DispatchWorkItem { [weak self] in self?.goTimedOut(token) }
+        lock.withLock { if waiting == token { goTimer = timer } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + Self.navTimeout, execute: timer)
+    }
+
+    /// The time for the media_go `token` names is up: when it still waits, this sender answers nav_failed itself.
+    /// A timer that fires late (its cancel came while it ran) finds a newer media_go, or an answer, and does nothing.
+    func goTimedOut(_ token: UInt64) {
+        let late = lock.withLock { () -> Bool in
+            guard waiting == token else { return false }
+            endGo()
+            return true
+        }
+        guard late else { return }
+        Task { await ctl.send(.error(ErrorPayload(code: "nav_failed", detail: "the browser did not switch the episode",
+                                                  for: "media_go"))) }
+    }
+
     /// The receiver's volume as it last said ({"level":N,"muted":B}); nil when it keeps its volume to itself.
     public var currentVolume: VolumePayload? {
         lock.withLock { volumeNow }
@@ -99,6 +193,10 @@ public final class CastSession: @unchecked Sendable {
     private func deliver(_ m: Message) {
         if m.type != MessageType.stop.rawValue { onMessage?(m) }
         switch m {
+        case let .unknown(u) where u.fields["t"]?.string == "media_go":
+            if let to = u.fields["to"]?.string, to == "next" || to == "prev" { asked(to) }
+        case let .error(e) where e.for == "media_nav" && e.code == "unknown":
+            lock.withLock { navKnown = false }
         case let .mediaState(state):
             let ignore = lock.withLock { () -> Bool in
                 if !stopped { lastState = state }
@@ -134,6 +232,7 @@ public final class CastSession: @unchecked Sendable {
             lastState = nil
             shown = nil
             docPages = (0, 0)
+            endGo()
             return (had, was)
         }
         onMessage?(.stop(StopPayload(reason: reason)))
@@ -165,11 +264,13 @@ public final class CastSession: @unchecked Sendable {
     /// receiver to take it. Returns "media", "photo", "doc" or "app".
     public func show(_ msg: Message) async throws -> String {
         let t = msg.type
+        // A new episode is the answer to the receiver's media_go.
+        if t == MessageType.media.rawValue { lock.withLock { endGo() } }
         await ctl.drain()
         lock.withLock { stopped = false }
         await ctl.send(msg)
         guard let r = await ctl.waitFor(["media_ready", "photo_ready", "doc_ready", "app_opened", "error"],
-                                        timeout: 10) else {
+                                        timeout: t == MessageType.media.rawValue ? Self.mediaReadyWait : 10) else {
             throw CastError.bad("\(receiver.name) did not answer")
         }
         if case let .error(e) = r {

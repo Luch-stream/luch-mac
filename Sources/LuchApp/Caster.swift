@@ -9,11 +9,17 @@ import LuchTV
 
 final class Caster {
     static let commands: Set<String> = ["cast", "media_cmd", "media_state", "stop_cast", "sleep", "volume", "page", "receiver_modes",
-                                         "present", "annotate", "quiet", "connect"]
+                                         "present", "annotate", "quiet", "connect",
+                                         // Previous and next episode for the browser's host (LuchLocal BrowserNav.swift).
+                                         "media_nav", "nav_failed"]
 
     private let lock = NSLock()
     private var sessions: [String: CastSession] = [:]
-    private var server: FileServer?
+    /// The browser's host (its `host` id) whose cast a receiver shows: it is given the receiver's media_go, in the
+    /// answer to its media_state. None for a cast from elsewhere (luchctl, the menu). Guarded by `lock`.
+    private var owners: [String: String] = [:]
+    /// The file server for all casts, started with the first (`files()`); a test gives its own (`useFiles`).
+    private(set) var server: FileServer?
     /// Chromecasts and DLNA TVs: found, and what plays on them (Caster+TV.swift).
     let tvs = TVs()
 
@@ -69,6 +75,11 @@ final class Caster {
         return sessions[id].flatMap { $0.isOver ? nil : $0 }
     }
 
+    /// Keeps a session opened elsewhere as the one with its receiver (the tests' own, opened against a fake TV).
+    func adopt(_ s: CastSession) {
+        lock.withLock { sessions[s.receiver.id] = s }
+    }
+
     /// Whether a receiver or another TV shows something of this Mac's now (a file it serves, a document, a link).
     var showing: Bool {
         lock.lock()
@@ -82,6 +93,11 @@ final class Caster {
         var q = request
         q["id"] = r.id
         return handle(q, receivers: [r])
+    }
+
+    /// For tests: casts use `s`, a server on a port of their own, not one started on the default port.
+    func useFiles(_ s: FileServer) {
+        lock.withLock { server = s }
     }
 
     func files() throws -> FileServer {
@@ -104,6 +120,16 @@ final class Caster {
         return server.url(host: me, token: token, name: mime == "image/png" ? "cover.png" : "cover.jpg")
     }
 
+    /// The refusal for a request about a receiver's episodes from anyone but the browser's host that cast to it; nil
+    /// when it is that host.
+    private func notOwner(_ request: [String: Any], _ r: Receiver) -> [String: Any]? {
+        let owner = lock.withLock { owners[r.id] }
+        guard let host = request["host"] as? String, host == owner else {
+            return ["error": "\(r.name) shows another's cast: its episodes are not this browser's"]
+        }
+        return nil
+    }
+
     func handle(_ request: [String: Any], receivers: [Receiver], mirroring: String? = nil) -> [String: Any] {
         if request["cmd"] as? String == "quiet" { return presenter.quiet(request["mode"] as? String) }
         guard let r = find(request, in: receivers, mirroring: mirroring) else {
@@ -122,6 +148,7 @@ final class Caster {
                 let s = try session(r)
                 let server = try files()
                 let kind = try runBlocking { try await s.cast(items, options: options, server: server) }
+                lock.withLock { owners[r.id] = request["host"] as? String }
                 return ["ok": true, "kind": kind]
             case "media_cmd":
                 guard let cmd = request["media"] as? [String: Any], cmd["do"] is String else { return ["error": "no media command"] }
@@ -134,10 +161,18 @@ final class Caster {
                 try runBlocking { await target.command(payload) }
                 return ["ok": true]
             case "media_state":
-                lock.lock()
-                let s = sessions[r.id]
-                lock.unlock()
-                return ["ok": true, "state": s?.state.map { Message.mediaState($0).dictionary.jsonObject } ?? [:]]
+                let (s, owner) = lock.withLock { (sessions[r.id], owners[r.id]) }
+                var answer: [String: Any] = ["ok": true, "state": s?.state.map { Message.mediaState($0).dictionary.jsonObject } ?? [:]]
+                // The TV asked for the previous or next episode: for the browser's host that cast, with its number, in
+                // each of its answers until the host acknowledges that number (go_ack) (BrowserNav.swift).
+                if let host = request["host"] as? String, host == owner, let s, !s.isOver {
+                    if let ack = request["go_ack"] as? NSNumber { s.ackGo(ack.uint64Value) }
+                    if let go = s.offeredGo {
+                        answer["go"] = go.to
+                        answer["go_seq"] = go.seq
+                    }
+                }
+                return answer
             case "stop_cast":
                 lock.lock()
                 let s = sessions[r.id]
@@ -165,6 +200,21 @@ final class Caster {
                 return ["ok": true]
             case "receiver_modes":
                 return ["ok": true, "modes": try session(r).welcome.modes ?? []]
+            // Previous and next episode (PROTOCOL.md 4b): only to an open session, none is opened for them (the host
+            // follows media_state every second); a TV without Luch, or nothing open, is ok with nothing sent.
+            // Only from the browser's host whose cast the receiver shows: another's page has no say in its episodes.
+            case "media_nav":
+                guard let s = existing(r.id) else { return ["ok": true] }
+                if let refused = notOwner(request, r) { return refused }
+                let nav = (request["nav"] as? [String: Any]).map { JSONValue.object(JSONValue.values($0)) } ?? .null
+                try runBlocking { await s.nav(nav) }
+                return ["ok": true]
+            case "nav_failed":
+                guard let s = existing(r.id) else { return ["ok": true] }
+                if let refused = notOwner(request, r) { return refused }
+                let detail = request["detail"] as? String ?? ""
+                try runBlocking { await s.navFailed(detail) }
+                return ["ok": true]
             case "connect":
                 // luchctl pair: an open channel says the receiver lets this Mac in (paired, or an older one).
                 let already = existing(r.id) != nil
