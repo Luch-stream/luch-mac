@@ -206,7 +206,7 @@ case "stats":
         let mbps = (stats["mbps"] as? NSNumber)?.doubleValue ?? 0
         var line = String(format: "≈ %.0f ms · host %.1f · rtt %.1f · %.0f fps · %.1f Mbit/s", est, host, rtt, fps, mbps)
         if let decode { line += String(format: " · decode %.1f", decode) }
-        // The TV's own numbers, raw, whether or not "Watch the TV's Heat and Battery" is on.
+        // The TV's own numbers, raw, whether or not "Watch the TV's Heat" is on.
         if let battery = (stats["battery"] as? NSNumber)?.intValue {
             line += " · TV \(battery)%"
             if (stats["charging"] as? NSNumber)?.boolValue == true { line += "⚡" }
@@ -348,7 +348,7 @@ case "blank" where (2...3).contains(args.count):
     fail(callPicking(withReceiver(["cmd": "annotate", "msg": ["t": "blank", "on": word == "on"]], name)))
 
 case "watch-device" where args.count == 1 || (args.count == 2 && ["on", "off"].contains(args[1])):
-    // Watch the TV's heat and battery: a badge on a hot TV and notes in the menu, from the next start (off by default).
+    // Watch the TV's heat: a badge on a hot TV and notes in the menu, from the next start (off by default).
     let r = call(args.count == 2 ? ["cmd": "watch_device", "on": args[1] == "on"] : ["cmd": "watch_device"])
     fail(r)
     print((r["watch_device"] as? Bool) == true ? "on" : "off")
@@ -500,7 +500,7 @@ default:
            next slide, notes, timer; the mouse is a laser pointer, dragging draws, a clicker turns the slides)
            quiet: hide notification banners while presenting or mirroring (ask: the app asks once); macOS allows it
            only through Shortcuts, so the app adds two shortcuts the first time
-           watch-device: watch the TV's heat and battery (off by default): on, a hot TV shows a badge over the
+           watch-device: watch the TV's heat (off by default): on, a hot TV shows a badge over the
            picture and the menu tells the TV's battery and heat
            receive: this Mac as a receiver too: announced as a Luch receiver, a sender's screen shown in a window
            update: Luch's newest version on GitHub; install downloads it, checks its SHA-256 and signature, puts it in

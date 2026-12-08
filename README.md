@@ -199,12 +199,12 @@ status and thermal headroom (`PowerManager.getThermalHeadroom`: 0 cool, 1 severe
 at a thermal status of moderate or worse, the receiver's own rule). A TV on mains power sends no battery.
 The receiver reports these on change only, never by polling.
 
-Watching them is off by default: **Settings › Watch the TV's Heat and Battery** (`luchctl watch-device on`,
+Watching them is off by default: **Settings › Watch the TV's Heat** (`luchctl watch-device on`,
 `luch mirror --watch-device`) turns it on. Then the start asks the TV for its 🔥 badge over the picture when it runs
 hot, the menu's line says `🔋 on battery` and `the TV is hot: lower the quality`, and the presets get a
 `drains the battery faster` note while the client runs on its own battery. The sender **shows** them and never
 lowers the quality behind the user's back. Off, nothing of it is shown; `luchctl stats` and the line's tooltip keep
-the numbers.
+the numbers. The volume and battery next to each TV's name in the menu (`🔊 35% · 🔋 80%`) show either way.
 
 Under it, **When the TV Is Hot** is Only Say So unless chosen otherwise: Lower the Bitrate (to 60%), Lower the Quality
 (one preset down), 30 Frames a Second, or the bitrate and 30 fps; with **Back When It Cools** the chosen settings

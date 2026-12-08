@@ -136,7 +136,7 @@ public struct MirrorOptions {
     public var soundOnly = false
     /// Ask the receiver's decoder to run flat out (an experiment of the receiver's; off: it made a MediaTek TV slower).
     public var operatingRate = false
-    /// "Watch the TV's Heat and Battery": the receiver's heat badge, and the TV's battery and heat in the menu and
+    /// "Watch the TV's Heat": the receiver's heat badge, and the TV's battery and heat in the menu and
     /// the log's hints (PROTOCOL.md 5). Off by default: the numbers still come, nothing is said about them.
     public var watchDevice = false
     /// A screen of its own for the TV, beside this Mac's (a virtual display), instead of a copy of this one.

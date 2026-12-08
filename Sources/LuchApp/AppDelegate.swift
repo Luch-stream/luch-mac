@@ -106,7 +106,7 @@ final class Preferences: @unchecked Sendable {
         set { defaults.set(newValue, forKey: "mirrorOnLaunch") }
     }
 
-    /// "Watch the TV's Heat and Battery" (MirrorOptions.watchDevice); off until chosen.
+    /// "Watch the TV's Heat" (MirrorOptions.watchDevice); off until chosen.
     var watchDevice: Bool {
         get { (defaults.object(forKey: "watchDevice") as? NSNumber)?.boolValue ?? false }
         set { defaults.set(newValue, forKey: "watchDevice") }
@@ -569,11 +569,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         }
         display.submenu = displayMenu
         settings.addItem(display)
-        let watch = NSMenuItem(title: "Watch the TV's Heat and Battery", action: #selector(toggleWatchDevice),
+        let watch = NSMenuItem(title: "Watch the TV's Heat", action: #selector(toggleWatchDevice),
                                keyEquivalent: "")
         watch.target = self
         watch.state = Preferences.shared.watchDevice ? .on : .off
-        watch.toolTip = "A 🔥 on the TV when it runs hot, and its battery in this menu. Off: nothing about them is shown"
+        watch.toolTip = "A 🔥 on the TV when it runs hot, and notes on its heat and battery in this menu. The volume and battery next to the TV's name show either way"
         settings.addItem(watch)
         settings.addItem(hotMenuItem())
 

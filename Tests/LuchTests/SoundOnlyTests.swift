@@ -165,7 +165,7 @@ final class SoundOnlyTests: XCTestCase {
         XCTAssertEqual(told.withLock { $0 }.first, "🔊 35% · 🔋 80%")
     }
 
-    /// "Watch the TV's Heat and Battery" goes to the receiver in the start; off, the start says nothing (PROTOCOL.md 5).
+    /// "Watch the TV's Heat" goes to the receiver in the start; off, the start says nothing (PROTOCOL.md 5).
     func testTheStartAsksForTheHeatBadgeOnlyWhenWatching() throws {
         for watch in [false, true] {
             let tv = FakeReceiver(modes: ["mirror", "audio"])

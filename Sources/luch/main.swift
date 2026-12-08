@@ -26,7 +26,7 @@ func usage() -> Never {
                   [--codec auto|h264|hevc] [--profile baseline|main|high] [--synthetic]
                   [--extend]   (a screen of its own for the TV, beside this Mac's)
                   [--ultra quality|mac|speed]   (the desktop drawn at one of the TV's own modes)
-                  [--watch-device]   (watch the TV's heat and battery: a badge on a hot TV)
+                  [--watch-device]   (watch the TV's heat: a badge on a hot TV)
       luch sound [<name>] [--ip A.B.C.D] [--port N] [--seconds N] [--synthetic]
     sound, for mirror and sound alike:
                   [--sound-format auto|opus|pcm] [--no-copies]   (no copies of earlier frames in sound packets)

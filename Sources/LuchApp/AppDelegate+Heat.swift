@@ -1,4 +1,4 @@
-// "When the TV Is Hot" in Settings, under Watch the TV's Heat and Battery: Only Say So unless chosen otherwise
+// "When the TV Is Hot" in Settings, under Watch the TV's Heat: Only Say So unless chosen otherwise
 // (HeatPolicy in LuchEngine). The session starts again with the lower settings once, when the watched TV gets hot,
 // and once more when it has cooled if Back When It Cools is on.
 // SPDX-License-Identifier: GPL-3.0-or-later
