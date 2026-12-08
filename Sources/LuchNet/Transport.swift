@@ -41,6 +41,9 @@ public final class UdpSender {
         self.seal = seal
     }
 
+    /// The socket goes with its sender (a ClockResponder on it holds the sender until its thread ends).
+    deinit { Darwin.close(fd) }
+
     /// Opens and connects the socket; nil on any failure (details are logged).
     public static func open(kind: MediaKind, ip: String, port: UInt16, interfaceIndex: UInt32, dscp: Int32,
                             seal: MediaSeal? = nil) -> UdpSender? {
