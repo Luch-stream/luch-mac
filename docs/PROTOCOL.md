@@ -272,8 +272,10 @@ encoder makes that codec in 10 bits and `hw.display.hdr` (section 5) shows the t
 `hdr10plus`, `hlg` with `hlg`). Otherwise SDR; a sender whose screen is in HDR then sends the system's SDR rendering of
 it (tone-mapped), never an HDR picture marked SDR. The Android receiver tells its decoder (`KEY_COLOR_STANDARD`,
 `KEY_COLOR_TRANSFER`, `KEY_COLOR_RANGE`, `KEY_HDR_STATIC_INFO`, Android 7+) and tries decoders with a 10-bit profile
-first for a 10-bit picture; the screen goes into HDR by itself for an HDR picture. Without `color` (an older sender) a
-receiver reads the stream's VUI alone. The phone sends SDR (MediaProjection's picture is SDR).
+first for a 10-bit picture; the screen goes into HDR by itself for an HDR picture. That is why the stream's own VUI must
+say the transfer too: on a MediaTek TV (checked on an XGIMI Horizon 20 Pro) the video path switches the screen to HDR10
+from the bitstream's VUI alone (PQ in the VUI is enough, without the HDR SEI), while the decoder's keys only mark the
+layer (BT2020_ITU_PQ) and leave the screen SDR. Without `color` (an older sender) a receiver reads the stream's VUI alone. The phone sends SDR (MediaProjection's picture is SDR).
 
 **Turning.** On a phone or tablet the picture's screen turns with the device (as the person's auto-rotate allows); a
 TV's never does. `display` gives the screen's size the way it stands (`current`, and `output` where the welcome has
