@@ -128,7 +128,7 @@ public enum LocalError: Error, LocalizedError {
 public enum LocalClient {
     /// How long the browser's host waits for Luch.app's answer to a cast: longer than Luch.app may take (a connection
     /// opened, 5 s a step, and the TV's media_ready, up to CastSession.mediaReadyWait's 30 s), shorter than the
-    /// extension waits for the host (45 s), so that the extension hears Luch.app's own answer or the host's.
+    /// extension waits for the host (180 s, CAST_WAIT_MS), so that the extension hears Luch.app's own answer or the host's.
     public static let castTimeout: TimeInterval = 40
 
     /// The browser's host's words for a request that failed: a Luch.app that is not running is not one that took too

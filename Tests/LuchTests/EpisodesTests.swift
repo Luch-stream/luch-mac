@@ -490,6 +490,6 @@ final class EpisodesTests: XCTestCase {
         XCTAssertEqual(LocalClient.failure(LocalError.notRunning), "Luch.app is not running")
         XCTAssertEqual(LocalClient.failure(LocalError.socket("no response")), "Luch.app did not answer in time")
         XCTAssertGreaterThan(LocalClient.castTimeout, 30 + 5, "the TV's 30 s for media_ready and the connection's 5 s")
-        XCTAssertLessThan(LocalClient.castTimeout, 45, "the extension's own wait for a cast")
+        XCTAssertLessThan(LocalClient.castTimeout, 180, "the extension's own wait for a cast (CAST_WAIT_MS)")
     }
 }
