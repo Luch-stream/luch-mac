@@ -126,6 +126,21 @@ public enum LocalError: Error, LocalizedError {
 }
 
 public enum LocalClient {
+    /// How long the browser's host waits for Luch.app's answer to a cast: longer than Luch.app may take (a connection
+    /// opened, 5 s a step, and the TV's media_ready, up to CastSession.mediaReadyWait's 30 s), shorter than the
+    /// extension waits for the host (45 s), so that the extension hears Luch.app's own answer or the host's.
+    public static let castTimeout: TimeInterval = 40
+
+    /// The browser's host's words for a request that failed: a Luch.app that is not running is not one that took too
+    /// long (the receive timeout ends the read with no response).
+    public static func failure(_ error: Error) -> String {
+        switch error {
+        case LocalError.notRunning: return "Luch.app is not running"
+        case LocalError.socket("no response"): return "Luch.app did not answer in time"
+        default: return error.localizedDescription
+        }
+    }
+
     /// Sends one request and returns the response, or throws when the app is not running.
     public static func request(_ request: [String: Any], timeout: TimeInterval = 10) throws -> [String: Any] {
         let path = defaultSocketPath()

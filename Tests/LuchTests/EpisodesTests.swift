@@ -470,4 +470,26 @@ final class EpisodesTests: XCTestCase {
         XCTAssertNotEqual(newer["go_seq"] as? NSNumber, seq)
         try? runBlocking { await s.close() }
     }
+
+    /// A slow TV takes a while to open its player: a cast waits for its media_ready as long as luch-win does (30 s, the
+    /// time a page has to switch an episode), not 10 s that would answer "did not answer" for a cast that plays.
+    func testACastWaitsForASlowTVsMediaReady() throws {
+        let tv = GalleryReceiver()
+        tv.mediaReadyDelay = 12
+        let s = try open(tv)
+        let kind = try runBlocking {
+            try await s.show(.media(MediaPayload(src: [MediaSource(url: "https://office.test/v/5.mp4")], title: "Five")))
+        }
+        XCTAssertEqual(kind, "media")
+        try? runBlocking { await s.close() }
+    }
+
+    /// The browser's host tells a Luch.app that did not answer in time from one that is not running (a cast may take up
+    /// to the TV's 30 s; the host waits longer, the extension longer still).
+    func testTheHostsWordsForALocalFailure() {
+        XCTAssertEqual(LocalClient.failure(LocalError.notRunning), "Luch.app is not running")
+        XCTAssertEqual(LocalClient.failure(LocalError.socket("no response")), "Luch.app did not answer in time")
+        XCTAssertGreaterThan(LocalClient.castTimeout, 30 + 5, "the TV's 30 s for media_ready and the connection's 5 s")
+        XCTAssertLessThan(LocalClient.castTimeout, 45, "the extension's own wait for a cast")
+    }
 }

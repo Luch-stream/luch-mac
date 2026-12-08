@@ -56,7 +56,11 @@ enum NativeHost {
     }
 
     static func local(_ req: [String: Any], timeout: TimeInterval = 30) -> [String: Any] {
-        (try? LocalClient.request(req, timeout: timeout)) ?? ["error": "Luch.app is not running"]
+        do {
+            return try LocalClient.request(req, timeout: timeout)
+        } catch {
+            return ["error": LocalClient.failure(error)]
+        }
     }
 
     /// One request from the extension; the answer's `ok` value, or the reason it failed.
@@ -94,7 +98,7 @@ enum NativeHost {
             }
             // `host`: the TV's ask for another episode comes back to this host (BrowserNav.swift).
             return pass(local(["cmd": "cast", "id": receiver ?? "", "items": items, "options": options,
-                               "host": BrowserNav.hostID])) {
+                               "host": BrowserNav.hostID], timeout: LocalClient.castTimeout)) {
                 $0["kind"] ?? "media"
             }
         case "cmd":

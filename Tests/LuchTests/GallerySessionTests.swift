@@ -16,6 +16,8 @@ final class GalleryReceiver: @unchecked Sendable {
     private var client: Int32 = -1
     private let lock = NSLock()
     private var got: [[String: Any]] = []
+    /// How long it takes to answer a media with media_ready: a slow TV opening its player.
+    var mediaReadyDelay: TimeInterval = 0
 
     init() {
         let listener = socket(AF_INET, SOCK_STREAM, 0)
@@ -53,7 +55,12 @@ final class GalleryReceiver: @unchecked Sendable {
                         say(["t": "welcome", "v": 0, "name": "Living room TV", "modes": ["photo", "media"],
                              "decoders": ["video/avc", "video/hevc"], "max": "3840x2160"])
                     case "photo": say(["t": "photo_ready"])
-                    case "media": say(["t": "media_ready"])
+                    case "media":
+                        if mediaReadyDelay > 0 {
+                            DispatchQueue.global().asyncAfter(deadline: .now() + mediaReadyDelay) { self.say(["t": "media_ready"]) }
+                        } else {
+                            say(["t": "media_ready"])
+                        }
                     default: break
                     }
                 }
