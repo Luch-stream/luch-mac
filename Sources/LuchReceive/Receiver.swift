@@ -143,6 +143,8 @@ final class Control: @unchecked Sendable {
     let address: String
     private let lock = NSLock()
     var mirroredID: String?
+    /// The picture of this connection's running show, for a start again within it (StartAgain).
+    var picture: StartAgain.Picture?
     /// The name the sender gave in its hello, so a panel can say whose screen this is.
     var senderName: String?
     /// The id the sender gave in its hello; a sender pairing again under it replaces its old key.
@@ -533,6 +535,8 @@ final class ControlServer: @unchecked Sendable {
             let height = (video["height"] as? NSNumber)?.intValue ?? 1080
             let fps = (video["fps"] as? NSNumber)?.intValue ?? 60
             guard mayTakeScreen(control, inbox) else { return true }
+            // The same show's sender with another codec or size: its decoder is made anew below, said in the log.
+            let again = isCurrent(control) ? control.picture : nil
             endSession()
             do {
                 // The media only from the address the control connection came from (PROTOCOL.md 4).
@@ -571,6 +575,10 @@ final class ControlServer: @unchecked Sendable {
                 owner?.sessionStarted(
                     senderName(from: control), soundOnly: message["mode"] as? String == "audio")
                 log("viewer: start \(width)x\(height)@\(fps) \(codecText)\(seal == nil ? "" : ", sealed")")
+                // Sound only has no picture to compare.
+                let picture: StartAgain.Picture? = message["video"] == nil ? nil : (codecText, width, height)
+                if let picture, let line = StartAgain.line(from: again, to: picture) { log("viewer: " + line) }
+                control.picture = picture
             } catch {
                 control.send(["t": "error", "code": "start_failed", "detail": "\(error)"])
                 owner?.failed("could not open the media sockets")
@@ -581,6 +589,7 @@ final class ControlServer: @unchecked Sendable {
             if let n = message["n"] { pong["n"] = n }
             control.send(pong)
         case "stop":
+            control.picture = nil
             if isCurrent(control) { endSession() }
         case "bye":
             if isCurrent(control) { endSession() }
