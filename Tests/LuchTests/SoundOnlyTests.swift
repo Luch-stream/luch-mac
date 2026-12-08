@@ -18,7 +18,8 @@ private final class FakeReceiver {
     /// The control connection, once the sender is in.
     private var connection: Int32 = -1
 
-    init(modes: [String], audio: [String] = ["audio/opus"]) {
+    /// `extra`: more fields of the welcome; `pushes`: lines the receiver says by itself once the session runs.
+    init(modes: [String], audio: [String] = ["audio/opus"], extra: [String: Any] = [:], pushes: [[String: Any]] = []) {
         listener = socket(AF_INET, SOCK_STREAM, 0)
         var one: Int32 = 1
         setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &one, socklen_t(MemoryLayout<Int32>.size))
@@ -28,8 +29,9 @@ private final class FakeReceiver {
         audioPort = FakeReceiver.bind(udp)
         var tv = timeval(tv_sec: 3, tv_usec: 0)
         setsockopt(udp, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-        let welcome: [String: Any] = ["t": "welcome", "v": 1, "name": "Living room TV", "modes": modes,
+        var welcome: [String: Any] = ["t": "welcome", "v": 1, "name": "Living room TV", "modes": modes,
                                       "hw": ["audio": audio]]
+        welcome.merge(extra) { _, new in new }
         let audioPort = self.audioPort
         Thread.detachNewThread { [self] in
             let c = accept(listener, nil, nil)
@@ -60,6 +62,7 @@ private final class FakeReceiver {
                 if m["t"] as? String == "start" {
                     self.start = m
                     send(["t": "ready", "audio_port": Int(audioPort)])
+                    pushes.forEach(send)
                     self.started.signal()
                 }
             }
@@ -141,6 +144,25 @@ final class SoundOnlyTests: XCTestCase {
         XCTAssertGreaterThan(took, 0.6, "faster than real time")
         // The upper bound only catches a sender that stalls; a loaded machine may stretch 0.8 s a good deal.
         XCTAssertLessThan(took, 6.0)
+    }
+
+    /// The TV's levels in a session (PROTOCOL.md 4e): the welcome's, then what the TV pushes, each change told.
+    func testTheSessionKeepsTheTVsLevels() throws {
+        let tv = FakeReceiver(modes: ["mirror", "audio"],
+                              extra: ["volume": ["level": 35, "muted": false],
+                                      "hw": ["audio": ["audio/opus"], "device": ["battery": 80, "charging": false]]],
+                              pushes: [["t": "volume", "level": 20, "muted": true],
+                                       ["t": "device", "battery": 79, "charging": true]])
+        let engine = Engine(options: options())
+        let told = OSAllocatedUnfairLock(initialState: [String]())
+        engine.onLevels = { l in told.withLock { $0.append(l.text) } }
+        try runBlocking { try await engine.start(receiver: tv.receiver) }
+        defer { try? runBlocking { await engine.stop(reason: "test") } }
+        XCTAssertTrue(tv.waitStart())
+        let until = Date().addingTimeInterval(5)
+        while engine.levels.text != "🔇 20% · 🔌 79%", Date() < until { Thread.sleep(forTimeInterval: 0.02) }
+        XCTAssertEqual(engine.levels.text, "🔇 20% · 🔌 79%")
+        XCTAssertEqual(told.withLock { $0 }.first, "🔊 35% · 🔋 80%")
     }
 
     /// "Watch the TV's Heat and Battery" goes to the receiver in the start; off, the start says nothing (PROTOCOL.md 5).

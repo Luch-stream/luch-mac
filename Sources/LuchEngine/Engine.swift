@@ -251,6 +251,13 @@ public final class Engine: @unchecked Sendable {
     /// 0 = untouched, 1 = strong night mode.
     public var warmth: Double = 0
     public var onStats: ((SessionStats) -> Void)?
+    /// The TV's volume and battery as the session hears them (PROTOCOL.md 4e): the welcome's, then every `volume`,
+    /// `device` and `stats` that moves them. Called on the session's task.
+    public var onLevels: ((TVLevels) -> Void)?
+    private let levelsLock = NSLock()
+    private var levelsNow = TVLevels()
+    /// The TV's levels as last heard in this session.
+    public var levels: TVLevels { locked(levelsLock) { levelsNow } }
     /// The session ended on its own (receiver bye, capture error, socket loss).
     public var onStopped: ((String) -> Void)?
     public private(set) var receiver: Receiver?
@@ -333,6 +340,7 @@ public final class Engine: @unchecked Sendable {
         guard let caps = ReceiverCaps(welcome: connection.welcome) else { throw EngineError.noWelcome }
         log(caps.describe())
         input?.welcome(welcome, name: caps.name)
+        noteLevels { $0.apply(welcome: connection.welcome.dictionary.jsonObject) }
         self.caps = caps
         if options.soundOnly {
             try await startSound(ctl, caps: caps, receiver: r)
@@ -795,6 +803,7 @@ public final class Engine: @unchecked Sendable {
 
     private func handle(_ msg: Message) async {
         if input?.handle(msg) == true { return }
+        if ["volume", "device", "stats"].contains(msg.type) { noteLevels { $0.apply(message: msg) } }
         switch msg {
         case .keyframe:
             log("<- keyframe request")
@@ -823,6 +832,16 @@ public final class Engine: @unchecked Sendable {
         default:
             break
         }
+    }
+
+    /// Changes the levels and tells `onLevels` when they moved.
+    private func noteLevels(_ change: (inout TVLevels) -> Void) {
+        let (now, moved) = locked(levelsLock) { () -> (TVLevels, Bool) in
+            let before = levelsNow
+            change(&levelsNow)
+            return (levelsNow, levelsNow != before)
+        }
+        if moved { onLevels?(now) }
     }
 
     /// The receiver's picture turned with it (PROTOCOL.md 4a, `display`). A screen of its own (ultra-low latency,
