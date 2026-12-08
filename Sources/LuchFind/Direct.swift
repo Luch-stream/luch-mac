@@ -220,7 +220,7 @@ public final class Direct {
         var tv = tv
         var hello = HelloPayload(app: Proto.app, id: me.id, name: me.name, v: Int(Proto.version), want: ["direct"])
         // Over the air, and not a probe: the receiver is asked on the TV for it (PROTOCOL.md 1e).
-        hello.extra["via"] = .string("ble")
+        hello.via = "ble"
         for attempt in 0..<2 {
             set("bluetooth", "connecting to \(tv) over Bluetooth")
             let channel = try channels.open(h, timeout: 20)

@@ -59,7 +59,7 @@ final class Caster {
     func mediaTypes(_ id: String) -> [String]? {
         lock.lock()
         defer { lock.unlock() }
-        return sessions[id]?.welcome.extra["media_types"]?.array?.compactMap(\.string)
+        return sessions[id]?.welcome.media_types
     }
 
     /// The open session with a receiver, if there is one; none is made.

@@ -34,6 +34,19 @@ jobs:
         run: |
           if command -v swift-format >/dev/null; then fmt=swift-format; else fmt="swift format"; fi
           $fmt lint --strict -r Sources/LuchReceive Sources/LuchAudio Sources/LuchReceiveUI Sources/LuchViewer
+      # protocol/ is luch-android's (its JSON Schemas) at the commit protocol/SOURCE names, and ControlProtocol.swift is
+      # what Tools/gen-protocol.py makes of it today. SchemaTests (in swift test) checks what this app sends against it.
+      - name: The protocol's schemas
+        run: |
+          python3 -m pip install --quiet --break-system-packages jsonschema || python3 -m pip install --quiet jsonschema
+          python3 protocol/check.py
+          rev=$(awk '{print $2}' protocol/SOURCE)
+          git init -q "$RUNNER_TEMP/android" && git -C "$RUNNER_TEMP/android" fetch -q --depth 1 https://github.com/Luch-stream/luch-android.git "$rev"
+          git -C "$RUNNER_TEMP/android" checkout -q FETCH_HEAD
+          sh "$RUNNER_TEMP/android/protocol/sync.sh" "$RUNNER_TEMP/copy"
+          diff -r "$RUNNER_TEMP/copy" protocol
+          python3 Tools/gen-protocol.py
+          git diff --exit-code Sources/LuchProto/ControlProtocol.swift
       - name: Build
         run: swift build -c release
       - name: Test

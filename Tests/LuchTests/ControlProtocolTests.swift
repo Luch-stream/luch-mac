@@ -103,10 +103,12 @@ final class ControlProtocolTests: XCTestCase {
         XCTAssertEqual(p.x, 0.5)
         XCTAssertEqual(p.y, 0.25)
 
-        let start = try JSONDecoder().decode(Message.self, from: Data("{\"t\":\"start\",\"width\":1920,\"height\":1080}".utf8))
+        // `width` is only inside `video` (protocol/schema/start.json): at the top it is no field of `start`.
+        let start = try JSONDecoder().decode(
+            Message.self, from: Data("{\"t\":\"start\",\"width\":1920,\"video\":{\"width\":1280}}".utf8))
         guard case let .start(s) = start else { return XCTFail("not start") }
-        XCTAssertEqual(s.width, 1920)
-        XCTAssertEqual(s.height, 1080)
+        XCTAssertEqual(s.video?.width, 1280)
+        XCTAssertEqual(s.extra["width"], .int(1920))
     }
 
     func testStartCarriesTypedVideoAndAudio() throws {

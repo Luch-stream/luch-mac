@@ -18,7 +18,7 @@ public struct ReceiverAbilities: Equatable, Sendable {
     /// `image_types` (PROTOCOL.md 4a): the picture formats its photo screen decodes, each checked with a sample;
     /// `image/heic` counted as `image/heif`. nil from a receiver that does not say.
     public var imageTypes: Set<String>?
-    /// `hw.display.hdr`: the screen shows HDR.
+    /// `hw.display.hdr` names a format: the screen shows HDR.
     public var hdrScreen: Bool
 
     public static func == (a: Self, b: Self) -> Bool {
@@ -29,14 +29,15 @@ public struct ReceiverAbilities: Equatable, Sendable {
 
     public init(_ w: WelcomePayload) {
         modes = Set(w.modes ?? [])
-        video = (w.hw?.extra["video"]?.object ?? [:]).compactMapValues(\.object)
+        video = (w.hw?.video ?? [:]).mapValues(\.dictionary)
         decoders = Set(w.decoders ?? []).union(video.keys)
         max = w.max.flatMap(Self.size)
-        mediaTypes = w.extra["media_types"]?.array.map { Set($0.compactMap(\.string).map { $0.lowercased() }) }
-        imageTypes = w.extra["image_types"]?.array.map { list in
-            Set(list.compactMap(\.string).map { $0.lowercased() == "image/heic" ? "image/heif" : $0.lowercased() })
+        mediaTypes = w.media_types.map { Set($0.map { $0.lowercased() }) }
+        imageTypes = w.image_types.map { list in
+            Set(list.map { $0.lowercased() == "image/heic" ? "image/heif" : $0.lowercased() })
         }
-        hdrScreen = w.hw?.display?.hdr ?? false
+        // The HDR formats the screen shows; an older Mac or Windows receiver's `false` reads as none.
+        hdrScreen = !(w.hw?.display?.hdr ?? []).isEmpty
     }
 
     /// "3840x2160" as (3840, 2160).

@@ -85,7 +85,7 @@ public struct ReceiverCaps {
         decoders = w.decoders ?? []
         let hw = w.hw
         audio = hw?.audio ?? []
-        audioRed = hw?.extra["audio_red"]?.decode(Bool.self) ?? false
+        audioRed = hw?.audio_red ?? false
         benchRes = w.bench?.res
         prefer = w.bench?.prefer
         let display = hw?.display
@@ -114,12 +114,10 @@ public struct ReceiverCaps {
         // The receiver plays in a group only when it says its clock works (`sync`, PROTOCOL.md 4k).
         canSync = (w.sync?.v ?? 0) >= 1 && (w.sync?.clock ?? false)
 
-        // `hw.video` is a map from mime to its decoder: JSON keeps maps with keys we do not know as they are.
+        // `hw.video`: per MIME type, its hardware decoder (protocol/schema/welcome.json, videoDecoder).
         var parsed: [String: VideoCapability] = [:]
-        for (mime, raw) in hw?.extra["video"]?.object ?? [:] {
-            guard let entry = raw.decode(VideoEntry.self) else { continue }
+        for (mime, entry) in hw?.video ?? [:] {
             let size = Self.size(entry.max)
-            let benchEntry = w.bench?.extra[mime]?.decode(BenchEntry.self)
             parsed[mime] = VideoCapability(
                 mime: mime,
                 decoder: entry.decoder ?? "",
@@ -128,35 +126,15 @@ public struct ReceiverCaps {
                 fullHD60: Self.flag(entry.p1080_60),
                 uhd60: Self.flag(entry.p2160_60),
                 uhd30: Self.flag(entry.p2160_30),
-                tenBit: Self.flag(entry.tenbit),
+                tenBit: Self.flag(entry.ten_bit),
                 lowLatency: Self.flag(entry.low_latency),
-                benchMs: benchEntry?.ms)
+                benchMs: w.bench?.results[mime]?.ms)
         }
         video = parsed
     }
 
-    /// One mime's entry of `hw.video` and of `bench`: maps keyed by mime type, which the model keeps as JSON.
-    private struct VideoEntry: Decodable {
-        var decoder: String?
-        var max: String?
-        var p1080_60: Bool?
-        var p2160_60: Bool?
-        var p2160_30: Bool?
-        var tenbit: Bool?
-        var low_latency: Bool?
-
-        enum CodingKeys: String, CodingKey {
-            case decoder, max, tenbit, low_latency
-            case p1080_60 = "1080p60", p2160_60 = "2160p60", p2160_30 = "2160p30"
-        }
-    }
-
     /// Android's MIME type for AV1 (PROTOCOL.md 5). The Mac decodes it but cannot encode it, so it is no VideoCodec.
     public static let av1 = "video/av01"
-
-    private struct BenchEntry: Decodable {
-        var ms: Double?
-    }
 
     private static func flag(_ value: Bool?) -> Bool { value ?? false }
 

@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Generates Sources/LuchProto/ControlProtocol.swift from docs/PROTOCOL.md and the type evidence.
+"""Generates Sources/LuchProto/ControlProtocol.swift from docs/PROTOCOL.md, protocol/schema and the type evidence.
+
+The messages protocol/schema writes down (luch-android's JSON Schemas, copied here with its sync.sh) take their fields
+and types from it, nested objects included: SCHEMA_MESSAGES. The others come from the evidence below.
 
 Field types are a consensus across the implementations: luch-android (Java opt*), luchd (Rust as_* and
 json! literals), their Swift (as?), and the protocol's own JSON examples. A key that means different
@@ -106,7 +109,8 @@ OVERRIDES = {
 # these messages (start has rate only inside audio; media_state has no audio; reports no top-level
 # audio; error no pages). See docs/PROTOCOL-LIVE.md.
 REMOVE_FIELDS = {
-    "start": {"rate"},
+    # Only inside `video` and `audio` (protocol/schema/start.json); PROTOCOL.md's example lines put them nearby.
+    "start": {"rate", "channels", "codec", "fps", "frame_ms", "height", "width", "sync"},
     "media_state": {"audio", "sub"},
     "reports": {"audio"},
     "error": {"pages"},
@@ -124,11 +128,6 @@ EXTRA_FIELDS = {
     "start": {"group": "StartGroup", "watch_device": "Bool"},
     # The sender's own "it stopped" state carries why (CastSession, the TVs): receivers send `stop.reason`, not this.
     "media_state": {"reason": "String"},
-    "welcome": {"hw": "Hardware", "bench": "Bench", "limits": "Limits", "sync": "WelcomeSync",
-                # The receiver's own volume, the same block a `volume` message answers with (PROTOCOL.md 4d).
-                "volume": "VolumePayload", "input": "[String]",
-                # What the receiver captures for the sender: sealed input it can send, how many contacts (4i).
-                "input_sealed": "Bool", "touch_points": "Int"},
 }
 
 # Nested structures the protocol spells out. Each becomes a struct with the same dictionary/Codable shape.
@@ -153,15 +152,7 @@ STRUCTS = {
     "StatsClock": [("err_us", "Double")],
     "StatsOut": [("audio_ms", "Double"), ("video_ms", "Double"), ("video_pts_ms", "Double"),
                  ("video_err_ms", "Double"), ("route", "String")],
-    # The `welcome`'s blocks: hardware, the benchmarks behind it, what works worse, group sync, volume.
-    "Hardware": [("audio", "[String]"), ("display", "HardwareDisplay"), ("device", "HardwareDevice")],
-    "HardwareDisplay": [("type", "String"), ("current", "String"), ("refresh", "Int"), ("density", "Double"),
-                        ("modes", "[String]"), ("rotation", "Int"), ("hdr", "Bool"), ("game_mode", "Bool"),
-                        ("output", "String")],
-    "HardwareDevice": [("battery", "Int"), ("charging", "Bool"), ("thermal", "String"), ("power_save", "Bool")],
-    "Bench": [("res", "String"), ("prefer", "String")],
-    "Limits": [("limits", "[String]")],
-    "WelcomeSync": [("v", "Int"), ("clock", "Bool"), ("probe", "Bool")],
+    # The `welcome`'s blocks (Hardware, HardwareDisplay, Bench...) come from protocol/schema/welcome.json.
 }
 
 TYPE_REF = {
@@ -241,6 +232,180 @@ DECODE_TYPE.update(DEC_REF)
 
 
 
+# ---- protocol/schema ----
+
+SCHEMA_DIR = "protocol/schema"
+# Messages whose fields and types come from protocol/schema.
+SCHEMA_MESSAGES = ["welcome", "hello", "display", "error"]
+# The Swift name of each object the schemas name (their `title`): the names this model had before the schemas.
+SWIFT_TYPES = {
+    "Hardware": "Hardware", "Display": "HardwareDisplay", "Device": "HardwareDevice", "VideoDecoder": "VideoDecoder",
+    "Bench": "Bench", "BenchResult": "BenchResult", "Limits": "Limits", "WelcomeSync": "WelcomeSync",
+    # The same block a `volume` message answers with (PROTOCOL.md 4d): that message's payload.
+    "Volume": "VolumePayload",
+}
+# Already generated as a message's payload.
+NOT_EMITTED = {"VolumePayload"}
+# JSON names that are no Swift names.
+SWIFT_FIELDS = {"1080p60": "p1080_60", "1080p120": "p1080_120", "2160p30": "p2160_30", "2160p60": "p2160_60",
+                "10bit": "ten_bit"}
+# What older peers sent that a field still reads (protocol/legacy): Swift turning the JSONValue `v` into the field.
+LEGACY = {
+    # Mac and Windows receivers before 0.7: a Boolean. false is none, true HDR10, which every HDR screen shows.
+    ("HardwareDisplay", "hdr"): 'if case let .bool(b) = v { return b ? ["hdr10"] : [] }; return v.decode([String].self)',
+}
+SCALARS = {"string": "String", "integer": "Int", "number": "Double", "boolean": "Bool"}
+
+
+def load_schema(name):
+    with open(os.path.join(SCHEMA_DIR, name + ".json"), encoding="utf-8") as f:
+        return json.load(f)
+
+
+class SchemaTypes:
+    """Swift types for the properties of a message's schema, and the nested structs they need, in order."""
+
+    def __init__(self):
+        self.common = load_schema("common")
+        self.structs = collections.OrderedDict()
+
+    def target(self, ref, root):
+        if ref.startswith("#/$defs/"):
+            return root["$defs"][ref[len("#/$defs/"):]], root
+        if ref.startswith("common.json#/$defs/"):
+            return self.common["$defs"][ref[len("common.json#/$defs/"):]], self.common
+        raise SystemExit(f"unknown $ref {ref}")
+
+    def type_of(self, node, root):
+        """The Swift type of a value this schema node describes."""
+        if "$ref" in node:
+            target, troot = self.target(node["$ref"], root)
+            if "title" in target:
+                return self.struct(target, troot)
+            return self.type_of(target, troot)
+        if "oneOf" in node or "anyOf" in node:
+            alts = [a for a in node.get("oneOf", node.get("anyOf")) if a.get("type") != "null"]
+            types = {self.type_of(a, root) for a in alts}
+            if len(types) != 1:
+                raise SystemExit(f"no one Swift type for {node}")
+            return types.pop()
+        if "const" in node:
+            return {bool: "Bool", str: "String", int: "Int"}[type(node["const"])]
+        if "enum" in node:
+            kinds = {type(v) for v in node["enum"]}
+            return {frozenset([str]): "String", frozenset([int]): "Int"}[frozenset(kinds)]
+        t = node.get("type")
+        if t in SCALARS:
+            return SCALARS[t]
+        if t == "array":
+            return "[" + self.type_of(node["items"], root) + "]"
+        if t == "object" and isinstance(node.get("additionalProperties"), dict) and "properties" not in node:
+            return "[String: " + self.type_of(node["additionalProperties"], root) + "]"
+        raise SystemExit(f"no Swift type for {node}")
+
+    def struct(self, node, root):
+        """A titled object: its struct, made once."""
+        name = SWIFT_TYPES[node["title"]]
+        if name in self.structs or name in NOT_EMITTED:
+            return name
+        self.structs[name] = None  # taken, for an object that holds itself
+        self.structs[name] = self.fields(node, root, name)
+        return name
+
+    def fields(self, node, root, owner):
+        """[(json name, swift name, swift type)] of an object, or of every object of a oneOf, and its map of
+        patternProperties as (prefix, swift type) or None."""
+        props = collections.OrderedDict()
+        for alt in node.get("oneOf", [node]):
+            for k, sub in alt.get("properties", {}).items():
+                if k != "t":
+                    props.setdefault(k, sub)
+        out = [(k, SWIFT_FIELDS.get(k, k), self.type_of(sub, root)) for k, sub in props.items()]
+        results = None
+        for pattern, sub in node.get("patternProperties", {}).items():
+            results = (pattern.lstrip("^"), self.type_of(sub, root))
+        return out, results
+
+
+def encode_expr(t):
+    """How a field of Swift type `t` in `v` becomes a JSONValue."""
+    if t in ("String", "Int", "Double", "Bool"):
+        return "." + t.lower() + "(v)"
+    if t.startswith("[String: "):
+        inner = t[len("[String: "):-1]
+        return ".object(v.mapValues { " + encode_expr(inner).replace("(v)", "($0)").replace("v.dictionary", "$0.dictionary") + " })"
+    if t.startswith("["):
+        inner = t[1:-1]
+        return ".array(v.map { " + encode_expr(inner).replace("(v)", "($0)").replace("v.dictionary", "$0.dictionary") + " })"
+    return ".object(v.dictionary)"
+
+
+def emit_schema_struct(name, spec, doc, payload=False):
+    fields, results = spec
+    out = [f"/// {doc}", f"public struct {name}: Codable, Sendable, Equatable {{"]
+    if payload:
+        out.append("    /// Unknown keys the peer sent, kept for a round trip.")
+    out.append("    public var extra: [String: JSONValue] = [:]")
+    fields = sorted(fields, key=lambda f: f[0]) if payload else fields
+    for _, sw, t in fields:
+        out.append(f"    public var {nm(sw)}: {t}?")
+    if results:
+        out.append(f"    /// Keyed by `{results[0]}...` (patternProperties).")
+        out.append(f"    public var results: [String: {results[1]}] = [:]")
+    args = ", ".join(f"{nm(sw)}: {t}? = nil" for _, sw, t in fields)
+    if results:
+        args += (", " if args else "") + f"results: [String: {results[1]}] = [:]"
+    out.append(f"    public init({args}) {{")
+    for _, sw, _ in fields:
+        out.append(f"        self.{nm(sw)} = {nm(sw)}")
+    if results:
+        out.append("        self.results = results")
+    out.append("    }")
+    known = ", ".join(f'"{j}"' for j, _, _ in fields)
+    out.append(f"    private static let known: Set<String> = [{known}]")
+    out.append("    public var dictionary: [String: JSONValue] {")
+    out.append("        var d = extra")
+    if results:
+        out.append("        for (k, v) in results { d[k] = " + encode_expr(results[1]) + " }")
+    for j, sw, t in fields:
+        out.append(f'        if let v = {nm(sw)} {{ d["{j}"] = {encode_expr(t)} }}')
+    out.append("        return d")
+    out.append("    }")
+    out.append("    public init(from decoder: Decoder) throws {")
+    out.append("        let c = try decoder.singleValueContainer()")
+    out.append("        let d = try c.decode([String: JSONValue].self)")
+    skip = ' && $0.key != "t"' if payload else ""
+    if results:
+        skip += f' && !$0.key.hasPrefix("{results[0]}")'
+        out.append(f'        results = d.filter {{ $0.key.hasPrefix("{results[0]}") }}'
+                   f".compactMapValues {{ $0.decode({results[1]}.self) }}")
+    out.append(f"        extra = d.filter {{ !Self.known.contains($0.key){skip} }}")
+    for j, sw, t in fields:
+        legacy = LEGACY.get((name, j))
+        if legacy:
+            out.append(f'        self.{nm(sw)} = d["{j}"].flatMap {{ v -> {t}? in {legacy} }}')
+        else:
+            out.append(f'        self.{nm(sw)} = d["{j}"]?.decode({t}.self)')
+    out.append("    }")
+    out.append("    public func encode(to encoder: Encoder) throws {")
+    out.append("        var c = encoder.singleValueContainer()")
+    out.append("        try c.encode(dictionary)")
+    out.append("    }")
+    out.append("}")
+    out.append("")
+    return out
+
+
+def schema_model():
+    """The payloads of SCHEMA_MESSAGES and the structs they need, from protocol/schema."""
+    types = SchemaTypes()
+    payloads = {}
+    for t in SCHEMA_MESSAGES:
+        root = load_schema(t)
+        payloads[t] = types.fields(root, root, t)
+    return payloads, types.structs
+
+
 def load_types():
     with open("Tools/key-types.json", encoding="utf-8") as f:
         return json.load(f)
@@ -267,8 +432,10 @@ def catalog():
 
 
 
-def emit_structs():
+def emit_structs(schema_structs):
     out = []
+    for name, spec in schema_structs.items():
+        out += emit_schema_struct(name, spec, f"A nested structure of the protocol (protocol/schema): `{name}`.")
     for name, fields in STRUCTS.items():
         out.append(f"/// A nested structure of the protocol: `{name}`.")
         out.append(f"public struct {name}: Codable, Sendable, Equatable {{")
@@ -354,7 +521,8 @@ def main():
         return DECODE_TYPE.get(v, v)
 
     out = ['''// The control protocol as a typed, Codable, Sendable model — PROTOCOL.md, all 51 message types.
-// Generated by Tools/gen-protocol.py; field types come from the implementations (see docs/PROTOCOL-TYPES.md).
+// Generated by Tools/gen-protocol.py: welcome, hello, display and error from protocol/schema (luch-android's JSON
+// Schemas), the other messages' field types from the implementations (see docs/PROTOCOL-TYPES.md).
 // Fields with no evidence in any implementation stay `JSONValue`; unknown keys survive a round trip.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
@@ -501,8 +669,14 @@ public enum Message: Codable, Sendable, Equatable {''']
 }
 
 ''']
+    schema_payloads, schema_structs = schema_model()
     payload_fields = 0
     for t in sorted(cat):
+        if t in schema_payloads:
+            payload_fields += len(schema_payloads[t][0])
+            out += emit_schema_struct(camel(t) + "Payload", schema_payloads[t],
+                                      f"`{t}` (protocol/schema/{t}.json).", payload=True)[:-1]
+            continue
         fs = sorted((set(f for f in cat[t] if f != "t") | set(EXTRA_FIELDS.get(t, {})))
                     - REMOVE_FIELDS.get(t, set()))
         payload_fields += len(fs)
@@ -543,13 +717,14 @@ public enum Message: Codable, Sendable, Equatable {''']
 
     text = "\n".join(out)
     text = text.replace("/// One message of the protocol",
-                        "\n".join(emit_structs()) + "/// One message of the protocol", 1)
+                        "\n".join(emit_structs(schema_structs)) + "/// One message of the protocol", 1)
     path = "Sources/LuchProto/ControlProtocol.swift"
     with open(path, "w") as f:
         f.write(text)
-    nested = sum(len(f) for f in STRUCTS.values())
+    nested = sum(len(f) for f in STRUCTS.values()) + sum(len(f[0]) for f in schema_structs.values())
     print(f"wrote {path}: {len(cat)} message types, {len(cat)} payload field lists, "
-          f"{payload_fields} payload fields, {nested} nested-structure fields, {len(STRUCTS)} nested structures")
+          f"{payload_fields} payload fields, {nested} nested-structure fields, "
+          f"{len(STRUCTS) + len(schema_structs)} nested structures")
 
 
 if __name__ == "__main__":

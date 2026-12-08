@@ -139,6 +139,20 @@ public enum ReceiveCaps {
         name: String, id: String, accepting: Bool, audioCodecs: [String] = ["audio/opus"],
         videoPreference: String? = nil
     ) -> [String: Any] {
+        let typed = welcomePayload(
+            name: name, id: id, accepting: accepting, audioCodecs: audioCodecs,
+            videoPreference: videoPreference)
+        var w =
+            (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(typed))) as? [String: Any] ?? [:]
+        w["t"] = "welcome"
+        return w
+    }
+
+    /// The welcome as the protocol's type (protocol/schema/welcome.json, generated into ControlProtocol.swift).
+    public static func welcomePayload(
+        name: String, id: String, accepting: Bool, audioCodecs: [String] = ["audio/opus"],
+        videoPreference: String? = nil
+    ) -> WelcomePayload {
         var decoders = videoDecoders()
         let screen = screen()
         let maxSize = decoders.isEmpty ? "1920x1080" : "3840x2160"
@@ -147,26 +161,19 @@ public enum ReceiveCaps {
             "video/av01": "VideoToolbox AV1",
         ]
 
-        var video: [String: Any] = [:]
+        var video: [String: LuchProto.VideoDecoder] = [:]
         for mime in decoders {
-            video[mime] = [
-                "decoder": names[mime] ?? "VideoToolbox", "max": maxSize, "1080p60": true, "2160p60": true,
-                "10bit": false, "low_latency": true,
-            ]
+            video[mime] = LuchProto.VideoDecoder(
+                decoder: names[mime] ?? "VideoToolbox", max: maxSize, p1080_60: true, p2160_60: true,
+                ten_bit: false, low_latency: true)
         }
 
         let current = "\(screen.width)x\(screen.height)@\(screen.refresh)"
         let kind = displayKind()
-        let display: [String: Any] = [
-            "type": kind.type,
-            "density": kind.density,
-            "current": current,
-            "rotation": 0,
-            "refresh": screen.refresh,
-            "modes": [current],
-            "hdr": false,
-            "game_mode": false,
-        ]
+        // `hdr`: the HDR formats the screen shows. The picture is drawn in SDR, so none (before 0.7: `false`).
+        let display = HardwareDisplay(
+            type: kind.type, current: current, modes: [current], rotation: 0, refresh: screen.refresh,
+            density: kind.density, hdr: [], game_mode: false)
 
         // A chosen codec moves to the front of the list and becomes the preferred one.
         if let videoPreference, decoders.contains(videoPreference) {
@@ -183,28 +190,16 @@ public enum ReceiveCaps {
         let preferred =
             preferred(decoders: decoders, measured: measured, choice: videoPreference) ?? "video/avc"
 
-        var bench: [String: Any] = [
-            "prefer": preferred,
-            "res":
-                "\(screen.width > screen.height ? 1920 : 1080)x\(screen.width > screen.height ? 1080 : 1920)",
-        ]
+        let landscape = screen.width > screen.height
         // Decode times from the bench, so a sender starts from measurements, not guesses.
-        for (mime, ms) in measured {
-            bench[mime] = ["ms": (ms * 10).rounded() / 10]
-        }
+        let bench = Bench(
+            prefer: preferred, res: landscape ? "1920x1080" : "1080x1920",
+            results: measured.mapValues { BenchResult(ms: ($0 * 10).rounded() / 10) })
 
-        return [
-            "t": "welcome",
-            "v": 0,
-            "id": id,
-            "name": name,
-            "model": model(),
-            "max": maxSize,
-            "modes": accepting ? acceptedModes : [],
-            "decoders": decoders,
+        return WelcomePayload(
+            bench: bench, decoders: decoders,
             // `audio_red`: copies of earlier frames in sound packets are read (AudioInput, PROTOCOL.md 4).
-            "hw": ["video": video, "audio": audioCodecs, "audio_red": true, "display": display],
-            "bench": bench,
-        ]
+            hw: Hardware(video: video, audio: audioCodecs, audio_red: true, display: display),
+            id: id, max: maxSize, model: model(), modes: accepting ? acceptedModes : [], name: name, v: 0)
     }
 }
