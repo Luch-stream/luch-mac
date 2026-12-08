@@ -20,6 +20,16 @@ public struct TVLevels: Equatable, Sendable {
         self.charging = charging
     }
 
+    /// The Volume submenu's level and mute: the open session's volume when it says one, else the level the TV's row
+    /// shows (from a welcome, a push, a Cast or DLNA answer), so the slider never reads 0 beside a row with 19%.
+    public static func menuVolume(session: VolumePayload?, known: TVLevels?) -> (level: Int?, muted: Bool) {
+        if let session, let level = session.level {
+            return (percent(level), session.muted ?? false)
+        }
+        guard let known, let volume = known.volume else { return (nil, session?.muted ?? false) }
+        return (volume, known.muted)
+    }
+
     /// Whether nothing is known. A full battery alone is known but shows nothing: `text` is empty then.
     public var isEmpty: Bool { volume == nil && battery == nil }
 

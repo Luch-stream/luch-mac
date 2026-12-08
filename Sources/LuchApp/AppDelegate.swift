@@ -1147,9 +1147,7 @@ extension AppDelegate {
         let parent = NSMenuItem(title: "Volume", action: nil, keyEquivalent: "")
         parent.image = NSImage(systemSymbolName: "speaker.wave.2", accessibilityDescription: nil)
         let menu = NSMenu()
-        let v = caster.existing(r.id)?.currentVolume
-        let level = v?.level.map { Int($0.rounded()) }
-        let muted = v?.muted ?? false
+        let (level, muted) = TVLevels.menuVolume(session: caster.existing(r.id)?.currentVolume, known: levels.known[r.id])
         if let level { parent.title = muted ? "Volume · muted" : "Volume · \(level)%" }
 
         let row = NSView(frame: NSRect(x: 0, y: 0, width: 220, height: 26))
