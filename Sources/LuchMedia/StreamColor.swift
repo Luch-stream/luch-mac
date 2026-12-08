@@ -35,9 +35,40 @@ public struct StreamColor: Equatable, Sendable, CustomStringConvertible {
                  "range": .string(range), "bits": .int(bits)])
     }
 
-    /// Puts the block into a start's `video` (kept among its extra keys, which the typed model carries as they are).
+    /// HDR10's static metadata as the start says it (`hdr_meta`, PROTOCOL.md 4): the mastering display, taken to be
+    /// the Mac's own XDR panel (Display P3, D65, 1000 cd/m² sustained). MaxCLL and MaxFALL are not known for a live
+    /// screen and are left out. nil for SDR and HLG.
+    public var hdrMeta: [String: JSONValue]? {
+        guard transfer == "pq" else { return nil }
+        let m = Self.mastering
+        func xy(_ p: (Double, Double)) -> JSONValue { .array([.double(p.0), .double(p.1)]) }
+        return ["mastering": .object(["r": xy(m.r), "g": xy(m.g), "b": xy(m.b), "white": xy(m.white),
+                                      "max_nits": .int(m.maxNits), "min_nits": .double(m.minNits)])]
+    }
+
+    /// The same as `hdrMeta` for VideoToolbox's mastering display SEI (ISO/IEC 23008-2 D.2.28): G, B, R and the
+    /// white point in units of 0.00002, the luminance range in 0.0001 cd/m², big-endian. nil but for PQ.
+    public var masteringDisplay: Data? {
+        guard transfer == "pq" else { return nil }
+        let m = Self.mastering
+        var d = Data()
+        func u16(_ v: Double) { let n = UInt16((v / 0.00002).rounded()); d.append(UInt8(n >> 8)); d.append(UInt8(n & 0xff)) }
+        func u32(_ v: UInt32) { d.append(contentsOf: [UInt8(v >> 24), UInt8((v >> 16) & 0xff), UInt8((v >> 8) & 0xff), UInt8(v & 0xff)]) }
+        for p in [m.g, m.b, m.r, m.white] { u16(p.0); u16(p.1) }
+        u32(UInt32(m.maxNits) * 10_000)
+        u32(UInt32((m.minNits * 10_000).rounded()))
+        return d
+    }
+
+    private static let mastering = (r: (0.68, 0.32), g: (0.265, 0.69), b: (0.15, 0.06), white: (0.3127, 0.329),
+                                    maxNits: 1000, minNits: 0.0005)
+
+    /// Puts the block into a start's `video` (kept among its extra keys, which the typed model carries as they are),
+    /// with `hdr_meta` for HDR10.
     public func put(in video: inout StartVideoPayload) {
-        video.extra["color"] = json
+        guard case var .object(block) = json else { return }
+        if let meta = hdrMeta { block["hdr_meta"] = .object(meta) }
+        video.extra["color"] = .object(block)
     }
 
     // MARK: - VideoToolbox

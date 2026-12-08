@@ -660,8 +660,9 @@ public struct HardwareDisplay: Codable, Sendable, Equatable {
     public var density: Double?
     public var modes: [String]?
     public var rotation: Int?
-    /// The HDR formats the screen shows ("hdr10", "hlg", "hdr10plus", "dolby_vision", or Android's number); [] for
-    /// none. An older receiver's Boolean reads as ["hdr10"] (true) or [] (false).
+    /// The HDR formats the screen shows ("hdr10", "hlg", "hdr10plus", "dolby_vision", or Android's
+    /// number); [] for none. An older receiver's Boolean reads as ["hdr10"] (true) or [] (false); anything but
+    /// strings in the list is skipped.
     public var hdr: [String]?
     public var game_mode: Bool?
     public var output: String?
@@ -701,7 +702,13 @@ public struct HardwareDisplay: Codable, Sendable, Equatable {
         self.density = d["density"]?.decode(Double.self)
         self.modes = d["modes"]?.decode([String].self)
         self.rotation = d["rotation"]?.decode(Int.self)
-        self.hdr = d["hdr"].flatMap { v -> [String]? in if case let .bool(b) = v { return b ? ["hdr10"] : [] }; return v.decode([String].self) }
+        self.hdr = d["hdr"].flatMap { v -> [String]? in
+            switch v {
+            case let .bool(b): return b ? ["hdr10"] : []
+            case let .array(a): return a.compactMap(\.string)
+            default: return nil
+            }
+        }
         self.game_mode = d["game_mode"]?.decode(Bool.self)
         self.output = d["output"]?.decode(String.self)
     }

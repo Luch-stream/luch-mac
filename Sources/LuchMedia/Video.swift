@@ -230,8 +230,11 @@ public final class VideoEncoder {
             set(kVTCompressionPropertyKey_ProfileLevel,
                 tenBit ? kVTProfileLevel_HEVC_Main10_AutoLevel : kVTProfileLevel_HEVC_Main_AutoLevel)
             if color.isHDR {
-                // Mastering display and light level SEI when the source carries them.
+                // HDR10's mastering display SEI, the same display the start's hdr_meta says.
                 set(kVTCompressionPropertyKey_HDRMetadataInsertionMode, kVTHDRMetadataInsertionMode_Auto)
+                if let mdcv = color.masteringDisplay {
+                    set(kVTCompressionPropertyKey_MasteringDisplayColorVolume, mdcv as CFData)
+                }
             }
             log("encoder: HEVC \(tenBit ? "main10" : "main") \(width)x\(height)@\(fps) \(kbps) kbps, \(color)")
         }
@@ -301,6 +304,11 @@ public final class VideoEncoder {
             nals = nals.map { nal in H264.lowDelaySPS([UInt8](nal)).map { Data($0) } ?? nal }
         }
         let isIRAP = nals.contains { codec.isIRAP($0) }
+        // HDR10: each key frame says its mastering display (the start's hdr_meta) in a prefix SEI of our own: the
+        // hardware encoder writes none for a live source, whatever it is told.
+        if isIRAP, let sei = Self.masteringSEI(color) {
+            nals.insert(sei, at: nals.firstIndex { codec.isIRAP($0) } ?? 0)
+        }
         let annexB = Self.annexB(nals: nals, paramSets: paramSets, isIDR: isIRAP)
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         packets += 1
@@ -354,6 +362,21 @@ public final class VideoEncoder {
             }
         }
         log("encoder: \(codec.label) parameter sets: \(paramSets.map { $0.count }) bytes, NAL length size \(nalLengthSize)")
+    }
+
+    /// HEVC's prefix SEI NAL (type 39) with one mastering_display_colour_volume message (payload 137, ISO/IEC
+    /// 23008-2 D.2.28), emulation prevention bytes put in; nil but for HDR10.
+    public static func masteringSEI(_ color: StreamColor) -> Data? {
+        guard let mdcv = color.masteringDisplay else { return nil }
+        let rbsp = [UInt8(137), UInt8(mdcv.count)] + [UInt8](mdcv) + [0x80]
+        var out: [UInt8] = [0x4E, 0x01]   // nal_unit_type 39, layer 0, temporal id 1
+        var zeros = 0
+        for b in rbsp {
+            if zeros >= 2, b <= 3 { out.append(3); zeros = 0 }
+            out.append(b)
+            zeros = b == 0 ? zeros + 1 : 0
+        }
+        return Data(out)
     }
 
     /// Splits a length-prefixed (AVCC) buffer into raw NAL units.

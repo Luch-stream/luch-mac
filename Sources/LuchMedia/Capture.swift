@@ -130,12 +130,16 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
 
     /// The transfers this screen can be captured in for an HDR picture (StreamColor.choose's `screen`): ["pq"] for
     /// one of this Mac's screens that shows more than SDR white (an XDR or HDR display) on macOS 15+ with Apple
-    /// silicon, where ScreenCaptureKit captures HDR; [] otherwise (a TV's virtual screen, an SDR display, Intel).
+    /// silicon, where ScreenCaptureKit captures HDR (macOS 26: Apple's HDR10 preset); [] otherwise (a TV's virtual screen, an SDR display, Intel).
     public static func hdrTransfers(displayID: CGDirectDisplayID?) -> [String] {
         #if arch(arm64)
         guard #available(macOS 15.0, *) else { return [] }
         let id = displayID ?? CGMainDisplayID()
-        guard let screen = screen(for: id), screen.maximumPotentialExtendedDynamicRangeColorComponentValue > 1 else {
+        // The HDR10 capture is Apple's own recording preset (macOS 26): its matrix and colour space are known to be
+        // taken. Before it, SDR.
+        guard #available(macOS 26.0, *), let screen = screen(for: id),
+              showsHDR(potential: Double(screen.maximumPotentialExtendedDynamicRangeColorComponentValue),
+                       reference: Double(screen.maximumReferenceExtendedDynamicRangeColorComponentValue)) else {
             return []
         }
         return ["pq"]
@@ -144,21 +148,34 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
         #endif
     }
 
+    /// A screen that really shows HDR: an XDR or HDR display, whose EDR headroom is 4 or more (an XDR panel says 16),
+    /// or one rendering in reference mode. An SDR panel also has some headroom when its brightness is below its
+    /// maximum, which is no HDR.
+    public static func showsHDR(potential: Double, reference: Double) -> Bool {
+        reference > 1 || potential >= 4
+    }
+
     /// `color`: SDR is the system's own SDR rendering of the screen (an XDR screen's HDR brought down to SDR white
     /// by macOS) in sRGB, converted with BT.709; HDR is ScreenCaptureKit's HDR capture for any HDR display, 10-bit
     /// 4:2:0 in BT.2100 PQ (or HLG) with the BT.2020 matrix, what HEVC Main10 takes as it is.
     public static func configuration(width: Int, height: Int, fps: Int, audio: Bool,
                               color: StreamColor = .sdr) -> SCStreamConfiguration {
-        let config = SCStreamConfiguration()
+        let config: SCStreamConfiguration
+        if color.transfer == "pq", #available(macOS 26.0, *) {
+            // Apple's HDR10 recording preset: 10-bit 4:2:0, BT.2100 PQ, the BT.2020 matrix, SDR white kept at its level.
+            config = SCStreamConfiguration(preset: .captureHDRRecordingPreservedSDRHDR10)
+        } else {
+            config = SCStreamConfiguration()
+            if color.isHDR, #available(macOS 15.0, *) {
+                config.captureDynamicRange = .hdrCanonicalDisplay
+            }
+            config.pixelFormat = color.pixelFormat
+            config.colorSpaceName = color.captureColorSpace
+            config.colorMatrix = color.captureMatrix
+        }
         config.width = width
         config.height = height
         config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(fps))
-        if color.isHDR, #available(macOS 15.0, *) {
-            config.captureDynamicRange = .hdrCanonicalDisplay
-        }
-        config.pixelFormat = color.pixelFormat
-        config.colorSpaceName = color.captureColorSpace
-        config.colorMatrix = color.captureMatrix
         config.queueDepth = 2
         config.showsCursor = true
         config.capturesAudio = audio

@@ -465,10 +465,15 @@ public final class Engine: @unchecked Sendable {
             }
         }
 
-        let choice = StreamColor.choose(caps: caps, codec: plan.codec.rawValue, screen: hdrScreen(),
-                                        tenBit: VideoEncoder.supportsTenBit(.hevc) ? [VideoCodec.hevc.rawValue] : [])
+        // The 10-bit encoder is probed (a session opened) only for a screen that could go in HDR.
+        let screen = hdrScreen()
+        let tenBit = !screen.isEmpty && VideoEncoder.supportsTenBit(.hevc) ? [VideoCodec.hevc.rawValue] : []
+        let choice = StreamColor.choose(caps: caps, codec: plan.codec.rawValue, screen: screen, tenBit: tenBit)
         color = choice.color
         log("color: \(choice.color) — \(choice.why)\(choice.toneMap ? ", this screen's HDR brought down to SDR" : "")")
+        if color.isHDR, warmth > 0.01 {
+            log("warmth: not applied to the HDR picture (it works on 8-bit frames)")
+        }
 
         var start = StartPayload(mode: "mirror")
         // No "operating_rate": on a Horizon 20 Pro (MediaTek) it made the picture ~100 ms later than luchd's,

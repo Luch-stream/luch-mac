@@ -156,7 +156,7 @@ STRUCTS = {
     # The `welcome`'s blocks: hardware, the benchmarks behind it, what works worse, group sync, volume.
     "Hardware": [("audio", "[String]"), ("display", "HardwareDisplay"), ("device", "HardwareDevice")],
     "HardwareDisplay": [("type", "String"), ("current", "String"), ("refresh", "Int"), ("density", "Double"),
-                        ("modes", "[String]"), ("rotation", "Int"), ("hdr", "Bool"), ("game_mode", "Bool"),
+                        ("modes", "[String]"), ("rotation", "Int"), ("hdr", "HDRList"), ("game_mode", "Bool"),
                         ("output", "String")],
     "HardwareDevice": [("battery", "Int"), ("charging", "Bool"), ("thermal", "String"), ("power_save", "Bool")],
     "Bench": [("res", "String"), ("prefer", "String")],
@@ -267,15 +267,23 @@ def catalog():
 
 
 
+# hw.display.hdr: a list of format names; an older receiver's Boolean still reads (PROTOCOL.md 5).
+HDR_SWIFT = {"HDRList": "[String]"}
+
+
 def emit_structs():
     out = []
     for name, fields in STRUCTS.items():
         out.append(f"/// A nested structure of the protocol: `{name}`.")
         out.append(f"public struct {name}: Codable, Sendable, Equatable {{")
         for f, t in fields:
-            out.append(f"    public var {f}: {t}?")
+            if t == "HDRList":
+                out.append("    /// The HDR formats the screen shows (\"hdr10\", \"hlg\", \"hdr10plus\", \"dolby_vision\", or Android's")
+                out.append("    /// number); [] for none. An older receiver's Boolean reads as [\"hdr10\"] (true) or [] (false); anything but")
+                out.append("    /// strings in the list is skipped.")
+            out.append(f"    public var {f}: {HDR_SWIFT.get(t, t)}?")
         out.append("    public var extra: [String: JSONValue] = [:]")
-        args = ", ".join(f"{f}: {t}? = nil" for f, t in fields)
+        args = ", ".join(f"{f}: {HDR_SWIFT.get(t, t)}? = nil" for f, t in fields)
         out.append(f"    public init({args}) {{")
         for f, _ in fields:
             out.append(f"        self.{f} = {f}")
@@ -293,6 +301,8 @@ def emit_structs():
                 out.append(f'        if let v = {f} {{ d["{f}"] = .bool(v) }}')
             elif t == "Double":
                 out.append(f'        if let v = {f} {{ d["{f}"] = .double(v) }}')
+            elif t == "HDRList":
+                out.append(f'        if let v = {f} {{ d["{f}"] = .array(v.map {{ .string($0) }}) }}')
             elif t.startswith("[") and t.endswith("]"):
                 inner = t[1:-1]
                 scalar = {"String": ".string", "Int": ".int", "Double": ".double"}.get(inner)
@@ -309,7 +319,16 @@ def emit_structs():
         out.append("        let d = try c.decode([String: JSONValue].self)")
         out.append("        extra = d.filter { !Self.known.contains($0.key) }")
         for f, t in fields:
-            out.append(f'        self.{f} = d["{f}"]?.decode({t}.self)')
+            if t == "HDRList":
+                out.append(f'        self.{f} = d["{f}"].flatMap {{ v -> [String]? in')
+                out.append('            switch v {')
+                out.append('            case let .bool(b): return b ? ["hdr10"] : []')
+                out.append('            case let .array(a): return a.compactMap(\\.string)')
+                out.append('            default: return nil')
+                out.append('            }')
+                out.append('        }')
+            else:
+                out.append(f'        self.{f} = d["{f}"]?.decode({t}.self)')
         out.append("    }")
         out.append("    public func encode(to encoder: Encoder) throws {")
         out.append("        var c = encoder.singleValueContainer()")
@@ -333,9 +352,16 @@ def nm(f):
     return f"`{g}`" if g in KW else g
 
 
+# Keys the catalog takes from nested blocks of an example, which are not the message's own: start.video.color's
+# (PROTOCOL.md 4), carried in StartVideoPayload's extra keys.
+NESTED_ONLY = {"start": {"color", "primaries", "transfer", "matrix", "range", "bits", "hdr_meta"}}
+
+
 def main():
     kt = load_types()
     cat = catalog()
+    for t, keys in NESTED_ONLY.items():
+        cat[t] -= keys
 
     def ty(t, f):
         return OVERRIDES.get((t, f)) or EXTRA_FIELDS.get(t, {}).get(f) or kt.get(f)
