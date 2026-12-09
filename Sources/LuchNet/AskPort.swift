@@ -60,22 +60,34 @@ public final class AskPort: @unchecked Sendable {
         public let app: String
     }
 
-    /// On a queue of its own.
-    public var onReportStarted: (@Sendable (ReportStarted) -> Void)?
-    public private(set) var port: UInt16 = 0
+    public let port: UInt16
 
     private let listener: NWListener
     private let pins: URL
     private let gate: ReportStartedGate
+    /// On the port's queue.
+    private let onReportStarted: @Sendable (ReportStarted) -> Void
+    private let onFailed: @Sendable () -> Void
+    /// The log (a test reads it).
+    private let say: @Sendable (String) -> Void
     private let queue = DispatchQueue(label: "luch.ask")
     private let lock = NSLock()
     private var open: [String: Int] = [:]
+    /// When the last "not paired" line was logged: one a minute at most.
+    private var strangerLogged: Date?
 
-    /// Listens on every interface at `preferred` (0: any free port), else at any free one.
+    /// Listens on every IPv4 interface at `preferred` (0: any free port), else at any free one. Blocks up to a few
+    /// seconds: not for the main thread. `onFailed`: the listener failed after it was up (the port is gone).
     public init(identity: SecIdentity, pins: URL = supportDirectory(), preferred: UInt16 = AskPort.defaultPort,
-                gate: ReportStartedGate = ReportStartedGate()) throws {
+                gate: ReportStartedGate = ReportStartedGate(),
+                onReportStarted: @escaping @Sendable (ReportStarted) -> Void,
+                onFailed: @escaping @Sendable () -> Void = {},
+                say: @escaping @Sendable (String) -> Void = { log($0) }) throws {
         self.pins = pins
         self.gate = gate
+        self.onReportStarted = onReportStarted
+        self.onFailed = onFailed
+        self.say = say
         let tls = NWProtocolTLS.Options()
         let sec = tls.securityProtocolOptions
         sec_protocol_options_set_min_tls_protocol_version(sec, .TLSv12)
@@ -85,6 +97,8 @@ public final class AskPort: @unchecked Sendable {
         // Any one certificate gets through the handshake; whether it is a TV pinned here is its fingerprint's matter.
         sec_protocol_options_set_verify_block(sec, { _, _, complete in complete(true) }, queue)
         let params = NWParameters(tls: tls)
+        // Section 4n: the sender listens on its IPv4 interfaces.
+        (params.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options)?.version = .v4
         // The handler is set before the listener starts; it reaches this port once it is made.
         let owner = Weak()
         let handler: @Sendable (NWConnection) -> Void = { conn in
@@ -100,7 +114,16 @@ public final class AskPort: @unchecked Sendable {
         }
         port = listener.port?.rawValue ?? 0
         owner.port = self
-        log("ask: listening on \(port)")
+        // After it was up: a failure (the interface gone, the port taken away) is told once.
+        let failed = Box(false)
+        listener.stateUpdateHandler = { state in
+            guard case let .failed(e) = state, !failed.value else { return }
+            failed.value = true
+            owner.port?.say("ask: the port failed: \(e)")
+            owner.port?.listener.cancel()
+            owner.port?.onFailed()
+        }
+        say("ask: listening on \(port)")
     }
 
     deinit { listener.cancel() }
@@ -186,23 +209,62 @@ public final class AskPort: @unchecked Sendable {
         }
     }
 
+    /// Nothing the peer said goes into the log until its certificate is the one pinned under its id; then its id as
+    /// one short line. A stranger gets one fixed line with its address, a minute apart at most.
+    private func stranger(_ from: String) {
+        lock.lock()
+        let now = Date()
+        let quiet = strangerLogged.map { now.timeIntervalSince($0) < 60 } ?? false
+        if !quiet { strangerLogged = now }
+        lock.unlock()
+        if !quiet { say("ask: a line from \(from) not taken: not paired here") }
+    }
+
+    /// One line of at most 64 characters, no control or format characters: a pinned TV's id in the log.
+    static func logged(_ s: String) -> String { String(cleanName(s).prefix(64)) }
+
+    /// A name to show: no control or format characters (Cc, Cf: bidi overrides, zero-width), whitespace runs as one
+    /// space, at most 200 characters.
+    public static func cleanName(_ s: String) -> String {
+        let kept = String(String.UnicodeScalarView(s.unicodeScalars.filter {
+            $0.properties.generalCategory != .control && $0.properties.generalCategory != .format
+                || $0 == "\n" || $0 == "\t"
+        }))
+        return String(kept.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ").prefix(200))
+    }
+
+    /// report_started as the schema has it (ReportStartedPayload, protocol/schema/report_started.json): its fields
+    /// and no other, an id of 1 to 64 characters, a name of 1 to 200, a report id.
+    static func reportStarted(_ line: Data) -> ReportStartedPayload? {
+        guard case let .reportStarted(p)? = try? JSONDecoder().decode(Message.self, from: line), p.extra.isEmpty,
+              let id = p.id, (1...64).contains(id.count), let name = p.name, (1...200).contains(name.count),
+              let report = p.report, isReportID(report) else { return nil }
+        return p
+    }
+
     private func handle(_ line: Data, peer: Fingerprint, conn: NWConnection, end: @escaping @Sendable () -> Void) {
         guard let m = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any], let t = m["t"] as? String else {
             return end()
         }
         let id = m["id"] as? String ?? ""
-        let pinned = !id.isEmpty && Pins.fingerprint(id, dir: pins) == peer
+        let pinned = !id.isEmpty && id.count <= 64 && Pins.fingerprint(id, dir: pins) == peer
+        if !pinned { stranger(address(conn)) }
         switch t {
         case "report_started":
             // Nothing is answered either way; what is not taken is not kept.
             defer { end() }
-            guard let report = m["report"] as? String, Self.isReportID(report), let name = m["name"] as? String,
-                  !name.isEmpty else { return }
-            guard gate.take(tv: id, report: report, paired: pinned) else {
-                return log("ask: report_started from \(id) not taken (\(pinned ? "seen or too many" : "not paired"))")
+            guard pinned else { return }
+            guard let p = Self.reportStarted(line), let report = p.report else {
+                return say("ask: \(Self.logged(id)) sent a report_started that is not the schema's")
             }
-            log("ask: \(id) started report \(report.prefix(8))")
-            onReportStarted?(ReportStarted(id: id, name: name, report: report, app: m["app"] as? String ?? ""))
+            guard gate.take(tv: id, report: report, paired: true) else {
+                return say("ask: \(Self.logged(id)): report \(report.prefix(8)) seen, or too many in 10 minutes")
+            }
+            say("ask: \(Self.logged(id)) started report \(report.prefix(8))")
+            // The name it was paired under, else the one it says, cleaned.
+            let pinnedName = (Pins.all(dir: pins)[id]?["name"] as? String).map(Self.cleanName) ?? ""
+            onReportStarted(ReportStarted(id: id, name: pinnedName.isEmpty ? Self.cleanName(p.name ?? "") : pinnedName,
+                                          report: report, app: p.app ?? ""))
         case "screen_request":
             // 4n: a certificate not pinned under the request's id is not_paired, shown nothing and kept nothing.
             let answer: [String: Any] = pinned

@@ -83,7 +83,7 @@ public enum ReportSender {
                 left -= b64.utf8.count
             }
             extra["attachments"] = inline.map {
-                ["name": $0.placed.name, "mime": $0.file.mime, "bytes": $0.placed.bytes, "title": $0.file.title,
+                ["name": $0.placed.name, "mime": $0.file.mime, "bytes": $0.data.count, "title": $0.file.title,
                  "key": "file:" + $0.placed.name, "how": "base64 in extra; tools/report_files.py LUCH-… writes it out"]
                     as [String: Any]
             }
@@ -315,8 +315,7 @@ public enum ReportSender {
             r.setValue(String(f.placed.bytes), forHTTPHeaderField: "Content-Length")
             r.setValue(f.file.mime, forHTTPHeaderField: "Content-Type")
             r.setValue(client, forHTTPHeaderField: "User-Agent")
-            let t = session.uploadTask(with: r, fromFile: f.file.url) { [self] data, response, error in
-                if (error as? URLError)?.code == .cancelled || stopped { return then("stopped", true) }
+            let answered: (Data?, URLResponse?, Error?) -> Void = { [self] data, response, error in
                 let status = error == nil ? (response as? HTTPURLResponse)?.statusCode ?? 0 : 0
                 let json = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
                 let code = json?["error"] as? String
@@ -324,8 +323,12 @@ public enum ReportSender {
                     $0.lowercased() == ReportFiles.sha256(of: f.file.url)
                 } == true
                 let retryAfter = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Retry-After")
-                switch ReportFiles.next(retries: retries, status: status, error: code, retryAfter: retryAfter,
-                                        sameSHA: same) {
+                let step = ReportFiles.next(retries: retries, status: status, error: code, retryAfter: retryAfter,
+                                            sameSHA: same)
+                // A file the server took counts, even when Stop came as its answer did.
+                if step == .done { return then(nil, false) }
+                if (error as? URLError)?.code == .cancelled || stopped { return then("stopped", true) }
+                switch step {
                 case .done:
                     then(nil, false)
                 case let .again(s):
@@ -339,11 +342,15 @@ public enum ReportSender {
                     then(why, stopRest)
                 }
             }
+            // No task is made once Stop was pressed: none is left behind unresumed.
             lock.lock()
+            guard !cancelled else {
+                lock.unlock()
+                return then("stopped", true)
+            }
+            let t = session.uploadTask(with: r, fromFile: f.file.url, completionHandler: answered)
             task = t
-            let stop = cancelled
             lock.unlock()
-            if stop { return then("stopped", true) }
             t.resume()
         }
 
@@ -352,7 +359,7 @@ public enum ReportSender {
             r.httpMethod = "POST"
             r.setValue(Sentry.auth(dsn, client: client), forHTTPHeaderField: "X-Sentry-Auth")
             r.setValue("application/x-sentry-envelope", forHTTPHeaderField: "Content-Type")
-            let t = session.uploadTask(with: r, from: body) { data, response, error in
+            let answered: (Data?, URLResponse?, Error?) -> Void = { data, response, error in
                 if let error {
                     let stopped = (error as? URLError)?.code == .cancelled
                     return then(stopped ? ReportSender.stopped : "cannot reach the developers' server: \(error.localizedDescription)")
@@ -362,10 +369,13 @@ public enum ReportSender {
                              retryAfter: h?.value(forHTTPHeaderField: "Retry-After")))
             }
             lock.lock()
+            guard !cancelled else {
+                lock.unlock()
+                return then(ReportSender.stopped)
+            }
+            let t = session.uploadTask(with: r, from: body, completionHandler: answered)
             task = t
-            let stop = cancelled
             lock.unlock()
-            if stop { return then(ReportSender.stopped) }
             t.resume()
         }
 

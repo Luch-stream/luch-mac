@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
+import Network
 import XCTest
 @testable import LuchNet
 import LuchProto
@@ -50,6 +51,7 @@ final class AskPortTests: XCTestCase {
     private final class Heard: @unchecked Sendable {
         let lock = NSLock()
         var items: [AskPort.ReportStarted] = []
+        var logged: [String] = []
     }
 
     private let heard = Heard()
@@ -61,12 +63,15 @@ final class AskPortTests: XCTestCase {
         try FileManager.default.createDirectory(at: tvDir, withIntermediateDirectories: true)
         mac = try SenderCertificate.load(dir: macDir)
         tv = try SenderCertificate.load(dir: tvDir)
-        port = try AskPort(identity: mac.identity, pins: macDir, preferred: 0)
-        port.onReportStarted = { [heard] r in
+        port = try AskPort(identity: mac.identity, pins: macDir, preferred: 0, onReportStarted: { [heard] r in
             heard.lock.lock()
             heard.items.append(r)
             heard.lock.unlock()
-        }
+        }, say: { [heard] line in
+            heard.lock.lock()
+            heard.logged.append(line)
+            heard.lock.unlock()
+        })
     }
 
     override func tearDown() {
@@ -80,8 +85,14 @@ final class AskPortTests: XCTestCase {
         return heard.items
     }
 
-    private func pin(_ id: String, _ fp: Fingerprint) throws {
-        try Pins.pin(id, fp: fp, name: "Living room TV", dir: dir.appendingPathComponent("mac"))
+    private var logged: [String] {
+        heard.lock.lock()
+        defer { heard.lock.unlock() }
+        return heard.logged
+    }
+
+    private func pin(_ id: String, _ fp: Fingerprint, name: String = "Living room TV") throws {
+        try Pins.pin(id, fp: fp, name: name, dir: dir.appendingPathComponent("mac"))
     }
 
     /// The TV's side: TLS with its certificate (checking the Mac's), one line, then all the Mac says until it closes.
@@ -142,6 +153,85 @@ final class AskPortTests: XCTestCase {
         try pin("tv-1", tv.fp)
         _ = try ask(started("LUCH-0123"))
         XCTAssertEqual(taken.count, 0)
+    }
+
+    /// What a TV not paired here says reaches no log line: at most the fixed line with its address.
+    func testAnUnpairedPeersWordsAreNotLogged() throws {
+        _ = try ask(["t": "report_started", "id": "EVIL-ID\nforged line", "name": "EVIL NAME", "report": r1])
+        _ = try ask(["t": "screen_request", "id": "EVIL-ID", "name": "EVIL NAME"])
+        _ = try ask(["t": "EVIL-TYPE", "id": "EVIL-ID"])
+        XCTAssertEqual(taken.count, 0)
+        XCTAssertFalse(logged.contains { $0.contains("EVIL") || $0.contains("forged") }, "\(logged)")
+        XCTAssertLessThanOrEqual(logged.filter { $0.contains("not paired") }.count, 1, "rate limited: \(logged)")
+    }
+
+    /// The name said is the one stored at pairing; a name without one loses its control and format characters.
+    func testTheNameShownIsThePairingsOrCleaned() throws {
+        try pin("tv-1", tv.fp, name: "Living room TV")
+        _ = try ask(started(r1).merging(["name": "Evil\u{202E}VT"]) { $1 })
+        XCTAssertEqual(taken.first?.name, "Living room TV")
+        XCTAssertEqual(AskPort.cleanName("Liv\u{202E}ing\u{0007} room\nTV\u{200B}"), "Living room TV")
+        XCTAssertEqual(AskPort.cleanName(String(repeating: "x", count: 300)).count, 200)
+    }
+
+    /// The line is the schema's: a field it does not have, a name too long, an id too long are not taken.
+    func testALineBeyondTheSchemaIsNotTaken() throws {
+        try pin("tv-1", tv.fp)
+        let long = String(repeating: "i", count: 65)
+        try pin(long, tv.fp)
+        _ = try ask(started(r1).merging(["extra": 1]) { $1 })
+        _ = try ask(started(String(format: "%032x", 2)).merging(["name": String(repeating: "n", count: 201)]) { $1 })
+        _ = try ask(started(String(format: "%032x", 3), id: long))
+        XCTAssertEqual(taken.count, 0)
+    }
+
+    /// A line longer than 64 KiB ends the connection, nothing taken.
+    func testAnOversizedLineIsDropped() throws {
+        try pin("tv-1", tv.fp)
+        let (link, _) = try TLSLink.connect(ip: "127.0.0.1", port: port.port, interfaceIndex: 0, identity: tv.identity,
+                                            pinned: mac.fp, timeout: 5)
+        defer { link.close() }
+        var line = Data(#"{"t":"report_started","id":"tv-1","name":""#.utf8)
+        line.append(Data(repeating: 0x61, count: 70 * 1024))
+        _ = link.write(line)
+        let start = Date()
+        while let chunk = try? link.read(), !chunk.isEmpty {}
+        XCTAssertLessThan(Date().timeIntervalSince(start), 4.5, "closed before the deadline")
+        XCTAssertEqual(taken.count, 0)
+    }
+
+    /// A TLS client that shows no certificate does not get through.
+    func testATLSClientWithNoCertificateGetsNothing() throws {
+        let tls = NWProtocolTLS.Options()
+        sec_protocol_options_set_verify_block(tls.securityProtocolOptions, { _, _, done in done(true) },
+                                              DispatchQueue(label: "test.nocert"))
+        let conn = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port.port)!,
+                                using: NWParameters(tls: tls))
+        let state = DispatchSemaphore(value: 0)
+        let ready = Box(false)
+        conn.stateUpdateHandler = { s in
+            switch s {
+            case .ready: ready.value = true; state.signal()
+            case .failed, .waiting, .cancelled: state.signal()
+            default: break
+            }
+        }
+        conn.start(queue: DispatchQueue(label: "test.nocert.conn"))
+        _ = state.wait(timeout: .now() + 6)
+        if ready.value {
+            // Some TLS 1.3 stacks finish the client's side before the server refuses it: the line goes nowhere.
+            let line = Data((#"{"t":"report_started","id":"tv-1","name":"x","report":"\#(r1)"}"# + "\n").utf8)
+            conn.send(content: line, completion: .idempotent)
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        conn.cancel()
+        XCTAssertEqual(taken.count, 0)
+    }
+
+    /// IPv4 only: nothing listens on the IPv6 loopback.
+    func testTheAskPortIsIPv4Only() {
+        XCTAssertThrowsError(try TLSLink.connect(ip: "::1", port: port.port, interfaceIndex: 0, identity: tv.identity,
+                                                 pinned: mac.fp, timeout: 2))
     }
 
     func testAnotherFirstLineIsAnsweredUnknown() throws {

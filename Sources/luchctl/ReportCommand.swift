@@ -33,7 +33,7 @@ enum ReportCommand {
                 if a == "--join" {
                     join = v.lowercased()
                 } else {
-                    files.append(URL(fileURLWithPath: v).standardizedFileURL.path)
+                    files.append(URL(fileURLWithPath: v).resolvingSymlinksInPath().path)
                 }
             case "-h", "--help":
                 print(usage)

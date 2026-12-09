@@ -88,26 +88,53 @@ extension AppDelegate {
         }
     }
 
-    /// The ask port (PROTOCOL.md 4n), where a paired TV says it started a report (6d); its port for the TXT, nil
-    /// when it could not open.
-    func startAskPort() -> UInt16? {
-        do {
-            let port = try AskPort(identity: SenderCertificate.shared().identity)
-            port.onReportStarted = { r in ReportNotices.shared.tellReportStarted(tv: r.name, report: r.report) }
-            ReportNotices.shared.onJoinReport = { [weak self] report, tv in self?.askForReport(joining: (report, tv)) }
-            askPort = port
-            return port.port
-        } catch {
-            log("ask: no ask port: \(error.localizedDescription)")
-            return nil
+    /// The ask port (PROTOCOL.md 4n), where a paired TV says it started a report (6d), opened off the main thread;
+    /// the announcement says it (`ask=`, `asks=report`) once it is up. Only in a build that sends reports: without a
+    /// report address there is nothing to join a TV's report with, so no port and nothing announced.
+    func startAskPort() {
+        guard ReportSender.configured() != nil else { return log("ask: this build sends no reports: no ask port") }
+        ReportNotices.shared.onJoinReport = { [weak self] report, tv in self?.askForReport(joining: (report, tv)) }
+        openAskPort(after: 0, tries: 0)
+    }
+
+    /// Opens the port; a failure, then or later, takes `ask=` out of the announcement and tries again in 30 s, three
+    /// times in a row at most.
+    private func openAskPort(after delay: Double, tries: Int) {
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay) { [weak self] in
+            let port: AskPort?
+            do {
+                port = try AskPort(identity: SenderCertificate.shared().identity, onReportStarted: { r in
+                    ReportNotices.shared.tellReportStarted(tv: r.name, report: r.report)
+                }, onFailed: { [weak self] in
+                    DispatchQueue.main.async { self?.askPortGone(tries: 0) }
+                })
+            } catch {
+                log("ask: no ask port: \(error.localizedDescription)")
+                port = nil
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.askPort = port
+                if let port { return self.discovery.setAsk(port.port) }
+                self.askPortGone(tries: tries + 1)
+            }
         }
+    }
+
+    private func askPortGone(tries: Int) {
+        askPort = nil
+        discovery.setAsk(nil)
+        guard tries < 3 else { return log("ask: the ask port stays closed") }
+        openAskPort(after: 30, tries: tries)
     }
 
     // MARK: - the form
 
     /// The form; `joining`: a TV's report this one joins (6d), its id and the TV's name.
     func askForReport(joining: (report: String, tv: String)? = nil) {
-        guard !reporting else { return }
+        guard !reporting else {
+            return log("report: a form is open already\(joining.map { ": report \($0.report.prefix(8)) not joined" } ?? "")")
+        }
         let alert = NSAlert()
         if let joining {
             alert.messageText = "\(oneLine(joining.tv)) is reporting a problem"
@@ -201,13 +228,15 @@ extension AppDelegate {
                 return
             case NSApplication.ModalResponse(NSApplication.ModalResponse.alertThirdButtonReturn.rawValue + 1):
                 guard let dsn else { return }
-                switch send(r, to: dsn) {
-                case let .success(s):
+                let result = send(r, to: dsn)
+                switch (ReportSendFlow.next(result), result) {
+                case let (.sent, .success(s)):
                     showSent(s)
                     return
-                case let .failure(e) where e.localizedDescription == ReportSender.stopped:
+                case (.backToFile, _), (.sent, _):
                     continue
-                case let .failure(e):
+                case let (.failed(why), _):
+                    let e = ReportError(why)
                     let alert = NSAlert()
                     alert.messageText = "Could not send the report"
                     alert.informativeText = e.localizedDescription + "\n\nThe file is still in Downloads: drag it into "
@@ -223,7 +252,9 @@ extension AppDelegate {
 
     // MARK: - sending
 
-    /// Sends the report with a progress bar and Stop; the number, or why not (`ReportSender.stopped`).
+    /// Sends the report with a progress bar and Stop; the number, or why not (`ReportSender.stopped`: stopped before
+    /// the event went in). Stop only asks the upload to stop: the alert stays ("Stopping…") until it says how it
+    /// ended, so a report already in is shown as sent (ReportSendFlow).
     private func send(_ r: ProblemReport.Result, to dsn: ReportSender.DSN) -> Result<ReportSender.Sent, ReportError> {
         let alert = NSAlert()
         alert.messageText = "Sending the Report…"
@@ -234,23 +265,28 @@ extension AppDelegate {
         bar.minValue = 0
         bar.maxValue = 1
         alert.accessoryView = bar
-        alert.addButton(withTitle: "Stop")
+        let stop = alert.addButton(withTitle: "Stop")
         // Written by the upload's callback on the main thread and read here after the alert: a handoff, not a shared var.
         let out = Handoff<Result<ReportSender.Sent, ReportError>>()
-        // Ends this alert only: an answer after Stop must not end the next one.
-        let waiting = Handoff<Bool>()
-        waiting.set(true)
-        let upload = ReportSender.Upload(r, to: dsn)
-        upload.start(progress: { p in DispatchQueue.main.async { bar.doubleValue = p } }) { result in
+        let flow = ReportSendFlow(ReportSender.Upload(r, to: dsn),
+                                  progress: { p in DispatchQueue.main.async { bar.doubleValue = p } }) { result in
             DispatchQueue.main.async {
-                guard waiting.value == true else { return }
                 out.set(result)
                 NSApp.abortModal()
             }
         }
+        // The button does not end the alert: only the upload's end does.
+        let stopper = ButtonAction {
+            flow.stop()
+            stop.title = "Stopping…"
+            stop.isEnabled = false
+            alert.informativeText = "Stopping: a file under way is broken off."
+        }
+        stop.target = stopper
+        stop.action = #selector(ButtonAction.run)
         NSApp.activate(ignoringOtherApps: true)
-        if alert.runModal() == .alertFirstButtonReturn { upload.cancel() }
-        waiting.set(false)
+        while out.value == nil { _ = alert.runModal() }
+        withExtendedLifetime(stopper) {}
         return out.value ?? .failure(ReportError(ReportSender.stopped))
     }
 
@@ -311,4 +347,11 @@ final class AttachFiles: NSView {
 /// A TV's name as said to the person: one line of at most 200 characters (PROTOCOL.md 4n).
 func oneLine(_ s: String) -> String {
     String(s.split(whereSeparator: { $0.isNewline || $0.isWhitespace }).joined(separator: " ").prefix(200))
+}
+
+/// A button's action as a closure: the button does what it says and the alert it is in stays.
+final class ButtonAction: NSObject {
+    private let action: () -> Void
+    init(_ action: @escaping () -> Void) { self.action = action }
+    @objc func run() { action() }
 }
