@@ -1298,8 +1298,10 @@ another way, the same on every device:
   name in `extra.attachments` and `extra.uploads`. The tables for all of this are luch-parity's
   `spec/report_files.json`.
 - **Asked first**: before each file over 1 MiB the sender asks luch-files `OPTIONS <same address>?size=<bytes>`
-  (no body): `204` means send it now; any other answer is taken as that file's answer below, as if the PUT had got
-  it (`405` from an older service: just send). A refusal comes before luch-files reads a body, but a sender already
+  (no body): any `2xx` means send it now; `405` or `501` (a service or proxy without it): send, and ask no more in
+  this report; any other answer is taken as that file's answer below, as if the PUT had got it. After the PUT's own
+  `429` or `503` its retry is the PUT again, with no question (each costs a request of the rate). Files of 1 MiB or
+  less are never asked about. A refusal comes before luch-files reads a body, but a sender already
   writing a big one often cannot read it and sees a network error instead.
 - **Retries**, per file: a network error, `400 incomplete`, `429` and `503` are sent again up to 4 times, after
   `Retry-After` (at most 60 s) or else 2, 4, 8 and 16 s; `403 event_unknown` (GlitchTip's queue has not taken the

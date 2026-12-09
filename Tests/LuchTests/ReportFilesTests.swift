@@ -403,6 +403,45 @@ final class ReportFilesTests: XCTestCase {
         XCTAssertEqual(fake.requests.map(\.method), ["POST", "OPTIONS", "PUT"])
     }
 
+    func testAProxysTwoHundredToThePreCheckIsNoDoneFile() throws {
+        let fake = Fake([])
+        fake.options = [TestResponse(status: 200, body: Data("{}".utf8))]
+        let (result, _, _) = try send(try report(attached: [try huge("a.mp4")]), fake)
+        XCTAssertEqual(try result.get().notSent, [])
+        XCTAssertEqual(fake.requests.map(\.method), ["POST", "OPTIONS", "PUT"])
+    }
+
+    func testAServiceWithoutThePreCheckIsNotAskedAgainInThisReport() throws {
+        let fake = Fake([])
+        fake.options = [TestResponse(status: 501)]
+        let (result, _, _) = try send(try report(attached: [try huge("a.mp4"), try huge("b.mp4")]), fake)
+        XCTAssertEqual(try result.get().notSent, [])
+        XCTAssertEqual(fake.requests.map(\.method), ["POST", "OPTIONS", "PUT", "PUT"])
+    }
+
+    func testAPutsBusyGoesStraightToThePutAgain() throws {
+        let fake = Fake([refusal(503, "busy", headers: [("Retry-After", "1")]), TestResponse(status: 201)])
+        let (result, pauses, _) = try send(try report(attached: [try huge("a.mp4")]), fake)
+        XCTAssertEqual(try result.get().notSent, [])
+        XCTAssertEqual(pauses, [1])
+        XCTAssertEqual(fake.requests.map(\.method), ["POST", "OPTIONS", "PUT", "PUT"])
+    }
+
+    func testAPutCutShortAsksAgain() throws {
+        let fake = Fake([refusal(400, "incomplete"), TestResponse(status: 201)])
+        let (result, pauses, _) = try send(try report(attached: [try huge("a.mp4")]), fake)
+        XCTAssertEqual(try result.get().notSent, [])
+        XCTAssertEqual(pauses, [2])
+        XCTAssertEqual(fake.requests.map(\.method), ["POST", "OPTIONS", "PUT", "OPTIONS", "PUT"])
+    }
+
+    func testASmallFileIsNeverAskedEvenOnARetry() throws {
+        let fake = Fake([refusal(400, "incomplete"), refusal(503, "busy"), TestResponse(status: 201)])
+        let (result, _, _) = try send(try report(attached: [try big("a.mp4")]), fake)
+        XCTAssertEqual(try result.get().notSent, [])
+        XCTAssertEqual(fake.requests.map(\.method), ["POST", "PUT", "PUT", "PUT"])
+    }
+
     func testASmallUploadIsNotAskedAbout() throws {
         let fake = Fake([])
         _ = try send(try report(attached: [try big("a.mp4")]), fake)

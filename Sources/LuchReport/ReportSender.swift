@@ -177,6 +177,12 @@ public enum ReportSender {
         private var cancelled = false
         /// The retry's pause under way: Stop ends it at once.
         private var resume: (() -> Void)?
+        /// luch-files answered the pre-check 405 or 501: no more questions in this report.
+        private var noCheck = false
+        private var noPreCheck: Bool {
+            get { lock.lock(); defer { lock.unlock() }; return noCheck }
+            set { lock.lock(); noCheck = newValue; lock.unlock() }
+        }
 
         public init(_ report: ProblemReport.Result, to dsn: DSN, pause: @escaping Pause = Upload.later) {
             self.report = report
@@ -308,14 +314,17 @@ public enum ReportSender {
         }
 
         /// One PUT and its retries; `then` with why it did not go (nil: it went) and whether the rest stay out.
-        private func put(_ f: EventFile, retries: Int, then: @escaping (String?, Bool) -> Void) {
+        /// `ask`: a file over 1 MiB is asked about first (6b), unless the service has no pre-check or the last
+        /// answer was the PUT's own 429 or 503 (its retry goes straight to the PUT).
+        private func put(_ f: EventFile, retries: Int, ask: Bool = true, then: @escaping (String?, Bool) -> Void) {
             guard let url = f.url else { return then("no address", false) }
             var r = URLRequest(url: url)
             r.httpMethod = "PUT"
             r.setValue(String(f.placed.bytes), forHTTPHeaderField: "Content-Length")
             r.setValue(f.file.mime, forHTTPHeaderField: "Content-Type")
             r.setValue(client, forHTTPHeaderField: "User-Agent")
-            let answered: (Data?, URLResponse?, Error?) -> Void = { [self] data, response, error in
+            // `fromPut`: the answer is the PUT's, not the pre-check's.
+            let answered: (Data?, URLResponse?, Error?, Bool) -> Void = { [self] data, response, error, fromPut in
                 let status = error == nil ? (response as? HTTPURLResponse)?.statusCode ?? 0 : 0
                 let json = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
                 let code = json?["error"] as? String
@@ -334,7 +343,7 @@ public enum ReportSender {
                 case let .again(s):
                     wait(Double(s)) { [self] in
                         if stopped { return then("stopped", true) }
-                        put(f, retries: retries + 1, then: then)
+                        put(f, retries: retries + 1, ask: !(fromPut && (status == 429 || status == 503)), then: then)
                     }
                 case let .failed(stopRest):
                     let why = ReportFiles.why(status: status, error: code)
@@ -343,20 +352,27 @@ public enum ReportSender {
                 }
             }
             let putIt = { [self] in
-                if !run({ session.uploadTask(with: r, fromFile: f.file.url, completionHandler: answered) }) {
+                if !run({ session.uploadTask(with: r, fromFile: f.file.url) { answered($0, $1, $2, true) } }) {
                     then("stopped", true)
                 }
             }
-            guard f.placed.bytes > ReportFiles.checkOver,
+            // Only a file over 1 MiB is ever asked about.
+            guard ask, f.placed.bytes > ReportFiles.checkOver, !noPreCheck,
                   let checkURL = URL(string: url.absoluteString + "?size=\(f.placed.bytes)") else { return putIt() }
-            // Asked first (6b): 204 send it, 405 an older service (send it); any other answer is the file's.
+            // Asked first (6b): any 2xx sends it (a proxy may answer OPTIONS itself: never done by that alone); 405
+            // or 501, a service without the pre-check, sends it and asks no more in this report; any other answer
+            // is the file's own.
             var q = URLRequest(url: checkURL)
             q.httpMethod = "OPTIONS"
             q.setValue(client, forHTTPHeaderField: "User-Agent")
-            let checked: (Data?, URLResponse?, Error?) -> Void = { data, response, error in
+            let checked: (Data?, URLResponse?, Error?) -> Void = { [self] data, response, error in
                 let status = error == nil ? (response as? HTTPURLResponse)?.statusCode ?? 0 : 0
-                if status == 204 || status == 405 { return putIt() }
-                answered(data, response, error)
+                if (200..<300).contains(status) { return putIt() }
+                if status == 405 || status == 501 {
+                    noPreCheck = true
+                    return putIt()
+                }
+                answered(data, response, error, false)
             }
             if !run({ session.dataTask(with: q, completionHandler: checked) }) { then("stopped", true) }
         }
