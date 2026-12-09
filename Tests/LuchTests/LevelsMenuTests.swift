@@ -154,6 +154,18 @@ final class LevelsMenuTests: XCTestCase {
         XCTAssertEqual(item.attributedTitle?.string, "Living room TV")
     }
 
+    /// This Mac's own session ended: what it heard of the show goes; the next query tells what is shown now.
+    func testTheShowIsForgottenWhenThisMacsSessionEnds() {
+        let board = LevelsBoard()
+        let item = NSMenuItem(title: "Living room TV", action: nil, keyEquivalent: "")
+        board.show(item, row: "3f2a")
+        board.heardShow("3f2a", .showState(ShowStatePayload(show: Show(kind: "busy"))))
+        XCTAssertEqual(item.attributedTitle?.string, "Living room TV\n▶ busy")
+        board.forgetShow("3f2a")
+        XCTAssertEqual(item.attributedTitle?.string, "Living room TV")
+        XCTAssertNil(board.shows["3f2a"])
+    }
+
     func testTheRowShowsTheLevelsAfterItsName() {
         let base = NSAttributedString(string: "Living room TV")
         XCTAssertEqual(LevelsBoard.title(base, nil).string, "Living room TV")

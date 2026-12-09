@@ -244,7 +244,7 @@ public final class CastSession: @unchecked Sendable {
             onShowing?()
         case let .stop(stop) where stop.reason == "stopped_elsewhere":
             // Another paired device stopped the show (PROTOCOL.md 4o): who, for its person.
-            ended(TVShowing.stoppedElsewhere + (stop.extra["who"]?.string ?? ""))
+            ended(TVShowing.stoppedElsewhere + OneLine.text(stop.extra["who"]?.string ?? "", limit: TVShowing.maxText))
         case let .stop(stop):
             ended(stop.reason ?? "receiver")
         default:
@@ -435,8 +435,8 @@ public final class CastSession: @unchecked Sendable {
         }
         if endedWait { onWait?(.shown) }
         await ctl.send(msg)
-        guard let r = await ctl.waitFor(["media_ready", "photo_ready", "doc_ready", "app_opened", "error"],
-                                        timeout: t == MessageType.media.rawValue ? Self.mediaReadyWait : Self.firstAnswer) else {
+        guard let r = await answer(["media_ready", "photo_ready", "doc_ready", "app_opened"], to: t,
+                                   timeout: t == MessageType.media.rawValue ? Self.mediaReadyWait : Self.firstAnswer) else {
             throw CastError.bad("\(receiver.name) did not answer")
         }
         let kind = Self.kind(of: t)
@@ -449,6 +449,17 @@ public final class CastSession: @unchecked Sendable {
         lock.withLock { shown = kind }
         onShowing?()
         return kind
+    }
+
+    /// The answer to the request `own` sent: one of `types`, or an error for it. An error for something else (a
+    /// media_cmd refused, PROTOCOL.md 4o) is not taken for it.
+    private func answer(_ types: Set<String>, to own: String, timeout: TimeInterval) async -> Message? {
+        let until = Date().addingTimeInterval(timeout)
+        while let m = await ctl.waitFor(types.union(["error"]), timeout: max(0, until.timeIntervalSinceNow)) {
+            if case let .error(e) = m, let about = e.for, about != own { continue }
+            return m
+        }
+        return nil
     }
 
     /// Pointer, ink, blank and page turns (PROTOCOL.md 4h): on this channel, as only the sender of what is shown may
@@ -471,7 +482,7 @@ public final class CastSession: @unchecked Sendable {
     public func sleep() async throws {
         await ctl.drain()
         await ctl.send(.sleep(SleepPayload()))
-        guard let r = await ctl.waitFor(["sleeping", "error"], timeout: 5) else { return } // the TV went with its network
+        guard let r = await answer(["sleeping"], to: "sleep", timeout: 5) else { return } // the TV went with its network
         if case let .error(e) = r {
             switch e.sleep {
             case "off": throw CastError.bad("sleep is off on the receiver: turn on \"Luch\" in its accessibility settings")
@@ -500,7 +511,7 @@ public final class CastSession: @unchecked Sendable {
         }
         await ctl.drain()
         await ctl.send(.volume(m))
-        guard let r = await ctl.waitFor(["volume", "error"], timeout: 3) else { throw CastError.bad("no answer") }
+        guard let r = await answer(["volume"], to: "volume", timeout: 3) else { throw CastError.bad("no answer") }
         if case .error = r { throw CastError.bad("the TV keeps its volume to itself") }
         guard case let .volume(v) = r else { throw CastError.bad("no answer") }
         return v

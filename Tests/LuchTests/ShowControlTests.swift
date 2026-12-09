@@ -50,6 +50,39 @@ final class ShowControlTests: XCTestCase {
         XCTAssertTrue(tls.messages.isEmpty)
     }
 
+    /// TLS failing (here nothing listens on its port) falls back to the plain probe in the time left.
+    func testAPairedTVWhoseTLSFailsIsAskedOnThePlainPort() throws {
+        let (tv, connector, paired) = try pairedTV()
+        let plain = try FakeLevelsTV(welcome: ["t": "welcome", "v": 0, "id": "tv-1", "show": ["kind": "busy"]])
+        defer { plain.close() }
+        let closed = try FakeLevelsTV(welcome: nil)
+        let closedPort = closed.port
+        closed.close()
+        var r = paired
+        r.port = plain.port
+        r.tlsPort = closedPort
+        let w = try XCTUnwrap(try runBlocking { await connector.queryWelcome(r, timeout: 1.5) })
+        XCTAssertEqual((w["show"] as? [String: Any])?["kind"] as? String, "busy")
+        XCTAssertTrue(tv.messages.isEmpty)
+    }
+
+    /// A TLS port that takes the connection and never finishes the handshake: given up in time for the plain probe,
+    /// the whole query within its 1.5 s.
+    func testAHangingTLSPortKeepsTheQueryInItsTime() throws {
+        let (_, connector, paired) = try pairedTV()
+        let plain = try FakeLevelsTV(welcome: ["t": "welcome", "v": 0, "id": "tv-1", "show": ["kind": "busy"]])
+        defer { plain.close() }
+        let silent = try FakeLevelsTV(welcome: nil) // TCP, but no TLS: the handshake never ends
+        defer { silent.close() }
+        var r = paired
+        r.port = plain.port
+        r.tlsPort = silent.port
+        let start = Date()
+        let w = try runBlocking { await connector.queryWelcome(r, timeout: 1.5) }
+        XCTAssertLessThan(Date().timeIntervalSince(start), 1.7)
+        XCTAssertEqual((w?["show"] as? [String: Any])?["kind"] as? String, "busy")
+    }
+
     func testAButtonIsSentOnAQuietControlConnectionOfItsOwn() throws {
         let (tv, connector, r) = try pairedTV()
         tv.show = film
@@ -74,6 +107,7 @@ final class ShowControlTests: XCTestCase {
         }
         XCTAssertEqual(out.refused, "Living room TV cannot do that with this show now")
         XCTAssertEqual(ShowControl.refusal("nothing_shown", tv: "TV"), "Nothing is shown on TV now")
+        XCTAssertEqual(ShowControl.refusal("odd\ncode\u{202E}", tv: "TV"), "TV refused: odd code")
     }
 
     /// Over TLS without a pin the TV would put up a pairing code: a button never connects then.

@@ -69,6 +69,8 @@ final class Caster {
     var onWait: ((Receiver, ScreenWait) -> Void)?
     /// What the TV shows, as a session heard it (PROTOCOL.md 4o): its welcome, then every show_state. Any thread.
     var onShow: ((String, Message) -> Void)?
+    /// This Mac's show there ended: what its session heard of the show is old. Any thread.
+    var onShowEnded: ((String) -> Void)?
     /// Another paired device stopped this Mac's show there: who, in words (Plain.stopped). Any thread.
     var onStoppedElsewhere: ((Receiver, String) -> Void)?
 
@@ -76,8 +78,11 @@ final class Caster {
         switch m {
         case .showState:
             onShow?(r.id, m)
-        case let .stop(s) where s.reason?.hasPrefix(TVShowing.stoppedElsewhere) == true:
-            if let words = Plain.stopped(s.reason ?? "") { onStoppedElsewhere?(r, words) }
+        case let .stop(s):
+            onShowEnded?(r.id)
+            if s.reason?.hasPrefix(TVShowing.stoppedElsewhere) == true, let words = Plain.stopped(s.reason ?? "") {
+                onStoppedElsewhere?(r, words)
+            }
         default:
             break
         }

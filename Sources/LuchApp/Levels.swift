@@ -104,6 +104,13 @@ final class LevelsBoard: @unchecked Sendable {
         setShow(id, show)
     }
 
+    /// This Mac's own session with `id` ended: what it heard there is old; the next query tells what is shown now.
+    func forgetShow(_ id: String) {
+        guard shows.removeValue(forKey: id) != nil else { return }
+        showHeard[id] = nil
+        retitle(id)
+    }
+
     private func retitle(_ id: String) {
         if let row = rows[id] { row.item.attributedTitle = Self.title(row.title, known[id], show: showText(id)) }
     }
@@ -185,7 +192,8 @@ final class LevelsBoard: @unchecked Sendable {
                 DispatchQueue.main.async {
                     guard let self else { return }
                     self.asking.remove(row)
-                    if let welcome {
+                    // A session's word heard since the question went out (it started meanwhile) is newer.
+                    if let welcome, self.showHeard[row].map({ $0 < now }) ?? true {
                         var show = TVShowing()
                         show.apply(welcome: welcome)
                         self.setShow(row, show)

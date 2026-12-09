@@ -792,6 +792,9 @@ public final class GroupSession: @unchecked Sendable {
         case let .mediaKey(key):
             // The TV's remote, for the player on this Mac (PROTOCOL.md 4d).
             MediaKeys.post(key.key ?? "")
+        case let .stop(s) where s.reason == "stopped_elsewhere":
+            // Another paired device stopped the show (PROTOCOL.md 4o): when the last one goes, its person is told who.
+            await left(k, TVShowing.stoppedElsewhere + OneLine.text(s.extra["who"]?.string ?? "", limit: TVShowing.maxText))
         case .stop, .bye:
             await left(k, msg.type)
         default:
@@ -812,7 +815,7 @@ public final class GroupSession: @unchecked Sendable {
         }
         guard wasRunning, present else { return }
         if nowEmpty {
-            await stop(reason: "\(name) stopped")
+            await stop(reason: why.hasPrefix(TVShowing.stoppedElsewhere) ? why : "\(name) stopped")
         } else {
             log("group: \(name) left (\(why))")
         }

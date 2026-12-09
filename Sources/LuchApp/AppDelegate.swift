@@ -206,6 +206,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         caster.onChange = { [weak self] in DispatchQueue.main.async { self?.rebuildMenu() } }
         caster.onWait = { r, w in ScreenNotices.tell(r, w) }
         caster.onShow = { [weak self] id, m in DispatchQueue.main.async { self?.levels.heardShow(id, m) } }
+        caster.onShowEnded = { [weak self] id in DispatchQueue.main.async { self?.levels.forgetShow(id) } }
         caster.onStoppedElsewhere = { [weak self] _, words in
             DispatchQueue.main.async {
                 self?.state = words
@@ -842,6 +843,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                     self.currentReceiver = nil
                 }
                 self.currentReceiverID = nil
+                self.levels.forgetShow(receiver.id)
                 ShownFailure.stopped("session", reason)
                 self.state = Plain.stopped(reason) ?? "Idle"
                 self.statsLine = ""

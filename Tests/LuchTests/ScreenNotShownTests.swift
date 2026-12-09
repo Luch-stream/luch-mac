@@ -177,6 +177,22 @@ final class ScreenNotShownTests: XCTestCase {
         wait("the late photo_ready ends the wait") { session.waiting == nil }
     }
 
+    /// A refused media_cmd's error (PROTOCOL.md 4o: for media_cmd) that comes while a show waits for its answer is
+    /// not that answer: the show's own ready is.
+    func testAnErrorForAnotherRequestIsNotTheShowsAnswer() throws {
+        let tv = HiddenScreenReceiver { _ in
+            [["t": "error", "code": "cannot", "for": "media_cmd"], ["t": "photo_ready"]]
+        }
+        let session = try runBlocking { try await CastSession.open(tv.receiver) }
+        let files = try files()
+        defer { files.stop() }
+        let photo = FileManager.default.temporaryDirectory.appendingPathComponent("luch-\(UUID().uuidString).jpg")
+        FileManager.default.createFile(atPath: photo.path, contents: Data([0xff, 0xd8, 0xff, 0xd9]))
+        let kind = try runBlocking { try await session.cast([photo.path], options: CastOptions(json: [:]), server: files) }
+        XCTAssertEqual(kind, "photo")
+        XCTAssertNil(session.waiting)
+    }
+
     /// Another show sent while one waits for the TV's screen ends that wait: its note goes and the waiting state is
     /// no longer said, though the new one's ready finds no wait to end.
     func testANewShowEndsTheWaitOfTheOneBefore() throws {

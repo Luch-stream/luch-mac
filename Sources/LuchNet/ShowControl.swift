@@ -7,36 +7,63 @@ import Foundation
 import LuchProto
 
 extension Connector {
+    /// What the plain probe needs at least, of the query's time: TLS is given up this much before the end, so that a
+    /// TV whose TLS port does not answer is still asked on its plain port.
+    static let plainShare: TimeInterval = 0.5
+
     /// The welcome of the short query of `r` (PROTOCOL.md 4e), in `timeout` all told: the probe hello over TLS with
-    /// the pin when this Mac is paired with it and it offers TLS, else on the plain port. Nil when it did not answer.
+    /// the pin when this Mac is paired with it and it offers TLS, else, or when that fails (no answer, another
+    /// certificate), on the plain port in the time left (whose welcome tells only busy or none). Nil when it did not
+    /// answer.
     public func queryWelcome(_ r: Receiver, timeout: TimeInterval) async -> [String: Any]? {
+        let start = Date()
+        if r.tlsPort > 0, let pinned = Pins.fingerprint(r.id, dir: dir), let cert = try? certificate(),
+           let w = await tlsWelcome(r, me: cert, pinned: pinned, within: max(0.1, timeout - Self.plainShare)) {
+            return w
+        }
+        let left = timeout - Date().timeIntervalSince(start)
+        guard left > 0.05 else { return nil }
         let me = senderIdentity()
-        guard r.tlsPort > 0, let pinned = Pins.fingerprint(r.id, dir: dir), let cert = try? certificate() else {
-            // Blocking sockets: on a thread of their own, never the Swift concurrency pool.
-            return await withCheckedContinuation { done in
-                DispatchQueue.global(qos: .userInitiated).async {
-                    guard let ip = parseIPv4(r.address) else { return done.resume(returning: nil) }
-                    let ifindex = r.interfaceIndex != 0 ? r.interfaceIndex : interfaceFor(ip)?.index ?? 0
-                    let w = probe(ip, r.port, ifindex: ifindex, me: ProbeIdentity(id: me.id, name: me.name),
-                                  connectTimeout: timeout, welcomeTimeout: timeout, within: timeout)
-                    done.resume(returning: w?["t"] as? String == "welcome" ? w : nil)
-                }
+        // Blocking sockets: on a thread of their own, never the Swift concurrency pool.
+        return await withCheckedContinuation { done in
+            DispatchQueue.global(qos: .userInitiated).async {
+                guard let ip = parseIPv4(r.address) else { return done.resume(returning: nil) }
+                let ifindex = r.interfaceIndex != 0 ? r.interfaceIndex : interfaceFor(ip)?.index ?? 0
+                let w = probe(ip, r.port, ifindex: ifindex, me: ProbeIdentity(id: me.id, name: me.name),
+                              connectTimeout: left, welcomeTimeout: left, within: left)
+                done.resume(returning: w?["t"] as? String == "welcome" ? w : nil)
             }
         }
-        let start = Date()
-        guard let (ctl, _) = try? await AsyncControlChannel.openTLS(ip: r.address, port: r.tlsPort,
-                                                                    interfaceIndex: r.interfaceIndex, me: cert,
-                                                                    pinned: pinned, timeout: timeout) else { return nil }
-        let left = timeout - Date().timeIntervalSince(start)
-        var welcome: Message?
-        if left > 0 {
-            // A probe hello: the TV shows nothing, keeps nothing and runs no bench.
-            await ctl.send(.hello(HelloPayload(app: Proto.app, id: me.id, name: me.name, probe: true, v: 1, want: [])))
-            welcome = await ctl.waitFor("welcome", timeout: left)
+    }
+
+    /// The probe over TLS with the pin, given up after exactly `budget` seconds (TLS's own timeouts are longer and
+    /// whole seconds): a connection that comes later is closed at once.
+    private func tlsWelcome(_ r: Receiver, me: SenderCertificate, pinned: Fingerprint,
+                            within budget: TimeInterval) async -> [String: Any]? {
+        let deadline = Date().addingTimeInterval(budget)
+        let answer = OneAnswer()
+        return await withCheckedContinuation { done in
+            answer.set(done)
+            DispatchQueue.global().asyncAfter(deadline: .now() + budget) { answer.give(nil) }
+            Task {
+                guard let (ctl, _) = try? await AsyncControlChannel.openTLS(ip: r.address, port: r.tlsPort,
+                                                                            interfaceIndex: r.interfaceIndex, me: me,
+                                                                            pinned: pinned, timeout: budget) else {
+                    return answer.give(nil)
+                }
+                var welcome: Message?
+                if !answer.given {
+                    // A probe hello: the TV shows nothing, keeps nothing and runs no bench.
+                    let me = senderIdentity()
+                    await ctl.send(.hello(HelloPayload(app: Proto.app, id: me.id, name: me.name, probe: true, v: 1,
+                                                       want: [])))
+                    welcome = await ctl.waitFor("welcome", timeout: max(0, deadline.timeIntervalSinceNow))
+                    await ctl.bye()
+                }
+                await ctl.closeChannel("query done")
+                answer.give(welcome.map { $0.dictionary.jsonObject })
+            }
         }
-        await ctl.bye()
-        await ctl.closeChannel("query done")
-        return welcome.map { $0.dictionary.jsonObject }
     }
 
     /// The same, blocking: for a caller on a dispatch thread of its own (the menu's questions).
@@ -90,6 +117,7 @@ public enum ShowControl {
             if case .showState = m { out.show = m }
         }
         await ctl.bye()
+        await ctl.closeChannel("command sent")
         return out
     }
 
@@ -99,7 +127,35 @@ public enum ShowControl {
         case "not_allowed": return "Only a paired device controls another's show on \(tv)"
         case "nothing_shown": return "Nothing is shown on \(tv) now"
         case "cannot": return "\(tv) cannot do that with this show now"
-        default: return "\(tv) refused: \(code ?? "error")"
+        // The TV's own word, kept to one short line.
+        default: return "\(tv) refused: \(OneLine.text(code ?? "error", limit: 40))"
         }
+    }
+}
+
+/// The query's one answer: the first of the welcome and the deadline; the other is dropped.
+/// `@unchecked Sendable`: everything is under `lock`.
+private final class OneAnswer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var done: CheckedContinuation<[String: Any]?, Never>?
+    private var isGiven = false
+
+    func set(_ c: CheckedContinuation<[String: Any]?, Never>) {
+        lock.lock()
+        done = c
+        lock.unlock()
+    }
+
+    var given: Bool { lock.withLock { isGiven } }
+
+    func give(_ w: [String: Any]?) {
+        nonisolated(unsafe) let w = w
+        let c: CheckedContinuation<[String: Any]?, Never>? = lock.withLock {
+            guard !isGiven else { return nil }
+            isGiven = true
+            defer { done = nil }
+            return done
+        }
+        c?.resume(returning: w)
     }
 }

@@ -866,7 +866,7 @@ public final class Engine: @unchecked Sendable {
             await stop(reason: "screen_not_shown")
         case let .stop(s) where s.reason == "stopped_elsewhere":
             // Another paired device stopped this show (PROTOCOL.md 4o): its person is told who.
-            let who = s.extra["who"]?.string ?? ""
+            let who = OneLine.text(s.extra["who"]?.string ?? "", limit: TVShowing.maxText)
             log("<- stop: stopped_elsewhere by \(who)")
             await stop(reason: Plain.stoppedElsewhere + who)
         case .stop, .bye:
