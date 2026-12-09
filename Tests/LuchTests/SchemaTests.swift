@@ -10,7 +10,8 @@ import LuchReceive
 import XCTest
 
 final class SchemaTests: XCTestCase {
-    private static let messages = ["welcome", "hello", "display", "start", "error", "show_state", "media_cmd"]
+    private static let messages = ["welcome", "hello", "display", "start", "error", "screen_request", "screen_answer",
+                                   "report_started", "show_state", "media_cmd"]
 
     private func files(_ kind: String, _ message: String) throws -> [(String, JSONValue)] {
         let dir = SchemaValidator.protocolDir.appendingPathComponent(kind).appendingPathComponent(message)
@@ -67,6 +68,9 @@ final class SchemaTests: XCTestCase {
                 case let .welcome(w): left = Self.leftOver(w)
                 case let .hello(h): left = h.extra.keys.sorted()
                 case let .display(d): left = d.extra.keys.sorted()
+                case let .screenRequest(r): left = r.extra.keys.sorted()
+                case let .screenAnswer(a): left = a.extra.keys.sorted()
+                case let .reportStarted(r): left = r.extra.keys.sorted()
                 case let .error(e): left = e.extra.keys.sorted() + (e.format?.extra.keys.map { "format.\($0)" } ?? [])
                 case let .showState(s): left = s.extra.keys.sorted() + (s.show.map(Self.leftOver) ?? [])
                 case let .mediaCmd(c): left = c.extra.keys.sorted()

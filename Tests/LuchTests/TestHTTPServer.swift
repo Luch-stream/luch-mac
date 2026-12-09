@@ -12,6 +12,7 @@ struct TestRequest {
 }
 
 struct TestResponse {
+    /// Below 0: no answer, the connection is closed.
     var status: Int
     var headers: [(String, String)] = []
     var body = Data()
@@ -79,6 +80,8 @@ final class TestHTTPServer {
             let body = carry.prefix(len)
             carry.removeFirst(len)
             let r = handler(TestRequest(method: first.first ?? "", path: first.count > 1 ? first[1] : "/", headers: headers, body: Data(body)))
+            // A status below 0: the connection drops with no answer (a network error to the client).
+            if r.status < 0 { return }
             var out = "HTTP/1.1 \(r.status) X\r\n"
             for (k, v) in r.headers { out += "\(k): \(v)\r\n" }
             out += "Content-Length: \(r.body.count)\r\n\r\n"

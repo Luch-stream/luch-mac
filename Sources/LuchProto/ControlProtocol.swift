@@ -51,8 +51,11 @@ public enum MessageType: String, Codable, Sendable, CaseIterable {
     case probe = "probe"
     case probeDone = "probe_done"
     case ready = "ready"
+    case reportStarted = "report_started"
     case reports = "reports"
     case reportsTaken = "reports_taken"
+    case screenAnswer = "screen_answer"
+    case screenRequest = "screen_request"
     case senderStats = "sender_stats"
     case showState = "show_state"
     case sleep = "sleep"
@@ -1415,8 +1418,11 @@ public enum Message: Codable, Sendable, Equatable {
     case probe(ProbePayload)
     case probeDone(ProbeDonePayload)
     case ready(ReadyPayload)
+    case reportStarted(ReportStartedPayload)
     case reports(ReportsPayload)
     case reportsTaken(ReportsTakenPayload)
+    case screenAnswer(ScreenAnswerPayload)
+    case screenRequest(ScreenRequestPayload)
     case senderStats(SenderStatsPayload)
     case showState(ShowStatePayload)
     case sleep(SleepPayload)
@@ -1474,8 +1480,11 @@ public enum Message: Codable, Sendable, Equatable {
         case .probe: return "probe"
         case .probeDone: return "probe_done"
         case .ready: return "ready"
+        case .reportStarted: return "report_started"
         case .reports: return "reports"
         case .reportsTaken: return "reports_taken"
+        case .screenAnswer: return "screen_answer"
+        case .screenRequest: return "screen_request"
         case .senderStats: return "sender_stats"
         case .showState: return "show_state"
         case .sleep: return "sleep"
@@ -1538,8 +1547,11 @@ public enum Message: Codable, Sendable, Equatable {
         case "probe": self = .probe(try ProbePayload(from: decoder))
         case "probe_done": self = .probeDone(try ProbeDonePayload(from: decoder))
         case "ready": self = .ready(try ReadyPayload(from: decoder))
+        case "report_started": self = .reportStarted(try ReportStartedPayload(from: decoder))
         case "reports": self = .reports(try ReportsPayload(from: decoder))
         case "reports_taken": self = .reportsTaken(try ReportsTakenPayload(from: decoder))
+        case "screen_answer": self = .screenAnswer(try ScreenAnswerPayload(from: decoder))
+        case "screen_request": self = .screenRequest(try ScreenRequestPayload(from: decoder))
         case "sender_stats": self = .senderStats(try SenderStatsPayload(from: decoder))
         case "show_state": self = .showState(try ShowStatePayload(from: decoder))
         case "sleep": self = .sleep(try SleepPayload(from: decoder))
@@ -1606,8 +1618,11 @@ public enum Message: Codable, Sendable, Equatable {
         case let .probe(p): fields = p.dictionary
         case let .probeDone(p): fields = p.dictionary
         case let .ready(p): fields = p.dictionary
+        case let .reportStarted(p): fields = p.dictionary
         case let .reports(p): fields = p.dictionary
         case let .reportsTaken(p): fields = p.dictionary
+        case let .screenAnswer(p): fields = p.dictionary
+        case let .screenRequest(p): fields = p.dictionary
         case let .senderStats(p): fields = p.dictionary
         case let .showState(p): fields = p.dictionary
         case let .sleep(p): fields = p.dictionary
@@ -3344,6 +3359,43 @@ public struct ReadyPayload: Codable, Sendable, Equatable {
         try c.encode(dictionary)
     }
 }
+/// `report_started` (protocol/schema/report_started.json).
+public struct ReportStartedPayload: Codable, Sendable, Equatable {
+    /// Unknown keys the peer sent, kept for a round trip.
+    public var extra: [String: JSONValue] = [:]
+    public var app: String?
+    public var id: String?
+    public var name: String?
+    public var report: String?
+    public init(app: String? = nil, id: String? = nil, name: String? = nil, report: String? = nil) {
+        self.app = app
+        self.id = id
+        self.name = name
+        self.report = report
+    }
+    private static let known: Set<String> = ["app", "id", "name", "report"]
+    public var dictionary: [String: JSONValue] {
+        var d = extra
+        if let v = app { d["app"] = .string(v) }
+        if let v = id { d["id"] = .string(v) }
+        if let v = name { d["name"] = .string(v) }
+        if let v = report { d["report"] = .string(v) }
+        return d
+    }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        let d = try c.decode([String: JSONValue].self)
+        extra = d.filter { !Self.known.contains($0.key) && $0.key != "t" }
+        self.app = d["app"]?.decode(String.self)
+        self.id = d["id"]?.decode(String.self)
+        self.name = d["name"]?.decode(String.self)
+        self.report = d["report"]?.decode(String.self)
+    }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(dictionary)
+    }
+}
 /// `reports`.
 public struct ReportsPayload: Codable, Sendable, Equatable {
     /// Unknown keys the peer sent, kept for a round trip.
@@ -3489,6 +3541,80 @@ public struct ReportsTakenPayload: Codable, Sendable, Equatable {
         self.ids = d["ids"]?.decode([String].self)
     }
 
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(dictionary)
+    }
+}
+/// `screen_answer` (protocol/schema/screen_answer.json).
+public struct ScreenAnswerPayload: Codable, Sendable, Equatable {
+    /// Unknown keys the peer sent, kept for a round trip.
+    public var extra: [String: JSONValue] = [:]
+    public var answer: String?
+    public var detail: String?
+    public var reason: String?
+    public var remembered: Bool?
+    public var retry_s: Int?
+    public init(answer: String? = nil, detail: String? = nil, reason: String? = nil, remembered: Bool? = nil, retry_s: Int? = nil) {
+        self.answer = answer
+        self.detail = detail
+        self.reason = reason
+        self.remembered = remembered
+        self.retry_s = retry_s
+    }
+    private static let known: Set<String> = ["answer", "detail", "reason", "remembered", "retry_s"]
+    public var dictionary: [String: JSONValue] {
+        var d = extra
+        if let v = answer { d["answer"] = .string(v) }
+        if let v = detail { d["detail"] = .string(v) }
+        if let v = reason { d["reason"] = .string(v) }
+        if let v = remembered { d["remembered"] = .bool(v) }
+        if let v = retry_s { d["retry_s"] = .int(v) }
+        return d
+    }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        let d = try c.decode([String: JSONValue].self)
+        extra = d.filter { !Self.known.contains($0.key) && $0.key != "t" }
+        self.answer = d["answer"]?.decode(String.self)
+        self.detail = d["detail"]?.decode(String.self)
+        self.reason = d["reason"]?.decode(String.self)
+        self.remembered = d["remembered"]?.decode(Bool.self)
+        self.retry_s = d["retry_s"]?.decode(Int.self)
+    }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(dictionary)
+    }
+}
+/// `screen_request` (protocol/schema/screen_request.json).
+public struct ScreenRequestPayload: Codable, Sendable, Equatable {
+    /// Unknown keys the peer sent, kept for a round trip.
+    public var extra: [String: JSONValue] = [:]
+    public var app: String?
+    public var id: String?
+    public var name: String?
+    public init(app: String? = nil, id: String? = nil, name: String? = nil) {
+        self.app = app
+        self.id = id
+        self.name = name
+    }
+    private static let known: Set<String> = ["app", "id", "name"]
+    public var dictionary: [String: JSONValue] {
+        var d = extra
+        if let v = app { d["app"] = .string(v) }
+        if let v = id { d["id"] = .string(v) }
+        if let v = name { d["name"] = .string(v) }
+        return d
+    }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        let d = try c.decode([String: JSONValue].self)
+        extra = d.filter { !Self.known.contains($0.key) && $0.key != "t" }
+        self.app = d["app"]?.decode(String.self)
+        self.id = d["id"]?.decode(String.self)
+        self.name = d["name"]?.decode(String.self)
+    }
     public func encode(to encoder: Encoder) throws {
         var c = encoder.singleValueContainer()
         try c.encode(dictionary)

@@ -141,13 +141,16 @@ public final class Discovery {
         process(ref)
     }
 
-    public func publish(name: String, id: String) {
-        var txt: [UInt8] = []
-        for entry in ["v=\(Proto.version)", "id=\(id)", "name=\(name)"] {
-            let bytes = Array(entry.utf8)
-            txt.append(UInt8(bytes.count))
-            txt.append(contentsOf: bytes)
-        }
+    /// The TXT entries of this sender's announcement (PROTOCOL.md 1a).
+    public static func senderTXT(name: String, id: String, ask: UInt16?) -> [String] {
+        // The ask port takes only report_started (6d): a TV does not list this Mac for its screen (4n).
+        ["v=\(Proto.version)", "id=\(id)", "name=\(name)"] + (ask.map { ["ask=\($0)", "asks=report"] } ?? [])
+    }
+
+    /// `ask`: the ask port (PROTOCOL.md 4n, AskPort), said as `ask=<port>` and `asks=report` when there is one.
+    public func publish(name: String, id: String, ask: UInt16? = nil) {
+        let txt = Self.txtRecord(Self.senderTXT(name: name, id: id, ask: ask))
+        announced = (name, id)
         let ctx = Unmanaged.passUnretained(self).toOpaque()
         let err = txt.withUnsafeBufferPointer { buf in
             DNSServiceRegister(&registerRef, 0, 0, name, Proto.senderType, nil, nil,
@@ -160,6 +163,32 @@ public final class Discovery {
         }
         if let ref = registerRef { process(ref) }
         log("bonjour: published \(Proto.senderType) as \"\(name)\"")
+    }
+
+    /// What `publish` announced: the TXT changes (`setAsk`) keep its name and id.
+    private var announced: (name: String, id: String)?
+
+    static func txtRecord(_ entries: [String]) -> [UInt8] {
+        var txt: [UInt8] = []
+        for entry in entries {
+            let bytes = Array(entry.utf8.prefix(255))
+            txt.append(UInt8(bytes.count))
+            txt.append(contentsOf: bytes)
+        }
+        return txt
+    }
+
+    /// The announcement's TXT says this ask port now, or none (nil): the ask port opened late, failed or reopened.
+    public func setAsk(_ ask: UInt16?) {
+        queue.async { [self] in
+            guard let ref = registerRef, let p = announced else { return }
+            let txt = Self.txtRecord(Self.senderTXT(name: p.name, id: p.id, ask: ask))
+            let err = txt.withUnsafeBufferPointer {
+                DNSServiceUpdateRecord(ref, nil, 0, UInt16($0.count), $0.baseAddress, 0)
+            }
+            log(err == kDNSServiceErr_NoError ? "bonjour: ask port \(ask.map(String.init) ?? "none") announced"
+                : "bonjour: the TXT did not change: \(err)")
+        }
     }
 
     /// The reference's results are handled on `queue` for as long as it lives.

@@ -222,7 +222,8 @@ DECODE_TYPE.update(DEC_REF)
 
 SCHEMA_DIR = "protocol/schema"
 # Messages whose fields and types come from protocol/schema.
-SCHEMA_MESSAGES = ["welcome", "hello", "display", "error", "start", "show_state", "media_cmd"]
+SCHEMA_MESSAGES = ["welcome", "hello", "display", "error", "start", "screen_request", "screen_answer", "report_started",
+                   "show_state", "media_cmd"]
 # The Swift name of each object the schemas name (their `title`): the names this model had before the schemas.
 SWIFT_TYPES = {
     "Hardware": "Hardware", "Display": "HardwareDisplay", "Device": "HardwareDevice", "VideoDecoder": "VideoDecoder",
