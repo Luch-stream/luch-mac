@@ -73,6 +73,9 @@ public final class AskPort: @unchecked Sendable {
     private let queue = DispatchQueue(label: "luch.ask")
     private let lock = NSLock()
     private var open: [String: Int] = [:]
+    private let failedBox = Box(false)
+    /// The listener failed (then onFailed was or will be called): a port that failed is not announced.
+    public var failed: Bool { failedBox.value }
     /// When the last "not paired" line was logged: one a minute at most.
     private var strangerLogged: Date?
 
@@ -115,14 +118,18 @@ public final class AskPort: @unchecked Sendable {
         port = listener.port?.rawValue ?? 0
         owner.port = self
         // After it was up: a failure (the interface gone, the port taken away) is told once.
-        let failed = Box(false)
-        listener.stateUpdateHandler = { state in
+        let failed = self.failedBox
+        let onState: @Sendable (NWListener.State) -> Void = { state in
             guard case let .failed(e) = state, !failed.value else { return }
             failed.value = true
             owner.port?.say("ask: the port failed: \(e)")
             owner.port?.listener.cancel()
             owner.port?.onFailed()
         }
+        listener.stateUpdateHandler = onState
+        // A failure between ready and this handler went to start's handler: look at the state once more.
+        let l = listener
+        queue.async { onState(l.state) }
         say("ask: listening on \(port)")
     }
 
@@ -236,8 +243,13 @@ public final class AskPort: @unchecked Sendable {
     /// report_started as the schema has it (ReportStartedPayload, protocol/schema/report_started.json): its fields
     /// and no other, an id of 1 to 64 characters, a name of 1 to 200, a report id.
     static func reportStarted(_ line: Data) -> ReportStartedPayload? {
+        // app, when there, is a string: the decoder reads any other kind as absent.
+        if let m = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any], let app = m["app"],
+           !(app is String) { return nil }
+        // The schema's lengths count code points.
         guard case let .reportStarted(p)? = try? JSONDecoder().decode(Message.self, from: line), p.extra.isEmpty,
-              let id = p.id, (1...64).contains(id.count), let name = p.name, (1...200).contains(name.count),
+              let id = p.id, (1...64).contains(id.unicodeScalars.count), let name = p.name,
+              (1...200).contains(name.unicodeScalars.count),
               let report = p.report, isReportID(report) else { return nil }
         return p
     }
@@ -263,7 +275,9 @@ public final class AskPort: @unchecked Sendable {
             say("ask: \(Self.logged(id)) started report \(report.prefix(8))")
             // The name it was paired under, else the one it says, cleaned.
             let pinnedName = (Pins.all(dir: pins)[id]?["name"] as? String).map(Self.cleanName) ?? ""
-            onReportStarted(ReportStarted(id: id, name: pinnedName.isEmpty ? Self.cleanName(p.name ?? "") : pinnedName,
+            let said = Self.cleanName(p.name ?? "")
+            let shown = !pinnedName.isEmpty ? pinnedName : !said.isEmpty ? said : "TV"
+            onReportStarted(ReportStarted(id: id, name: shown,
                                           report: report, app: p.app ?? ""))
         case "screen_request":
             // 4n: a certificate not pinned under the request's id is not_paired, shown nothing and kept nothing.

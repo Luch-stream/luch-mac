@@ -182,7 +182,26 @@ final class AskPortTests: XCTestCase {
         _ = try ask(started(r1).merging(["extra": 1]) { $1 })
         _ = try ask(started(String(format: "%032x", 2)).merging(["name": String(repeating: "n", count: 201)]) { $1 })
         _ = try ask(started(String(format: "%032x", 3), id: long))
+        _ = try ask(started(String(format: "%032x", 4)).merging(["app": 5]) { $1 })
+        _ = try ask(started(String(format: "%032x", 5)).merging(["app": ["x": 1]]) { $1 })
         XCTAssertEqual(taken.count, 0)
+    }
+
+    /// The schema's lengths are code points: 200 of them taken, even when they make fewer characters.
+    func testANamesLengthIsItsCodePoints() throws {
+        try pin("tv-1", tv.fp)
+        let e = "e\u{301}"  // two code points, one character
+        _ = try ask(started(r1).merging(["name": String(repeating: e, count: 101)]) { $1 })
+        XCTAssertEqual(taken.count, 0, "202 code points")
+        _ = try ask(started(String(format: "%032x", 2)).merging(["name": String(repeating: e, count: 100)]) { $1 })
+        XCTAssertEqual(taken.count, 1, "200 code points")
+    }
+
+    /// A name that cleans to nothing, with none stored at pairing, is shown as TV.
+    func testANameOfNothingButControlsIsShownAsTV() throws {
+        try pin("tv-1", tv.fp, name: "\u{200B}")
+        _ = try ask(started(r1).merging(["name": "\u{202E}\u{200B}\u{0007}"]) { $1 })
+        XCTAssertEqual(taken.first?.name, "TV")
     }
 
     /// A line longer than 64 KiB ends the connection, nothing taken.

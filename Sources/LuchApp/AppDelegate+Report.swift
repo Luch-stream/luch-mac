@@ -114,6 +114,8 @@ extension AppDelegate {
             }
             DispatchQueue.main.async {
                 guard let self else { return }
+                // A port that failed before this is not announced: its onFailed, run or queued, reopens it.
+                if let port, port.failed { return port.stop() }
                 self.askPort = port
                 if let port { return self.discovery.setAsk(port.port) }
                 self.askPortGone(tries: tries + 1)
