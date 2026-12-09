@@ -394,8 +394,12 @@ public enum CastV2 {
             let p = Player(ch: ch, transport: l.transport, appSession: l.appSession, volume: l.volume, session: s)
             s.noteVolume(p.volumeNow)
             if let why = p.status(first) {
-                // Over before it began (a picture shown and done, an error): the session ends with this.
+                // Over before it began (a picture shown and done, an error): the session ends with this. A live
+                // stream that did not play leaves no receiver app behind.
                 s.finish(why)
+                if stopOnFail, let id = ch.request(platform, nsReceiver, ["type": "STOP", "sessionId": l.appSession]) {
+                    _ = try? ch.answer(id, within: 2)
+                }
                 ch.stream.close()
             } else {
                 Thread.detachNewThread { p.run() }

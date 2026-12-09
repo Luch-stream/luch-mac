@@ -421,20 +421,45 @@ public final class FileServer {
         if req.origin { head += "Access-Control-Allow-Origin: *\r\n" }
         head += "\r\n"
         guard write(fd, Data(head.utf8)), !req.head else { return }
-        // A TV that stops reading must not hold this thread for ever: a write waits a few seconds at most.
+        // A write wakes every few seconds to see whether the stream ended: a paused speaker that stops reading keeps
+        // its fetch (what it misses is dropped from its queue) until the stream ends or a minute without a byte.
         var wait = timeval(tv_sec: 5, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &wait, socklen_t(MemoryLayout<timeval>.size))
         let l = feed.listen()
         defer { l.close() }
-        if !l.head.isEmpty, !write(fd, l.head) { return }
+        if !l.head.isEmpty, !liveWrite(fd, l.head, l) { return }
         while true {
             let (piece, timedOut) = l.next(within: 5)
             if l.isClosed { return }
             if let piece {
-                if !write(fd, piece) { return }
+                if !liveWrite(fd, piece, l) { return }
             } else if !timedOut {
                 return
             }
+        }
+    }
+
+    /// How long a live fetch may take no bytes before it is let go.
+    static let liveStall: Double = 60
+
+    /// Writes all of `data` to a live fetch: through send timeouts while `l` is open, up to `liveStall` without
+    /// progress; false when the fetch went away, the stream ended, or it stalled that long.
+    static func liveWrite(_ fd: Int32, _ data: Data, _ l: LiveListener) -> Bool {
+        data.withUnsafeBytes { (p: UnsafeRawBufferPointer) -> Bool in
+            var off = 0
+            var progress = Date()
+            while off < p.count {
+                let n = Darwin.send(fd, p.baseAddress!.advanced(by: off), p.count - off, 0)
+                if n > 0 {
+                    off += n
+                    progress = Date()
+                    continue
+                }
+                if n < 0 && errno == EINTR { continue }
+                guard n < 0, errno == EAGAIN || errno == EWOULDBLOCK, !l.isClosed,
+                      Date().timeIntervalSince(progress) < liveStall else { return false }
+            }
+            return true
         }
     }
 

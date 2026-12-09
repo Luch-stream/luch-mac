@@ -95,7 +95,8 @@ Rows under **Speakers**, after the TVs (`LiveSound.swift`, as luchd's `tv/live.r
   Cast or DLNA TV's while it plays this Mac's sound. The menu shows the level and mute last set from here.
 - A DLNA speaker's row offers sound files only (Play Sound File…), no links. A Cast speaker once fallen back goes
   straight to the stream after that. A live link outlives other sessions ending at the same address (`forget`);
-  a TV that stops reading is let go after 5 s (`SO_SNDTIMEO`). A failed or stopped live LOAD stops the receiver app.
+  a speaker that stops reading (paused) keeps its fetch, losing what it missed, until the stream ends or a minute
+  passes without a byte taken. A failed or stopped live LOAD stops the receiver app.
 - The local API's `receivers` says `screen: false`, `sound_ms` (300 or 3000) and `group: true` for a Cast group.
 - Several speakers at once: each row is its own session (one sound session at a time in the app, as mirroring); one
   stream to several DLNA renderers in step is not possible over plain UPnP AV (no shared clock). A Cast speaker

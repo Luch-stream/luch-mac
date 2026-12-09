@@ -97,6 +97,11 @@ final class SpeakerTests: XCTestCase {
             XCTAssertTrue(LiveSound.castStreamingMissing(e), e.localizedDescription)
         }
         XCTAssertFalse(LiveSound.castStreamingMissing(TVError("anything", code: "CANCELLED")))
+        let refused = CastOffer.answer(["type": "ANSWER", "seqNum": 3, "result": "error",
+                                        "error": ["description": "No supported streams"]], seq: 3)
+        guard case .failure(let e)? = refused else { return XCTFail("not a refusal") }
+        XCTAssertEqual(e.code, "NO_SOUND")
+        XCTAssertTrue(LiveSound.castStreamingMissing(e))
         XCTAssertTrue(LiveSound.castStreamingMissing(TVError("anything", code: "NO_SOUND")))
     }
 
@@ -351,6 +356,7 @@ final class SpeakerTests: XCTestCase {
         link.onEnd = { ended = $0 }
         XCTAssertThrowsError(try link.play())
         XCTAssertNil(ended, "play() tells it, not onEnd")
+        XCTAssertNil(fake.with { $0.app }, "the receiver app was left launched")
         XCTAssertEqual(srv.sharedCount, 0)
     }
 

@@ -33,6 +33,37 @@ final class TVMirroring: @unchecked Sendable {
     /// Told when a row starts and stops playing this Mac's sound (its own volume is set then: TVs.playsSound).
     var soundRow: ((String, Bool) -> Void)?
     private var soundOnly = false
+    /// A speaker being told to play (LiveSoundLink.play in flight): Stop stops it too, so it does not start after.
+    private let inFlight = InFlight()
+
+    final class InFlight: @unchecked Sendable {
+        private let lock = NSLock()
+        private var link: LiveSoundLink?
+        /// Stops so far: a start that sees more than when it began was stopped.
+        private var stops = 0
+
+        var count: Int { lock.withLock { stops } }
+
+        /// Notes `l` as being told to play; false when a stop came since `since`.
+        func begin(_ l: LiveSoundLink, since: Int) -> Bool {
+            lock.withLock {
+                guard stops == since else { return false }
+                link = l
+                return true
+            }
+        }
+
+        func end() { lock.withLock { link = nil } }
+
+        /// A stop: the link in flight, if any, to be stopped.
+        func stop() -> LiveSoundLink? {
+            lock.withLock {
+                stops += 1
+                defer { link = nil }
+                return link
+            }
+        }
+    }
 
     var active: Bool { row != nil }
 
@@ -84,6 +115,7 @@ final class TVMirroring: @unchecked Sendable {
         let mine = generation
         self.row = row
         self.soundOnly = soundOnly
+        let stopsAtStart = inFlight.count
         if soundOnly { soundRow?(row, true) }
         kind = device.kind
         name = device.name
@@ -94,7 +126,7 @@ final class TVMirroring: @unchecked Sendable {
                                  wide: device.kind == .cast)
         let delay = CastMirror.startDelay(preferred: Self.castDelayMs)
         let say = { (s: MirrorStep) in DispatchQueue.main.async { step(s.say(device.name)) } }
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        DispatchQueue.global(qos: .userInitiated).async { [weak self, inFlight] in
             do {
                 let link: MirrorLink
                 // A speaker that only fetches: this Mac's sound as a live stream (LiveSound).
@@ -153,7 +185,10 @@ final class TVMirroring: @unchecked Sendable {
                 try runBlocking { try await mirror.start(display: soundOnly ? nil : display) }
                 // The speaker is told to play once the sound runs (a Chromecast answers the LOAD once it has some).
                 if let l = link as? LiveSoundLink {
+                    let going = inFlight.begin(l, since: stopsAtStart)
+                    defer { inFlight.end() }
                     do {
+                        if !going { l.stop() }
                         try l.play()
                     } catch {
                         try? runBlocking { await mirror.stop() }
@@ -221,6 +256,10 @@ final class TVMirroring: @unchecked Sendable {
     /// Ends it from this side (the TV goes back to what it showed).
     func stop() {
         guard active else { return }
+        // A speaker still being told to play: stopped now, play() sees it and stops the speaker again.
+        if let l = inFlight.stop() {
+            DispatchQueue.global(qos: .userInitiated).async { l.stop() }
+        }
         generation += 1
         let s = session
         finish()
