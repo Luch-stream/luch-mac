@@ -13,13 +13,15 @@ public enum CastDNS {
     /// `ca` bit: the device shows video (speakers and speaker groups do not).
     static let videoOut = 1
 
-    /// A Chromecast from its resolved address, port and TXT; nil for one without an id or without a screen.
+    /// A Chromecast from its resolved address, port and TXT; nil for one without an id. One without a screen (a
+    /// speaker, or a speaker group: model "Google Cast Group") takes this Mac's sound only.
     public static func device(address: String, port: UInt16, txt: [String: String], instance: String = "") -> Device? {
         guard let id = txt["id"], !id.isEmpty else { return nil }
         let ca = txt["ca"].flatMap { Int($0) } ?? videoOut
-        guard ca & videoOut != 0 else { return nil }
-        return Device(id: "cast:\(id)", kind: .cast, name: txt["fn"] ?? "Chromecast", model: txt["md"] ?? "",
-                      address: address, port: port, control: .cast)
+        var d = Device(id: "cast:\(id)", kind: .cast, name: txt["fn"] ?? "Chromecast", model: txt["md"] ?? "",
+                       address: address, port: port, control: .cast)
+        d.screen = ca & videoOut != 0
+        return d
     }
 
     public static func txtMap(_ txt: UnsafeRawPointer?, length: UInt16) -> [String: String] {

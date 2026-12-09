@@ -91,7 +91,13 @@ public final class TVs {
     /// Notes a device; true when it is new or changed.
     @discardableResult
     public func saw(_ d: Device) -> Bool {
+        var d = d
         lock.lock()
+        // A renderer that did not answer GetProtocolInfo this time keeps what it said before: a speaker stays one.
+        if d.kind == .dlna, d.sink.isEmpty, let old = found[d.id]?.device, !old.sink.isEmpty {
+            d.sink = old.sink
+            d.screen = old.screen
+        }
         let new = found[d.id]?.device != d
         found[d.id] = (d, now())
         lock.unlock()
@@ -221,10 +227,17 @@ public final class TVs {
                 _ = try r.get()
                 return ["ok": .bool(true)]
             case "volume":
+                let what = request["what"] as? String ?? ""
+                // A speaker (nothing cast to it, this Mac's sound or nothing): its own volume.
+                if playing == nil, let w = groups.first(where: { $0.contains { $0.id == row } })?
+                    .first(where: { !$0.screen && ($0.kind == .cast || $0.kind == .dlna) }), let d = device(w.id) {
+                    let msg = try Self.volumeMessage(what)
+                    let v = d.kind == .cast ? try CastV2.setVolume(d, msg) : try DLNA.setVolume(d, msg)
+                    return ["ok": .bool(true), "volume": .object(v.dictionary)]
+                }
                 guard let s = playing else {
                     return isTV ? ["error": .string("this TV's volume can be set while it plays something cast to it")] : nil
                 }
-                let what = request["what"] as? String ?? ""
                 guard let v = try s.ask(.volume(try Self.volumeMessage(what))).get() else {
                     return ["error": .string("the TV said nothing about its volume")]
                 }

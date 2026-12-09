@@ -217,7 +217,7 @@ final class TVTests: XCTestCase {
         XCTAssertNil(SSDP.device(location: "http://192.168.1.40/", description: "<root><device><UDN>uuid:x</UDN></device></root>"))
     }
 
-    func testATXTRecordMakesAChromecastAndSpeakersAreLeftOut() {
+    func testATXTRecordMakesAChromecastAndASpeakerHasNoScreen() {
         var txt = ["id": "1c4f3a2b9d8e7f60a1b2c3d4e5f60718", "cd": "0A1B2C3D4E5F", "md": "Chromecast", "fn": "Living room TV",
                    "ca": "465413", "ve": "05"]
         let d = CastDNS.device(address: "192.168.1.41", port: 8009, txt: txt)!
@@ -226,8 +226,9 @@ final class TVTests: XCTestCase {
         XCTAssertEqual(d.model, "Chromecast")
         XCTAssertEqual(d.address, "192.168.1.41")
         XCTAssertEqual(d.port, 8009)
-        txt["ca"] = "199172" // audio, no video bit
-        XCTAssertNil(CastDNS.device(address: "192.168.1.42", port: 8009, txt: txt))
+        XCTAssertTrue(d.screen)
+        txt["ca"] = "199172" // audio, no video bit: a speaker, this Mac's sound only (SpeakerTests)
+        XCTAssertEqual(CastDNS.device(address: "192.168.1.42", port: 8009, txt: txt)?.screen, false)
         txt["ca"] = nil
         txt["id"] = nil
         XCTAssertNil(CastDNS.device(address: "192.168.1.41", port: 8009, txt: txt))
@@ -347,7 +348,7 @@ final class TVTests: XCTestCase {
             XCTAssertTrue(av.meta.contains("sec:CaptionInfoEx"))
             XCTAssertEqual(av.uri, m.url)
         }
-        XCTAssertEqual(Array(fake.actions.prefix(3)), ["Stop", "SetAVTransportURI", "Play"])
+        XCTAssertEqual(Array(fake.actions.prefix(4)), ["GetProtocolInfo", "Stop", "SetAVTransportURI", "Play"])
 
         XCTAssertNoThrow(try s.ask(.cmd(MediaCmdPayload(do: "pause"))).get())
         XCTAssertEqual(states.until("paused")["by"] as? String, "sender")

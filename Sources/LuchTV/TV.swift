@@ -34,7 +34,7 @@ public enum TVKind: String, CaseIterable, Comparable, Sendable {
         switch self {
         case .luch: return ["mirror", "media", "photo", "doc", "apps", "volume", "subs", "rate", "audio"]
         case .cast: return ["mirror", "media", "photo", "volume", "subs", "rate", "audio"]
-        case .dlna: return ["media", "photo", "volume", "subs"]
+        case .dlna: return ["media", "photo", "volume", "subs", "audio"]
         case .miracast: return ["mirror"]
         case .airplay: return ["mirror", "media", "photo", "audio", "volume"]
         }
@@ -78,6 +78,13 @@ public struct Device: Equatable, Sendable {
     public var control: Control
     /// The network interface it was found on (0: any): what reaches it is sent from there, past a VPN.
     public var interface: UInt32 = 0
+    /// False for a device with nothing to look at: a Cast speaker or speaker group, a DLNA renderer of sound alone.
+    public var screen = true
+    /// What a DLNA renderer says it plays (ConnectionManager's GetProtocolInfo Sink); empty when it said nothing.
+    public var sink: [String] = []
+
+    /// A Google Cast speaker group (its own `_googlecast` entry at its leader's address).
+    public var castGroup: Bool { kind == .cast && model == LiveSound.castGroupModel }
 
     public enum Control: Equatable, Sendable {
         /// AVTransport's control URL and service type as announced (SOAP actions are named with it), and
@@ -103,6 +110,8 @@ public struct Device: Equatable, Sendable {
     /// What it does here: its kind's, or less for an AirPlay device (a speaker, a screen that needs FairPlay).
     public var can: [String] {
         if case .airplay(let info) = control { return info.can }
+        // A speaker: this Mac's sound (a DLNA one also plays music files).
+        if !screen { return kind == .dlna ? ["media", "volume", "audio"] : ["audio", "volume"] }
         return kind.can
     }
 
@@ -131,9 +140,12 @@ public struct Entry: Equatable {
     public var port: UInt16
     /// What this way does for this TV (its kind's, unless the device says less).
     public var can: [String]
+    /// False for a speaker (nothing to look at).
+    public var screen = true
 
     public init(kind: TVKind, id: String, name: String, model: String, address: String, port: UInt16,
-                can: [String]? = nil) {
+                can: [String]? = nil, screen: Bool = true) {
+        self.screen = screen
         self.kind = kind
         self.id = id
         self.name = name
@@ -144,17 +156,36 @@ public struct Entry: Equatable {
     }
 
     public init(_ d: Device) {
-        self.init(kind: d.kind, id: d.id, name: d.name, model: d.model, address: d.address, port: d.port, can: d.can)
+        self.init(kind: d.kind, id: d.id, name: d.name, model: d.model, address: d.address, port: d.port, can: d.can,
+                  screen: d.screen && !(d.kind == .airplay && !d.can.contains("mirror") && !d.can.contains("media")))
+    }
+
+    /// A Google Cast speaker group: always a row of its own.
+    public var castGroup: Bool { kind == .cast && model == LiveSound.castGroupModel }
+
+    /// About how far behind this Mac its sound alone plays (ms), where that is seconds or close: a Cast speaker through
+    /// Cast Streaming, a Cast group or a DLNA renderer through a live HTTP stream (LiveSound). Nil for the rest.
+    public var soundMs: Int? {
+        guard can.contains("audio") else { return nil }
+        switch kind {
+        case .cast where castGroup: return LiveSound.castHTTPMs
+        case .cast where !screen: return LiveSound.fellBack(id) ? LiveSound.castHTTPMs : LiveSound.castStreamMs
+        case .dlna: return LiveSound.dlnaMs
+        default: return nil
+        }
     }
 }
 
 /// Puts the ways that lead to one TV together: the same address, each kind once (two Chromecasts at one address are
-/// a TV and a speaker group, two rows). Every group's ways go best first; groups come in a stable order, by name.
+/// a TV and a speaker group, two rows; a speaker group is never a way to the device it is announced from). Every
+/// group's ways go best first; groups come in a stable order, by name.
 public func group(_ entries: [Entry]) -> [[Entry]] {
     let all = entries.sorted { ($0.kind, $0.id) < ($1.kind, $1.id) }
     var groups: [[Entry]] = []
     for e in all {
-        if let i = groups.firstIndex(where: { $0[0].address == e.address && $0.allSatisfy { $0.kind != e.kind } }) {
+        if !e.castGroup, let i = groups.firstIndex(where: {
+            !$0[0].castGroup && $0[0].address == e.address && $0.allSatisfy { $0.kind != e.kind }
+        }) {
             groups[i].append(e)
         } else {
             groups.append([e])
@@ -189,6 +220,28 @@ public func pickMirror(_ groups: [[Entry]], id: String, forced: TVKind?) -> Entr
     let mirrors = { (e: Entry) in e.can.contains("mirror") }
     if let forced { return g.first { $0.kind == forced && TVKind.mirrorOrder.contains(forced) && mirrors($0) } }
     return TVKind.mirrorOrder.lazy.compactMap { k in g.first { $0.kind == k && mirrors($0) } }.first
+}
+
+/// The way this Mac's sound alone goes to row `id` when it has no way that mirrors: a speaker (Cast, Cast group,
+/// AirPlay, DLNA) or a DLNA TV; nil when none plays it.
+public func pickSound(_ groups: [[Entry]], id: String) -> Entry? {
+    guard let g = groups.first(where: { $0.contains { $0.id == id } }) else { return nil }
+    let order: [TVKind] = [.cast, .airplay, .dlna]
+    return order.lazy.compactMap { k in
+        g.first { $0.kind == k && $0.can.contains("audio") && !$0.can.contains("mirror") }
+    }.first
+}
+
+/// Whether row `id` is a speaker: nothing to look at on any of its ways.
+public func isSpeaker(_ groups: [[Entry]], id: String) -> Bool {
+    guard let g = groups.first(where: { $0.contains { $0.id == id } }) else { return false }
+    return g.allSatisfy { !$0.screen }
+}
+
+/// The menu's words for playing this Mac's sound the way `e` goes, with how late it is where that is noticeable.
+public func soundWords(_ e: Entry) -> String {
+    guard let ms = e.soundMs, ms >= 1000 else { return "Play This Computer's Sound" }
+    return "Play This Computer's Sound (about \(ms / 1000) s behind)"
 }
 
 // MARK: - what to play

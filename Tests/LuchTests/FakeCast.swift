@@ -24,6 +24,11 @@ final class FakeTV {
     var muted = false
     var mediaSession = 0
     var content = ""
+    /// The last LOAD's media as it came, and the Content-Type its link answered with.
+    var load: [String: Any] = [:]
+    var fetchedType = ""
+    /// Apps it does not have (LAUNCH_ERROR NOT_FOUND), as a speaker without the audio mirroring app.
+    var lacks: [String] = []
     var state = "IDLE"
     var idleReason: String?
     var pos = 0.0
@@ -219,7 +224,7 @@ final class FakeCast: @unchecked Sendable {
                 switch type {
                 case "GET_STATUS": break
                 case "LAUNCH" where [CastV2.defaultMediaReceiver, CastMirror.mirroringApp, CastMirror.audioApp]
-                    .contains(v["appId"] as? String ?? ""):
+                    .contains(v["appId"] as? String ?? "") && !t.lacks.contains(v["appId"] as? String ?? ""):
                     t.app = UUID().uuidString
                     t.appID = v["appId"] as! String
                     t.launchExtra = v.filter { !["type", "appId", "requestId"].contains($0.key) }
@@ -278,6 +283,8 @@ final class FakeCast: @unchecked Sendable {
                                r.1["access-control-allow-origin"] != nil))
             }
             return with { t in
+                t.load = media
+                t.fetchedType = video.1["content-type"] ?? ""
                 t.tracks = tracks
                 t.mediaSession += 1
                 t.content = url

@@ -6,6 +6,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import AppKit
 import CoreGraphics
+import LuchCast
 import LuchEngine
 import LuchNet
 import LuchProto
@@ -27,6 +28,8 @@ final class TVMirroring: @unchecked Sendable {
     weak var lineItem: NSMenuItem?
     /// A start in flight is told it was superseded by bumping this.
     private var generation = 0
+    /// The file server a speaker fetches this Mac's sound from (LiveSound).
+    var files: (() throws -> FileServer)?
 
     var active: Bool { row != nil }
 
@@ -89,9 +92,32 @@ final class TVMirroring: @unchecked Sendable {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             do {
                 let link: MirrorLink
+                // A speaker that only fetches: this Mac's sound as a live stream (LiveSound).
+                let live = { () throws -> MirrorLink in
+                    say(.connecting)
+                    guard let files = self?.files else { throw TVError("no file server") }
+                    guard let me = localAddress(for: device.address) else {
+                        throw TVError("no way to \(device.address) from here")
+                    }
+                    let host = SCDynamicStoreCopyComputerName(nil, nil) as String? ?? "Mac"
+                    return try LiveSoundLink(device, server: try files(), me: me, title: "\(host) (Luch)")
+                }
                 switch device.control {
+                case .cast where device.castGroup:
+                    link = try live()
+                case .cast where soundOnly && !device.screen:
+                    // A speaker: Cast Streaming's audio app first (300 ms); one without it fetches the stream.
+                    do {
+                        link = try CastMirror.start(device, want: want, delayMs: delay, step: say)
+                    } catch where LiveSound.castStreamingMissing(error.localizedDescription) {
+                        log("tv: \(device.name) has no Cast Streaming sound (\(error.localizedDescription)): live stream")
+                        LiveSound.noteFellBack(device.id)
+                        link = try live()
+                    }
                 case .cast:
                     link = try CastMirror.start(device, want: want, delayMs: delay, step: say)
+                case .dlna where soundOnly:
+                    link = try live()
                 case .mice:
                     // The TV is invited, then connects back for RTSP and asks once to allow this Mac.
                     say(.connecting)
@@ -117,6 +143,15 @@ final class TVMirroring: @unchecked Sendable {
                     }
                 }
                 try runBlocking { try await mirror.start(display: soundOnly ? nil : display) }
+                // The speaker is told to play once the sound runs (a Chromecast answers the LOAD once it has some).
+                if let l = link as? LiveSoundLink {
+                    do {
+                        try l.play()
+                    } catch {
+                        try? runBlocking { await mirror.stop() }
+                        throw error
+                    }
+                }
                 DispatchQueue.main.async {
                     guard let self, self.generation == mine else {
                         Task { await mirror.stop() }
@@ -203,12 +238,23 @@ extension AppDelegate {
         return e
     }
 
-    /// The AirPlay speaker way of `r` (a HomePod, an AirPlay 2 speaker: sound and nothing to show), or nil.
+    /// The way this Mac's sound alone goes to `r` when nothing there mirrors: a HomePod or AirPlay 2 speaker, a Cast
+    /// speaker or speaker group, a DLNA renderer (pickSound); nil when none.
     func tvSpeakerWay(_ r: Receiver) -> Entry? {
         guard r.service != "web" else { return nil }
+        return pickSound(caster.tvs.groups(luch: Caster.entries(receivers)), id: r.id)
+    }
+
+    /// What the receivers list says of a speaker, as luchd's Devices: `screen` false, `sound_ms` (how late its sound
+    /// is), `group` for a Cast speaker group.
+    func speakerFields(_ r: Receiver) -> [String: Any] {
         let groups = caster.tvs.groups(luch: Caster.entries(receivers))
-        return groups.first { g in g.contains { $0.id == r.id } }?
-            .first { $0.kind == .airplay && $0.can.contains("audio") && !$0.can.contains("mirror") }
+        guard let g = groups.first(where: { $0.contains { $0.id == r.id } }) else { return [:] }
+        var out: [String: Any] = [:]
+        if g.allSatisfy({ !$0.screen }) { out["screen"] = false }
+        if let ms = pickSound(groups, id: r.id)?.soundMs { out["sound_ms"] = ms }
+        if g.contains(where: \.castGroup) { out["group"] = true }
+        return out
     }
 
     /// What an AirPlay way's device announced, or nil for any other way.
@@ -289,10 +335,13 @@ extension AppDelegate {
             if tvMirroring.row == r.id {
                 return [.run("Stop Playing Sound", symbol: "stop.circle") { [weak self] in self?.stopMirror() }]
             }
-            let item = NSMenuItem.run("Sound Only (as a Speaker)", symbol: "hifispeaker") { [weak self] in
-                self?.startTVMirror(r, way: speaker, soundOnly: true)
+            let airPlay = speaker.kind == .airplay
+            let item = NSMenuItem.run(airPlay ? "Sound Only (as a Speaker)" : soundWords(speaker), symbol: "hifispeaker") {
+                [weak self] in self?.startTVMirror(r, way: speaker, soundOnly: true)
             }
-            item.toolTip = "This Mac's sound on \(r.name), over Luch's own AirPlay"
+            item.toolTip = airPlay ? "This Mac's sound on \(r.name), over Luch's own AirPlay"
+                : "This Mac's sound on \(r.name) over \(Ways.name(Way(rawValue: speaker.kind.way) ?? .cast)): "
+                + "fine for music, too late for a video watched here"
             return [item]
         }
         guard let way = tvMirrorWay(r) else {

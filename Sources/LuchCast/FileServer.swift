@@ -16,6 +16,71 @@ public enum CastItem: Equatable {
     /// A file made only when the receiver first asks for it, by `FileServer.provide` (a phone's photo still in iCloud,
     /// a HEIC turned into JPEG): a list of 200 photos goes at once, and each is fetched when the TV turns to it.
     case provided(key: String)
+    /// This Mac's sound as it is captured (LuchTV's LiveSound), registered by `shareLive`: each fetch gets it from
+    /// then on, without an end.
+    case live(key: String)
+}
+
+/// A live stream the server hands out: what each fetch gets.
+public protocol LiveFeed: AnyObject {
+    /// Its Content-Type.
+    var mime: String { get }
+    /// `contentFeatures.dlna.org` of it.
+    var dlnaFeatures: String { get }
+    /// A new listener: its first bytes, then what comes from now on.
+    func listen() -> LiveListener
+}
+
+/// One fetch of a live stream: a queue of pieces that keeps the newest `keep` (one that falls behind loses what it
+/// missed rather than fall further behind), until closed.
+public final class LiveListener: @unchecked Sendable {
+    public let head: Data
+    private let cond = NSCondition()
+    private var pieces: [Data] = []
+    private var closed = false
+    private let keep: Int
+    /// Called once it is closed (the feed counts its listeners).
+    public var onClose: (() -> Void)?
+
+    public init(head: Data = Data(), keep: Int = 512) {
+        self.head = head
+        self.keep = keep
+    }
+
+    /// Adds a piece; false once closed.
+    @discardableResult
+    public func put(_ d: Data) -> Bool {
+        cond.lock()
+        defer { cond.unlock() }
+        guard !closed else { return false }
+        pieces.append(d)
+        if pieces.count > keep { pieces.removeFirst(pieces.count - keep) }
+        cond.signal()
+        return true
+    }
+
+    /// The next piece, waiting up to `seconds`; nil when closed, or when nothing came (`timedOut`).
+    public func next(within seconds: Double) -> (Data?, timedOut: Bool) {
+        cond.lock()
+        defer { cond.unlock() }
+        let until = Date().addingTimeInterval(seconds)
+        while pieces.isEmpty && !closed {
+            if !cond.wait(until: until) { return (nil, true) }
+        }
+        if pieces.isEmpty { return (nil, false) }
+        return (pieces.removeFirst(), false)
+    }
+
+    public func close() {
+        cond.lock()
+        let was = closed
+        closed = true
+        cond.broadcast()
+        cond.unlock()
+        if !was { onClose?() }
+    }
+
+    public var isClosed: Bool { cond.withLock { closed } }
 }
 
 public final class FileServer {
@@ -47,6 +112,7 @@ public final class FileServer {
     public var sending: (@Sendable (String, UInt64, UInt64) -> Void)?
     private var listenFD: Int32 = -1
     private var shared: [String: Entry] = [:]
+    private var lives: [String: LiveFeed] = [:]
     private let lock = NSLock()
     private let session: URLSession
     /// For the browser's way: the extension's host on this Mac, never through a proxy.
@@ -114,6 +180,20 @@ public final class FileServer {
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
         let encoded = name.addingPercentEncoding(withAllowedCharacters: allowed) ?? "x"
         return "http://\(host):\(port)/\(token)/\(encoded)"
+    }
+
+    /// Makes the live stream `feed` fetchable by `client`; returns its token.
+    public func shareLive(_ feed: LiveFeed, client: String) -> String {
+        let key = UUID().uuidString
+        lock.withLock { lives[key] = feed }
+        return share(.live(key: key), client: client, mime: feed.mime)
+    }
+
+    /// `token` is not served any more (a live stream that ended).
+    public func unshare(_ token: String) {
+        lock.lock()
+        if case .live(let key)? = shared.removeValue(forKey: token)?.item { lives[key] = nil }
+        lock.unlock()
     }
 
     /// Nothing shared with `client` is served any more (its session ended).
@@ -288,6 +368,10 @@ public final class FileServer {
                 } else {
                     keep = FileServer.respond(fd, 503, headers: extra)
                 }
+            case .live(let key):
+                guard let feed = lock.withLock({ lives[key] }) else { return }
+                FileServer.sendLive(fd, feed: feed, req: req)
+                return
             case .relay(let url, let headers, let through):
                 keep = relay(fd, url: url, headers: headers, through: through, req: req, client: entry.client, extra: extra)
             case .relayFolder(let base, let headers, let through):
@@ -313,6 +397,35 @@ public final class FileServer {
         case 502: return "Bad Gateway"
         case 503: return "Service Unavailable"
         default: return "Status"
+        }
+    }
+
+    /// A live stream: its type and DLNA's live headers, no length, then the sound from now on until the fetch goes
+    /// away or the stream ends. A request for a later byte than the first is answered 416: nothing of it is kept.
+    /// The connection ends with it.
+    static func sendLive(_ fd: Int32, feed: LiveFeed, req: Request) {
+        if let r = req.range?.trimmingCharacters(in: .whitespaces).lowercased(),
+           !(r.hasPrefix("bytes=") && r.dropFirst(6).trimmingCharacters(in: .whitespaces).hasPrefix("0-")) {
+            respond(fd, 416, headers: [("Content-Range", "bytes */*")])
+            return
+        }
+        var head = "HTTP/1.1 200 OK\r\nContent-Type: \(feed.mime)\r\nCache-Control: no-cache, no-store\r\n"
+            + "Accept-Ranges: none\r\nConnection: close\r\n"
+        if req.dlnaFeatures { head += "contentFeatures.dlna.org: \(feed.dlnaFeatures)\r\n" }
+        head += "transferMode.dlna.org: \(req.transferMode ?? "Streaming")\r\n"
+        if req.origin { head += "Access-Control-Allow-Origin: *\r\n" }
+        head += "\r\n"
+        guard write(fd, Data(head.utf8)), !req.head else { return }
+        let l = feed.listen()
+        defer { l.close() }
+        if !l.head.isEmpty, !write(fd, l.head) { return }
+        while true {
+            let (piece, timedOut) = l.next(within: 5)
+            if let piece {
+                if !write(fd, piece) { return }
+            } else if !timedOut {
+                return
+            }
         }
     }
 

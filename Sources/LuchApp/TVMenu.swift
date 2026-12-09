@@ -38,9 +38,19 @@ extension AppDelegate {
         let m = NSMenu()
         tvMirrorItems(r).forEach(m.addItem)
         // What its ways play: a TV that only shows the screen plays no files or links from here.
-        let offer = TVOffer.of(caster.tvs.groups(luch: Caster.entries(receivers)).first { $0.contains { $0.id == r.id } },
-                               row: r.id)
-        guard offer.files else { return m }
+        let groups = caster.tvs.groups(luch: Caster.entries(receivers))
+        let offer = TVOffer.of(groups.first { $0.contains { $0.id == r.id } }, row: r.id)
+        // A Cast or DLNA speaker's own volume, with nothing cast to it (its sound from this Mac, or nothing).
+        let speakerVolume = { [weak self] in
+            guard let self, self.caster.tvs.session(r.id) == nil, isSpeaker(groups, id: r.id),
+                  pickSound(groups, id: r.id)?.kind != .airplay else { return }
+            m.addItem(.separator())
+            m.addItem(self.tvVolumeItem(r, level: nil, muted: false))
+        }
+        guard offer.files else {
+            speakerVolume()
+            return m
+        }
         m.addItem(.separator())
         m.addItem(.run(offer.media ? "Show File…" : "Show Photos…", symbol: offer.media ? "doc" : "photo") { [weak self] in
             self?.chooseFiles(for: r, types: offer.types)
@@ -53,7 +63,10 @@ extension AppDelegate {
                 if let link { self?.send(["cmd": "cast", "items": [link]], to: r) }
             })
         }
-        guard let s = caster.tvs.session(r.id) else { return m }
+        guard let s = caster.tvs.session(r.id) else {
+            speakerVolume()
+            return m
+        }
 
         m.addItem(.separator())
         let state = s.state
@@ -91,10 +104,14 @@ extension AppDelegate {
 
         // The volume of such a TV is reached through what plays on it.
         m.addItem(.separator())
+        m.addItem(tvVolumeItem(r, level: s.volume?.level.map { Int($0.rounded()) }, muted: s.volume?.muted ?? false))
+        return m
+    }
+
+    /// Volume ▸ a slider, Louder, Quieter, Mute: `volume` commands to row `r`.
+    func tvVolumeItem(_ r: Receiver, level: Int?, muted: Bool) -> NSMenuItem {
         let parent = NSMenuItem(title: "Volume", action: nil, keyEquivalent: "")
         parent.image = NSImage(systemSymbolName: "speaker.wave.2", accessibilityDescription: nil)
-        let level = s.volume?.level.map { Int($0.rounded()) }
-        let muted = s.volume?.muted ?? false
         if let level { parent.title = muted ? "Volume · muted" : "Volume · \(level)%" }
         let menu = NSMenu()
         let row = NSView(frame: NSRect(x: 0, y: 0, width: 220, height: 26))
@@ -119,7 +136,6 @@ extension AppDelegate {
             self?.send(["cmd": "volume", "what": muted ? "unmute" : "mute"], to: r)
         })
         parent.submenu = menu
-        m.addItem(parent)
-        return m
+        return parent
     }
 }

@@ -243,6 +243,31 @@ public enum CastV2 {
         }
     }
 
+    /// Sets (or reads, with a step of 0) the volume of `d` itself, nothing playing for us: a speaker or a speaker group
+    /// playing this Mac's sound through Cast Streaming or a live stream.
+    public static func setVolume(_ d: Device, _ v: VolumePayload) throws -> VolumePayload {
+        let ch: Channel
+        do {
+            ch = try Channel(host: d.address, port: d.port)
+        } catch {
+            throw TVError("\(d.name) (\(d.address):\(d.port)): \(error.localizedDescription)")
+        }
+        defer { ch.stream.close() }
+        let gone = TVError("the Chromecast went away")
+        guard ch.send(platform, nsConnection, ["type": "CONNECT"]),
+              let id = ch.request(platform, nsReceiver, ["type": "GET_STATUS"]) else { throw gone }
+        var status = try ch.answer(id, within: 5)
+        let p = Player(ch: ch, transport: "", appSession: "",
+                       volume: (status["status"] as? [String: Any])?["volume"] as? [String: Any] ?? [:],
+                       session: TVSession(device: d, onState: nil))
+        if v.level != nil || (v.step ?? 0) != 0 || v.muted != nil {
+            guard let set = ch.request(platform, nsReceiver, p.volumeRequest(v)) else { throw gone }
+            status = try ch.answer(set, within: 5)
+            p.volume = (status["status"] as? [String: Any])?["volume"] as? [String: Any] ?? p.volume
+        }
+        return p.volumeNow
+    }
+
     // MARK: - playing
 
     /// What has to be done first for a Chromecast: its page reads only WebVTT, so SubRip files are served as such, and
@@ -272,6 +297,14 @@ public enum CastV2 {
                                 "currentTime": m.start]
         if !m.subs.isEmpty { v["activeTrackIds"] = [1] }
         return v
+    }
+
+    /// The LOAD of a live stream of this Mac's sound (LiveSound): LIVE, music metadata, played at once.
+    public static func loadLive(_ m: Media, session: String) -> [String: Any] {
+        let media: [String: Any] = ["contentId": m.url, "contentUrl": m.url, "contentType": m.mimeOrDefault,
+                                    "streamType": "LIVE",
+                                    "metadata": ["metadataType": 3, "title": m.title.isEmpty ? "Luch" : m.title]]
+        return ["type": "LOAD", "sessionId": session, "media": media, "autoplay": true]
     }
 
     /// App `app` in a RECEIVER_STATUS: its (sessionId, transportId).
@@ -334,10 +367,20 @@ public enum CastV2 {
 
     /// Launches the Default Media Receiver on `d` and loads `m`; returns once it plays or buffers.
     static func play(_ d: Device, _ m: Media, onState: StateSink?) throws -> TVSession {
+        try play(d, onState: onState) { load(m, session: $0) }
+    }
+
+    /// Launches the Default Media Receiver on `d` and has it play the live stream `m` (a speaker group, a speaker
+    /// without the audio mirroring app).
+    public static func playLive(_ d: Device, _ m: Media, onState: StateSink?) throws -> TVSession {
+        try play(d, onState: onState) { loadLive(m, session: $0) }
+    }
+
+    static func play(_ d: Device, onState: StateSink?, body: (String) -> [String: Any]) throws -> TVSession {
         let l = try launch(d, app: defaultMediaReceiver)
         let ch = l.ch
         do {
-            guard let id = ch.request(l.transport, nsMedia, load(m, session: l.appSession)) else {
+            guard let id = ch.request(l.transport, nsMedia, body(l.appSession)) else {
                 throw TVError("the Chromecast went away")
             }
             let first = try ch.answer(id, within: 30)
