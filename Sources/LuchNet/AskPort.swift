@@ -1,8 +1,10 @@
-// The Mac's ask port (PROTOCOL.md 4n): a TLS port, said as `ask=<port>` in its `_luchsrc._tcp`, where a paired TV
+// The Mac's ask port (PROTOCOL.md 4n): a TLS port, said as `ask=<port>` with `asks=report` (1a: it takes only
+// report_started, so a TV lists this Mac for no screen request) in its `_luchsrc._tcp`, where a paired TV
 // says something to this Mac. Both sides show the certificate they paired with; the TV's must be the one pinned under
 // the id its line names. Taken: `report_started` (6d: the TV's person is making a problem report there; answered
 // with nothing, the app offers to add to it). A `screen_request` (4n) is answered `no`: this Mac does not show its
-// screen on a TV's request yet. Any other first line is `error unknown`.
+// screen on a TV's request yet (an older TV that does not read `asks` may still ask). Any other first line is
+// `error unknown`.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
 import LuchProto

@@ -141,10 +141,16 @@ public final class Discovery {
         process(ref)
     }
 
-    /// `ask`: the ask port (PROTOCOL.md 4n, AskPort), said as `ask=<port>` when there is one.
+    /// The TXT entries of this sender's announcement (PROTOCOL.md 1a).
+    public static func senderTXT(name: String, id: String, ask: UInt16?) -> [String] {
+        // The ask port takes only report_started (6d): a TV does not list this Mac for its screen (4n).
+        ["v=\(Proto.version)", "id=\(id)", "name=\(name)"] + (ask.map { ["ask=\($0)", "asks=report"] } ?? [])
+    }
+
+    /// `ask`: the ask port (PROTOCOL.md 4n, AskPort), said as `ask=<port>` and `asks=report` when there is one.
     public func publish(name: String, id: String, ask: UInt16? = nil) {
         var txt: [UInt8] = []
-        for entry in ["v=\(Proto.version)", "id=\(id)", "name=\(name)"] + (ask.map { ["ask=\($0)"] } ?? []) {
+        for entry in Self.senderTXT(name: name, id: id, ask: ask) {
             let bytes = Array(entry.utf8)
             txt.append(UInt8(bytes.count))
             txt.append(contentsOf: bytes)

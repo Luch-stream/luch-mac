@@ -28,7 +28,7 @@ the camera: a sender climbs to them only when its person asked it to look harder
 | Who | Service type | Port | TXT |
 |---|---|---|---|
 | Receiver | `_luch._tcp` | its plain control port (default 47800) | `v=0`, `id=<uuid>`, `name=<display name>`, `model=<model>`, `dec=avc,hevc`, `tls=<TLS port>` (default 47802) |
-| Sender | `_luchsrc._tcp` | its control port (0 = not listening; still announced so receivers can list it) | `v=0`, `id=<uuid>`, `name=<host name>` |
+| Sender | `_luchsrc._tcp` | its control port (0 = not listening; still announced so receivers can list it) | `v=0`, `id=<uuid>`, `name=<host name>`, `ask=<TLS port>` when it takes a TV's request for its screen (4n) or its `report_started` (6d); `asks=report` when that port takes only `report_started` (absent: both) |
 
 - `id` is a random UUID made once and kept; names may change, `id` doesn't.
 - Both sides browse the other's type, so each can show who is around.
@@ -1317,8 +1317,8 @@ the TV sends it with the report (6b), so the page never needs anything of the de
   other path or token is `404`, from an address that is not on the local network `403`.
 - `GET /r/<token>/` the page; `POST /r/<token>/text` (UTF-8, at most 16 KiB) adds to "what went wrong";
   `PUT /r/<token>/file?name=<name>` with `Content-Length` adds a file (6b's limits: 200 MiB each, 12 and 400 MiB
-  together; the TV keeps it in its cache until the form closes). `201` on success, else `400`, `413`, `415`
-  (types: as luch-files takes) with `{"error":...}`.
+  together; the TV keeps it in its cache until the form closes). `201` on success, else `400`, `411`, `413`, `415`
+  (types: as luch-files takes) or `507` (no room on the TV) with `{"error":...}`.
 - No other server is opened for it and nothing is listening once the form is gone.
 
 ## 6d. Computers joining a TV's report
@@ -1332,7 +1332,8 @@ checked as there), the first and only line:
 receiver → {"t":"report_started","id":"<receiver uuid>","name":"Living room TV","report":"<report id>","app":"luch-android/0.6.3"}
 ```
 
-The sender answers nothing and closes. It takes it only from a receiver whose certificate it pinned under that `id`
+A sender whose ask port takes nothing else says `asks=report` in its TXT (1a): the TV lists it for no
+screen request. The sender answers nothing and closes. It takes it only from a receiver whose certificate it pinned under that `id`
 (else it closes, shows nothing and keeps nothing), once per report id, at most 5 per TV in 10 minutes, and shows a
 notification that opens a small form: what went wrong (text) and files to attach. Nothing leaves the computer
 without the person sending that form. Sent, it is the computer's own event (6b: its own event id, its own logs and

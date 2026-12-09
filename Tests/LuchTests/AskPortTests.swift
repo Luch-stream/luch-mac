@@ -2,12 +2,21 @@
 import Foundation
 import XCTest
 @testable import LuchNet
+import LuchProto
 
 /// The Mac's ask port (PROTOCOL.md 4n) as a TV reaches it: TLS with the TV's certificate, one line. report_started
 /// (6d) is taken only from the TV pinned under its id, once per report, at most 5 per TV in 10 minutes, and
 /// answered with nothing.
 final class AskPortTests: XCTestCase {
     // MARK: - the rule (luch-parity spec/report_started.json)
+
+    /// The TXT says the port, and that it takes report_started only (PROTOCOL.md 1a): a TV lists this Mac for no
+    /// screen request. Without a port, neither.
+    func testTheAnnouncementSaysTheAskPortTakesReportsOnly() {
+        XCTAssertEqual(Discovery.senderTXT(name: "Mac", id: "m-1", ask: 47804),
+                       ["v=\(Proto.version)", "id=m-1", "name=Mac", "ask=47804", "asks=report"])
+        XCTAssertEqual(Discovery.senderTXT(name: "Mac", id: "m-1", ask: nil), ["v=\(Proto.version)", "id=m-1", "name=Mac"])
+    }
 
     func testTheRule() {
         XCTAssertTrue(ReportStartedGate.decide(paired: true, seen: false, earlier: []))
