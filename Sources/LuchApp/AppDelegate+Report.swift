@@ -88,6 +88,21 @@ extension AppDelegate {
         }
     }
 
+    /// The ask port (PROTOCOL.md 4n), where a paired TV says it started a report (6d); its port for the TXT, nil
+    /// when it could not open.
+    func startAskPort() -> UInt16? {
+        do {
+            let port = try AskPort(identity: SenderCertificate.shared().identity)
+            port.onReportStarted = { r in ReportNotices.shared.tellReportStarted(tv: r.name, report: r.report) }
+            ReportNotices.shared.onJoinReport = { [weak self] report, tv in self?.askForReport(joining: (report, tv)) }
+            askPort = port
+            return port.port
+        } catch {
+            log("ask: no ask port: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
     // MARK: - the form
 
     /// The form; `joining`: a TV's report this one joins (6d), its id and the TV's name.

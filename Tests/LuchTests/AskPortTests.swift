@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import Foundation
+import XCTest
+@testable import LuchNet
+
+/// The Mac's ask port (PROTOCOL.md 4n) as a TV reaches it: TLS with the TV's certificate, one line. report_started
+/// (6d) is taken only from the TV pinned under its id, once per report, at most 5 per TV in 10 minutes, and
+/// answered with nothing.
+final class AskPortTests: XCTestCase {
+    // MARK: - the rule (luch-parity spec/report_started.json)
+
+    func testTheRule() {
+        XCTAssertTrue(ReportStartedGate.decide(paired: true, seen: false, earlier: []))
+        XCTAssertFalse(ReportStartedGate.decide(paired: false, seen: false, earlier: []))
+        XCTAssertFalse(ReportStartedGate.decide(paired: true, seen: true, earlier: [30]))
+        XCTAssertFalse(ReportStartedGate.decide(paired: true, seen: false, earlier: [10, 100, 200, 300, 400]))
+        XCTAssertTrue(ReportStartedGate.decide(paired: true, seen: false, earlier: [10, 100, 200, 300, 600]))
+        XCTAssertTrue(ReportStartedGate.decide(paired: true, seen: false, earlier: [10, 20, 30, 40]))
+    }
+
+    func testTheGateKeepsWhatItTook() {
+        let g = ReportStartedGate()
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        let ids = (0..<7).map { String(format: "%032x", $0) }
+        XCTAssertFalse(g.take(tv: "tv-1", report: ids[0], paired: false, now: t0))
+        XCTAssertTrue(g.take(tv: "tv-1", report: ids[0], paired: true, now: t0), "an unpaired try kept nothing")
+        XCTAssertFalse(g.take(tv: "tv-1", report: ids[0], paired: true, now: t0), "once per report id")
+        for i in 1...4 { XCTAssertTrue(g.take(tv: "tv-1", report: ids[i], paired: true, now: t0 + Double(i))) }
+        XCTAssertFalse(g.take(tv: "tv-1", report: ids[5], paired: true, now: t0 + 10), "the sixth in 10 minutes")
+        XCTAssertTrue(g.take(tv: "tv-2", report: ids[5], paired: true, now: t0 + 10), "another TV has its own")
+        XCTAssertTrue(g.take(tv: "tv-1", report: ids[6], paired: true, now: t0 + 600), "the first is 10 minutes old")
+    }
+
+    // MARK: - over TLS on loopback
+
+    private var dir: URL!
+    private var mac: SenderCertificate!
+    private var tv: SenderCertificate!
+    private var port: AskPort!
+    /// What the port told, from its queue.
+    private final class Heard: @unchecked Sendable {
+        let lock = NSLock()
+        var items: [AskPort.ReportStarted] = []
+    }
+
+    private let heard = Heard()
+
+    override func setUpWithError() throws {
+        dir = try tempDir()
+        let macDir = dir.appendingPathComponent("mac"), tvDir = dir.appendingPathComponent("tv")
+        try FileManager.default.createDirectory(at: macDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: tvDir, withIntermediateDirectories: true)
+        mac = try SenderCertificate.load(dir: macDir)
+        tv = try SenderCertificate.load(dir: tvDir)
+        port = try AskPort(identity: mac.identity, pins: macDir, preferred: 0)
+        port.onReportStarted = { [heard] r in
+            heard.lock.lock()
+            heard.items.append(r)
+            heard.lock.unlock()
+        }
+    }
+
+    override func tearDown() {
+        port?.stop()
+        port = nil
+    }
+
+    private var taken: [AskPort.ReportStarted] {
+        heard.lock.lock()
+        defer { heard.lock.unlock() }
+        return heard.items
+    }
+
+    private func pin(_ id: String, _ fp: Fingerprint) throws {
+        try Pins.pin(id, fp: fp, name: "Living room TV", dir: dir.appendingPathComponent("mac"))
+    }
+
+    /// The TV's side: TLS with its certificate (checking the Mac's), one line, then all the Mac says until it closes.
+    private func ask(_ line: [String: Any], as cert: SenderCertificate? = nil) throws -> Data {
+        let (link, fp) = try TLSLink.connect(ip: "127.0.0.1", port: port.port, interfaceIndex: 0,
+                                             identity: (cert ?? tv).identity, pinned: mac.fp, timeout: 5)
+        XCTAssertEqual(fp, mac.fp)
+        var d = try JSONSerialization.data(withJSONObject: line)
+        d.append(0x0A)
+        XCTAssertTrue(link.write(d))
+        var got = Data()
+        while let chunk = try? link.read(), !chunk.isEmpty { got.append(chunk) }
+        link.close()
+        return got
+    }
+
+    private func started(_ report: String, id: String = "tv-1") -> [String: Any] {
+        ["t": "report_started", "id": id, "name": "Living room TV", "report": report, "app": "luch-android/0.6.3"]
+    }
+
+    private let r1 = "0123456789abcdef0123456789abcdef"
+
+    func testAPairedTVsReportIsTakenAndAnsweredWithNothing() throws {
+        try pin("tv-1", tv.fp)
+        XCTAssertEqual(try ask(started(r1)), Data(), "nothing answered, closed")
+        XCTAssertEqual(taken.map(\.report), [r1])
+        XCTAssertEqual(taken.first?.id, "tv-1")
+        XCTAssertEqual(taken.first?.name, "Living room TV")
+    }
+
+    func testAnUnpairedTVIsClosedSilently() throws {
+        XCTAssertEqual(try ask(started(r1)), Data())
+        XCTAssertEqual(taken.count, 0)
+    }
+
+    func testACertificatePinnedUnderAnotherIdIsNotThatTV() throws {
+        try pin("tv-1", tv.fp)
+        let other = try SenderCertificate.load(dir: try tempDir())
+        try pin("tv-2", other.fp)
+        XCTAssertEqual(try ask(started(r1, id: "tv-2")), Data(), "tv-1's certificate saying it is tv-2")
+        XCTAssertEqual(taken.count, 0)
+    }
+
+    func testAReportIdIsTakenOnce() throws {
+        try pin("tv-1", tv.fp)
+        _ = try ask(started(r1))
+        _ = try ask(started(r1))
+        XCTAssertEqual(taken.count, 1)
+    }
+
+    func testAtMostFivePerTVInTenMinutes() throws {
+        try pin("tv-1", tv.fp)
+        for i in 0..<6 { _ = try ask(started(String(format: "%032x", i + 1))) }
+        XCTAssertEqual(taken.count, 5)
+    }
+
+    func testAWrongReportIdIsNotTaken() throws {
+        try pin("tv-1", tv.fp)
+        _ = try ask(started("LUCH-0123"))
+        XCTAssertEqual(taken.count, 0)
+    }
+
+    func testAnotherFirstLineIsAnsweredUnknown() throws {
+        let got = try ask(["t": "hello"])
+        let m = try JSONSerialization.jsonObject(with: got.prefix { $0 != 0x0A }) as? [String: String]
+        XCTAssertEqual(m, ["t": "error", "code": "unknown", "for": "hello"])
+    }
+
+    func testAScreenRequestIsAnswered() throws {
+        let stranger = try ask(["t": "screen_request", "id": "tv-1", "name": "Living room TV"])
+        let a = try JSONSerialization.jsonObject(with: stranger.prefix { $0 != 0x0A }) as? [String: Any]
+        XCTAssertEqual(a?["t"] as? String, "screen_answer")
+        XCTAssertEqual(a?["answer"] as? String, "no")
+        XCTAssertEqual(a?["reason"] as? String, "not_paired")
+        try pin("tv-1", tv.fp)
+        let paired = try ask(["t": "screen_request", "id": "tv-1", "name": "Living room TV"])
+        let b = try JSONSerialization.jsonObject(with: paired.prefix { $0 != 0x0A }) as? [String: Any]
+        XCTAssertEqual(b?["answer"] as? String, "no")
+        XCTAssertEqual(b?["reason"] as? String, "unavailable", "this Mac does not show its screen on request yet")
+    }
+
+    func testAClientWithNoCertificateGetsNothing() throws {
+        // A plain TCP client: the handshake fails, nothing is taken.
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        defer { close(fd) }
+        var a = sockaddr_in()
+        a.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        a.sin_family = sa_family_t(AF_INET)
+        a.sin_port = port.port.bigEndian
+        inet_pton(AF_INET, "127.0.0.1", &a.sin_addr)
+        let ok = withUnsafePointer(to: &a) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        }
+        XCTAssertEqual(ok, 0)
+        let line = Array((#"{"t":"report_started","id":"tv-1","name":"x","report":"\#(r1)"}"# + "\n").utf8)
+        _ = line.withUnsafeBytes { send(fd, $0.baseAddress, $0.count, 0) }
+        var buf = [UInt8](repeating: 0, count: 256)
+        var tv = timeval(tv_sec: 6, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        _ = recv(fd, &buf, buf.count, 0)
+        XCTAssertEqual(taken.count, 0)
+    }
+}

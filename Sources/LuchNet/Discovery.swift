@@ -141,9 +141,10 @@ public final class Discovery {
         process(ref)
     }
 
-    public func publish(name: String, id: String) {
+    /// `ask`: the ask port (PROTOCOL.md 4n, AskPort), said as `ask=<port>` when there is one.
+    public func publish(name: String, id: String, ask: UInt16? = nil) {
         var txt: [UInt8] = []
-        for entry in ["v=\(Proto.version)", "id=\(id)", "name=\(name)"] {
+        for entry in ["v=\(Proto.version)", "id=\(id)", "name=\(name)"] + (ask.map { ["ask=\($0)"] } ?? []) {
             let bytes = Array(entry.utf8)
             txt.append(UInt8(bytes.count))
             txt.append(contentsOf: bytes)

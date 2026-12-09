@@ -192,7 +192,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         // A test instance (LUCH_HOME) keeps to itself: no climb over the network, no announcement.
         if !Home.isolated { try? finding.finder.start("auto") }
         let identity = senderIdentity()
-        if !Home.isolated { discovery.publish(name: identity.name, id: identity.id) }
+        if !Home.isolated { discovery.publish(name: identity.name, id: identity.id, ask: startAskPort()) }
         // Links and photos to an AirPlay TV pair as mirroring does: as this Mac, asking for a code when it shows one.
         AirPlayPlay.connect = { [senderID = identity.id] d, info in
             let ourName = SCDynamicStoreCopyComputerName(nil, nil) as String? ?? "Mac"
@@ -252,6 +252,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
     let receiving = MacReceiver()
     /// Updating the app by itself (Updates.swift).
     let updates = AppUpdates()
+    /// Where a paired TV says it started a problem report (PROTOCOL.md 4n, 6d; AppDelegate+Report.swift).
+    var askPort: AskPort?
 
     /// Whether this Mac shows or plays something anywhere, or shows another sender's screen: an update waits for it.
     /// On the main thread.
