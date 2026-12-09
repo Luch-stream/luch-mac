@@ -1297,6 +1297,10 @@ another way, the same on every device:
   again), a name already taken in the event gets `-2`, `-3`... before its extension (from its last dot). The same
   name in `extra.attachments` and `extra.uploads`. The tables for all of this are luch-parity's
   `spec/report_files.json`.
+- **Asked first**: before each file over 1 MiB the sender asks luch-files `OPTIONS <same address>?size=<bytes>`
+  (no body): `204` means send it now; any other answer is taken as that file's answer below, as if the PUT had got
+  it (`405` from an older service: just send). A refusal comes before luch-files reads a body, but a sender already
+  writing a big one often cannot read it and sees a network error instead.
 - **Retries**, per file: a network error, `400 incomplete`, `429` and `503` are sent again up to 4 times, after
   `Retry-After` (at most 60 s) or else 2, 4, 8 and 16 s; `403 event_unknown` (GlitchTip's queue has not taken the
   event yet) up to 4 times after 5, 10, 20 and 40 s; `409 exists` with the file's own `sha256` is done. Anything else

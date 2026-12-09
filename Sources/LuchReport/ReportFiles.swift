@@ -16,6 +16,9 @@ public enum ReportFiles {
     public static let eventUploadsMax = 400 << 20
     public static let uploadsMax = 12
     static let nameMax = 80
+    /// Files over this are asked about first with luch-files' pre-check (`OPTIONS …?size=N`, PROTOCOL.md 6b): a
+    /// refusal while a big body goes is lost in a failed write.
+    public static let checkOver = 1 << 20
     /// Pauses (s) before each retry: a network error, 400 incomplete, 429 and 503; and 403 event_unknown.
     static let again = [2, 4, 8, 16]
     static let queue = [5, 10, 20, 40]

@@ -146,6 +146,8 @@ final class ReportFilesTests: XCTestCase {
         let lock = NSLock()
         var got: [TestRequest] = []
         var puts: [TestResponse]
+        /// luch-files' pre-check answers (OPTIONS ...?size=N); none left: 204.
+        var options: [TestResponse] = []
         var event = TestResponse(status: 200, body: Data(#"{"id":"x"}"#.utf8))
         /// Runs as a PUT comes in, before it is answered.
         var onPut: (() -> Void)?
@@ -157,6 +159,9 @@ final class ReportFilesTests: XCTestCase {
             defer { lock.unlock() }
             got.append(r)
             if r.method == "POST" { return event }
+            if r.method == "OPTIONS" {
+                return options.isEmpty ? TestResponse(status: 204) : options.removeFirst()
+            }
             return puts.isEmpty ? TestResponse(status: 201, body: Data("{}".utf8)) : puts.removeFirst()
         }
 
@@ -359,6 +364,49 @@ final class ReportFilesTests: XCTestCase {
         wait(for: [done], timeout: 5)
         XCTAssertEqual(try XCTUnwrap(out).get().notSent, ["a.mp4: stopped"])
         XCTAssertEqual(fake.requests.filter { $0.method == "PUT" }.count, 1)
+    }
+
+    // MARK: - luch-files' pre-check (OPTIONS ...?size=N) before a file over 1 MiB
+
+    private func huge(_ name: String) throws -> URL {
+        try file(name, Data(repeating: 9, count: ReportFiles.checkOver + 1))
+    }
+
+    func testABigFileIsAskedAboutFirstAndItsRefusalIsItsAnswer() throws {
+        let fake = Fake([])
+        fake.options = [refusal(403, "event_unknown"), TestResponse(status: 204)]
+        let (result, pauses, _) = try send(try report(attached: [try huge("a.mp4")]), fake)
+        XCTAssertEqual(try result.get().notSent, [])
+        XCTAssertEqual(pauses, [5])
+        let reqs = fake.requests
+        XCTAssertEqual(reqs.map(\.method), ["POST", "OPTIONS", "OPTIONS", "PUT"])
+        guard reqs.count == 4 else { return }
+        XCTAssertTrue(reqs[1].path.hasSuffix("/a.mp4?size=\(ReportFiles.checkOver + 1)"), reqs[1].path)
+        XCTAssertEqual(reqs[1].body, Data(), "no body")
+        XCTAssertEqual(reqs[3].body.count, ReportFiles.checkOver + 1)
+    }
+
+    func testABigFileAlreadyThereIsNotSentAgain() throws {
+        let a = try huge("a.mp4")
+        let fake = Fake([])
+        fake.options = [refusal(409, "exists", ["sha256": ReportFiles.sha256(of: a) ?? ""])]
+        let (result, _, _) = try send(try report(attached: [a]), fake)
+        XCTAssertEqual(try result.get().notSent, [])
+        XCTAssertEqual(fake.requests.map(\.method), ["POST", "OPTIONS"])
+    }
+
+    func testAnOlderServiceWithoutThePreCheckGetsThePut() throws {
+        let fake = Fake([])
+        fake.options = [TestResponse(status: 405)]
+        let (result, _, _) = try send(try report(attached: [try huge("a.mp4")]), fake)
+        XCTAssertEqual(try result.get().notSent, [])
+        XCTAssertEqual(fake.requests.map(\.method), ["POST", "OPTIONS", "PUT"])
+    }
+
+    func testASmallUploadIsNotAskedAbout() throws {
+        let fake = Fake([])
+        _ = try send(try report(attached: [try big("a.mp4")]), fake)
+        XCTAssertEqual(fake.requests.map(\.method), ["POST", "PUT"])
     }
 
     func testARefusedEventPutsNothing() throws {

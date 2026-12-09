@@ -342,16 +342,37 @@ public enum ReportSender {
                     then(why, stopRest)
                 }
             }
-            // No task is made once Stop was pressed: none is left behind unresumed.
+            let putIt = { [self] in
+                if !run({ session.uploadTask(with: r, fromFile: f.file.url, completionHandler: answered) }) {
+                    then("stopped", true)
+                }
+            }
+            guard f.placed.bytes > ReportFiles.checkOver,
+                  let checkURL = URL(string: url.absoluteString + "?size=\(f.placed.bytes)") else { return putIt() }
+            // Asked first (6b): 204 send it, 405 an older service (send it); any other answer is the file's.
+            var q = URLRequest(url: checkURL)
+            q.httpMethod = "OPTIONS"
+            q.setValue(client, forHTTPHeaderField: "User-Agent")
+            let checked: (Data?, URLResponse?, Error?) -> Void = { data, response, error in
+                let status = error == nil ? (response as? HTTPURLResponse)?.statusCode ?? 0 : 0
+                if status == 204 || status == 405 { return putIt() }
+                answered(data, response, error)
+            }
+            if !run({ session.dataTask(with: q, completionHandler: checked) }) { then("stopped", true) }
+        }
+
+        /// Makes the task and starts it, unless Stop was pressed: then none is made and false.
+        private func run(_ make: () -> URLSessionTask) -> Bool {
             lock.lock()
             guard !cancelled else {
                 lock.unlock()
-                return then("stopped", true)
+                return false
             }
-            let t = session.uploadTask(with: r, fromFile: f.file.url, completionHandler: answered)
+            let t = make()
             task = t
             lock.unlock()
             t.resume()
+            return true
         }
 
         private func post(_ body: Data, then: @escaping (String?) -> Void) {
