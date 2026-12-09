@@ -1,11 +1,13 @@
-// luchctl report [--keep-names] [--send] [what happened…]: the app's "Report a Problem…" from a terminal, and with
-// --send its "Send to the Developers". `report <n>` (a number) stays the receivers' crash report it was.
+// luchctl report [--keep-names] [--send] [--attach FILE]… [--join REPORT_ID] [what happened…]: the app's "Report a
+// Problem…" from a terminal, and with --send its "Send to the Developers". --attach adds a file to send with it
+// (PROTOCOL.md 6b); --join sends it under a TV's report id (6d: the TV's notification, LUCH-<its start>).
+// `report <n>` (a number) stays the receivers' crash report it was.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
 import LuchLocal
 
 enum ReportCommand {
-    static let usage = "usage: luchctl report [--keep-names] [--send] [what happened…]"
+    static let usage = "usage: luchctl report [--keep-names] [--send] [--attach FILE]… [--join REPORT_ID] [what happened…]"
 
     static func handles(_ args: [String]) -> Bool {
         args.first == "report" && !(args.count >= 2 && Int(args[1]) != nil)
@@ -16,10 +18,23 @@ enum ReportCommand {
         var keep = false
         var send = false
         var words: [String] = []
-        for a in args.dropFirst() {
+        var files: [String] = []
+        var join: String?
+        var rest = Array(args.dropFirst())[...]
+        while let a = rest.popFirst() {
             switch a {
             case "--keep-names": keep = true
             case "--send": send = true
+            case "--attach", "--join":
+                guard let v = rest.popFirst() else {
+                    print(usage)
+                    return 2
+                }
+                if a == "--join" {
+                    join = v.lowercased()
+                } else {
+                    files.append(URL(fileURLWithPath: v).standardizedFileURL.path)
+                }
             case "-h", "--help":
                 print(usage)
                 return 0
@@ -40,8 +55,11 @@ enum ReportCommand {
         let r: [String: Any]
         do {
             // Every receiver may take its 10 s, and they are asked at once; sending, a minute for each of its two parts.
-            r = try LocalClient.request(["cmd": "make_report", "what": what, "keep_names": keep, "send": send],
-                                        timeout: send ? 240 : 120)
+            var ask: [String: Any] = ["cmd": "make_report", "what": what, "keep_names": keep, "send": send]
+            if !files.isEmpty { ask["files"] = files }
+            if let join { ask["join"] = join }
+            // A send's files may be large: up to 400 MB with their retries.
+            r = try LocalClient.request(ask, timeout: send ? (files.isEmpty ? 240 : 3600) : 120)
         } catch {
             print("error: \(error.localizedDescription)")
             return 1
@@ -61,8 +79,10 @@ enum ReportCommand {
     static func sent(_ r: [String: Any]) -> [String] {
         if let e = r["send_error"] as? String { return ["not sent: \(e)"] }
         var out = ["sent: report number \(r["number"] as? String ?? "?") (tell it to us if you write in the chat)"]
-        if let why = r["attach_error"] as? String {
-            out.append("  the file itself did not go (\(why)): hand it over if we ask")
+        let notSent = r["not_sent"] as? [String] ?? []
+        if !notSent.isEmpty {
+            out.append("  these files did not go (hand them over if we ask):")
+            out += notSent.map { "    " + $0 }
         }
         return out
     }

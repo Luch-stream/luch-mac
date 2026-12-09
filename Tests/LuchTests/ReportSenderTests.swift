@@ -2,8 +2,8 @@
 import XCTest
 @testable import LuchReport
 
-/// "Send to the Developers": the DSN, the envelope's bytes (the same as luchd's), the event, and the two POSTs as a
-/// GlitchTip on loopback gets them.
+/// "Send to the Developers": the DSN, the envelope's bytes (the same as luchd's), the event, and the POST as a
+/// GlitchTip on loopback gets it (the files: ReportFilesTests).
 final class ReportSenderTests: XCTestCase {
     func testADSNNamesTheKeyAndTheEnvelopeEndpoint() {
         let d = ReportSender.DSN("https://0123abcd@reports.example.org/7")
@@ -120,7 +120,7 @@ final class ReportSenderTests: XCTestCase {
         return ProblemReport.Result(file: file, description: "", issueURL: "", notes: [], facts: facts())
     }
 
-    func testAReportGoesAsAnEventThenItsZip() throws {
+    func testAReportGoesAsOneEventWithItsSmallZipInIt() throws {
         var got: [TestRequest] = []
         let lock = NSLock()
         let server = TestHTTPServer { r in
@@ -134,15 +134,17 @@ final class ReportSenderTests: XCTestCase {
         var steps: [Double] = []
         let done = expectation(description: "sent")
         var result: Result<ReportSender.Sent, ReportError>?
-        let upload = ReportSender.Upload(try report(zip), to: dsn)
+        var r = try report(zip)
+        r.reportID = "7f3c0a1b2c3d4e5f6a7b8c9d0e1f2a3b"
+        let upload = ReportSender.Upload(r, to: dsn)
         upload.start(progress: { p in lock.lock(); steps.append(p); lock.unlock() }) { r in
             result = r
             done.fulfill()
         }
         wait(for: [done], timeout: 10)
         let sent = try result!.get()
-        XCTAssertNil(sent.attachError)
-        XCTAssertEqual(got.count, 2)
+        XCTAssertEqual(sent.notSent, [])
+        XCTAssertEqual(got.count, 1, "GlitchTip drops attachment items: the zip goes in the event")
         let ev = got[0]
         XCTAssertEqual(ev.method, "POST")
         XCTAssertEqual(ev.path, "/api/3/envelope/")
@@ -158,22 +160,16 @@ final class ReportSenderTests: XCTestCase {
         let e = try JSONSerialization.jsonObject(with: items[0].1) as? [String: Any]
         XCTAssertEqual(e?["event_id"] as? String, id)
         XCTAssertEqual(e?["message"] as? String, "Problem report: HEVC stutters on Receiver 1")
-
-        let (h2, att) = try unframe(got[1].body)
-        XCTAssertEqual(h2["event_id"] as? String, id, "the zip goes to the same event")
-        XCTAssertEqual(att[0].0 as NSDictionary, ["type": "attachment", "length": zip.count,
-                                                  "filename": "Luch-report-2026-01-02-0304.zip",
-                                                  "content_type": "application/zip",
-                                                  "attachment_type": "event.attachment"] as NSDictionary)
-        XCTAssertEqual(att[0].1, zip)
-        XCTAssertEqual(sent.number, ReportSender.number(id))
+        XCTAssertEqual((e?["tags"] as? [String: String])?["report"], r.reportID)
+        let extra = e?["extra"] as? [String: Any]
+        XCTAssertEqual(extra?["file:Luch-report-2026-01-02-0304.zip"] as? String, zip.base64EncodedString())
+        XCTAssertEqual(sent.number, "LUCH-7F3C0A1B", "the report's number")
         XCTAssertEqual(sent.eventID, id)
         XCTAssertEqual(steps.last, 1, "the bar ends full")
     }
 
-    func testARefusedZipStillSendsTheReportARefusedEventDoesNot() throws {
+    func testARefusedEventIsNotSent() throws {
         var answers = [TestResponse(status: 200, body: Data("{}".utf8)),
-                       TestResponse(status: 400, body: Data(#"{"detail":"unsupported item"}"#.utf8)),
                        TestResponse(status: 429, headers: [("Retry-After", "30")], body: Data("{}".utf8))]
         let lock = NSLock()
         let server = TestHTTPServer { _ in
@@ -183,8 +179,7 @@ final class ReportSenderTests: XCTestCase {
         }
         let dsn = try XCTUnwrap(ReportSender.DSN("http://k@127.0.0.1:\(server.port)/3"))
         let r = try report(Data("PK\u{3}\u{4}".utf8))
-        let first = try ReportSender.send(r, to: dsn).get()
-        XCTAssertEqual(first.attachError, "the developers' server answered HTTP 400: unsupported item")
+        XCTAssertEqual(try ReportSender.send(r, to: dsn).get().notSent, [])
         guard case let .failure(e) = ReportSender.send(r, to: dsn) else { return XCTFail("a refused event is not sent") }
         XCTAssertEqual(e.localizedDescription, "the developers' server takes no more reports now, try again in 30 s")
     }

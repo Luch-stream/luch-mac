@@ -437,7 +437,12 @@ into 02:00:00:00:00:NN and the names of this Mac, its user and the receivers int
 Nothing is sent by itself: Copy Description gives a few lines for a chat, Open an Issue a filled-in issue to attach
 the file to, and in a build with a report address **Send to the Developers** (or `luchctl report --send`) sends it,
 with no account, to the developers' GlitchTip as one event (what happened, `about.txt` and the last 64 KB of each
-log, as hidden as the file) plus the zip, then shows its number (`LUCH-` and 8 hex digits) with Copy Number. The
+log, as hidden as the file) with its files (PROTOCOL.md 6b: the zip and what you attached with **Attach Files…** or
+`--attach FILE`; the small ones inside the event, the others uploaded to luch-files next to GlitchTip once the event
+is in; a file that did not go is named), then shows its number (`LUCH-` and 8 hex digits) with Copy Number. When a
+paired TV starts a report and tells this Mac (6d), a notification "The TV … is reporting a problem — describe it
+here" opens the same form, and what it sends carries the TV's report id, so both are under the TV's number
+(`luchctl report --join <report id>` does the same from a terminal). The
 address is a DSN set when building, `REPORT_DSN="https://<key>@<host>/<project>" ./Tools/make-app.sh` (Info.plist
 `LuchReportDSN`; `LUCH_REPORT_DSN` in the app's environment overrides it); without one the button is not there.
 

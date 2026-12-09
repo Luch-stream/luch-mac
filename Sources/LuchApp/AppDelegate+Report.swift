@@ -1,6 +1,7 @@
-// "Report a Problem…" in the menu and `luchctl report`: a short form (what happened, hide addresses and names), then
-// one zip in Downloads shown in Finder, with Copy Description, Open an Issue and, in a build with a report address,
-// Send to the Developers (ProblemReport.swift and ReportSender.swift in LuchReport).
+// "Report a Problem…" in the menu and `luchctl report`: a short form (what happened, files to attach, hide addresses
+// and names), then one zip in Downloads shown in Finder, with Copy Description, Open an Issue and, in a build with a
+// report address, Send to the Developers (ProblemReport.swift, ReportSender.swift and ReportFiles.swift in
+// LuchReport). The same form joins a TV's report (PROTOCOL.md 6d): its report id, so both are under one number.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import AppKit
 import LuchEngine
@@ -22,7 +23,7 @@ extension AppDelegate {
     }
 
     /// What the report needs from the app; on the main thread.
-    func reportInput(what: String, hide: Bool) -> ProblemReport.Input {
+    func reportInput(what: String, hide: Bool, reportID: String? = nil, files: [URL] = []) -> ProblemReport.Input {
         let inUse = Set(receivers.map(\.id).filter { $0 == currentReceiverID || caster.existing($0) != nil })
         let luch = receivers.filter { TVKind.of($0.id) == .luch && $0.service != "web" }
             .sorted { inUse.contains($0.id) && !inUse.contains($1.id) }
@@ -40,6 +41,8 @@ extension AppDelegate {
                                         app: "Luch for macOS \(version) (\(build)), \(Proto.app)", logPath: logFile,
                                         downloads: downloads)
         input.version = version
+        if let reportID { input.reportID = reportID }
+        input.files = files
         return input
     }
 
@@ -49,15 +52,21 @@ extension AppDelegate {
         // only the two words read from it are taken across.
         let what = request["what"] as? String ?? ""
         let hide = request["keep_names"] as? Bool != true
+        let join = request["join"] as? String
+        if let join, !ReportFiles.isID(join) { return ["error": "not a report id (32 lowercase hex digits): \(join)"] }
+        let files = (request["files"] as? [String] ?? []).map { URL(fileURLWithPath: $0) }
+        if let missing = files.first(where: { ReportFiles.File($0, title: "") == nil }) {
+            return ["error": "cannot read \(missing.path)"]
+        }
         let asked = Handoff<ProblemReport.Input>()
-        DispatchQueue.main.sync { asked.set(reportInput(what: what, hide: hide)) }
+        DispatchQueue.main.sync { asked.set(reportInput(what: what, hide: hide, reportID: join, files: files)) }
         do {
             guard let input = asked.value else { return ["error": "the report's input did not arrive"] }
             let r = try runBlocking { try await ProblemReport.make(input) }
             log("report: \(r.file.path)")
             let dsn = ReportSender.configured()
             var out: [String: Any] = ["ok": true, "file": r.file.path, "description": r.description, "issue": r.issueURL,
-                                      "notes": r.notes, "can_send": dsn != nil]
+                                      "notes": r.notes, "can_send": dsn != nil, "report": r.reportID]
             guard request["send"] as? Bool == true else { return out }
             guard let dsn else {
                 out["send_error"] = "this build sends reports nowhere (REPORT_DSN when building it, or LUCH_REPORT_DSN)"
@@ -68,8 +77,8 @@ extension AppDelegate {
                 log("report sent: \(s.number)")
                 out["number"] = s.number
                 out["event_id"] = s.eventID
-                out["attached"] = s.attachError == nil
-                if let e = s.attachError { out["attach_error"] = e }
+                out["attached"] = s.notSent.isEmpty
+                if !s.notSent.isEmpty { out["not_sent"] = s.notSent }
             case let .failure(e):
                 out["send_error"] = e.localizedDescription
             }
@@ -81,16 +90,27 @@ extension AppDelegate {
 
     // MARK: - the form
 
-    private func askForReport() {
+    /// The form; `joining`: a TV's report this one joins (6d), its id and the TV's name.
+    func askForReport(joining: (report: String, tv: String)? = nil) {
+        guard !reporting else { return }
         let alert = NSAlert()
-        alert.messageText = "Report a Problem"
-        alert.informativeText = "Luch puts this Mac's log, the logs of the TVs paired with it and what you write here "
-            + "into one file in Downloads. Nothing is sent: you choose where the file goes (a chat, an issue)."
-        let box = NSView(frame: NSRect(x: 0, y: 0, width: 340, height: 150))
+        if let joining {
+            alert.messageText = "\(oneLine(joining.tv)) is reporting a problem"
+            alert.informativeText = "Describe it here and attach what shows it: it goes with the TV's report "
+                + "\(ReportSender.number(joining.report)). Luch puts this Mac's log, the logs of the TVs paired with "
+                + "it and what you write into one file in Downloads; nothing is sent until you press Send."
+        } else {
+            alert.messageText = "Report a Problem"
+            alert.informativeText = "Luch puts this Mac's log, the logs of the TVs paired with it and what you write "
+                + "here into one file in Downloads. Nothing is sent: you choose where the file goes (a chat, an issue)."
+        }
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 340, height: 180))
         let label = NSTextField(labelWithString: "What happened?")
-        label.frame = NSRect(x: 0, y: 130, width: 340, height: 18)
+        label.frame = NSRect(x: 0, y: 160, width: 340, height: 18)
         box.addSubview(label)
-        let scroll = NSScrollView(frame: NSRect(x: 0, y: 30, width: 340, height: 96))
+        let attach = AttachFiles(frame: NSRect(x: 0, y: 26, width: 340, height: 26))
+        box.addSubview(attach)
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 58, width: 340, height: 96))
         scroll.hasVerticalScroller = true
         scroll.borderType = .bezelBorder
         let text = NSTextView(frame: scroll.contentView.bounds)
@@ -110,7 +130,8 @@ extension AppDelegate {
         NSApp.activate(ignoringOtherApps: true)
         guard alert.runModal() == .alertFirstButtonReturn else { return }
 
-        let input = reportInput(what: text.string.trimmingCharacters(in: .whitespacesAndNewlines), hide: hide.state == .on)
+        let input = reportInput(what: text.string.trimmingCharacters(in: .whitespacesAndNewlines), hide: hide.state == .on,
+                                reportID: joining?.report, files: attach.files)
         reporting = true
         refreshReceivers()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -225,7 +246,8 @@ extension AppDelegate {
             let alert = NSAlert()
             alert.messageText = "Sent"
             alert.informativeText = "Report number \(s.number) — tell it to us if you write in the chat."
-                + (s.attachError == nil ? "" : "\n\nThe server did not take the file itself: send it if we ask.")
+                + (s.notSent.isEmpty ? "" : "\n\nThese files did not go (send them if we ask):\n"
+                    + s.notSent.map { "• " + $0 }.joined(separator: "\n"))
                 + (copied ? "\n\nThe number is copied." : "")
             alert.addButton(withTitle: "Done")
             alert.addButton(withTitle: "Copy Number")
@@ -236,4 +258,42 @@ extension AppDelegate {
             copied = true
         }
     }
+}
+
+/// "Attach Files…" in the report form and the names of those attached; the open panel picks any files.
+final class AttachFiles: NSView {
+    private(set) var files: [URL] = []
+    private let button = NSButton(title: "Attach Files…", target: nil, action: nil)
+    private let names = NSTextField(labelWithString: "")
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        button.bezelStyle = .rounded
+        button.target = self
+        button.action = #selector(pick)
+        button.frame = NSRect(x: 0, y: 0, width: 120, height: frame.height)
+        names.frame = NSRect(x: 126, y: 4, width: frame.width - 126, height: 18)
+        names.lineBreakMode = .byTruncatingMiddle
+        names.textColor = .secondaryLabelColor
+        addSubview(button)
+        addSubview(names)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    @objc private func pick() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.message = "Files that show the problem: screenshots, a screen recording, a video"
+        guard panel.runModal() == .OK else { return }
+        files += panel.urls.filter { !files.contains($0) }
+        names.stringValue = files.map(\.lastPathComponent).joined(separator: ", ")
+        names.toolTip = names.stringValue
+    }
+}
+
+/// A TV's name as said to the person: one line of at most 200 characters (PROTOCOL.md 4n).
+func oneLine(_ s: String) -> String {
+    String(s.split(whereSeparator: { $0.isNewline || $0.isWhitespace }).joined(separator: " ").prefix(200))
 }
