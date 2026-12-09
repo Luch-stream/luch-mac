@@ -15,20 +15,24 @@ struct TVOffer: Equatable {
     var photo: Bool
     /// Documents too (a Luch receiver among its ways): any file goes.
     var doc = false
+    /// A speaker (nothing to look at on any of its ways): sound files only, no links.
+    var audioOnly = false
 
     /// "Show File…".
     var files: Bool { media || photo }
 
     /// The file panel's kinds: those the TV plays; empty: any.
     var types: [UTType] {
-        doc ? [] : (media ? [UTType.audiovisualContent] : []) + (photo ? [UTType.image] : [])
+        if audioOnly { return [UTType.audio] }
+        return doc ? [] : (media ? [UTType.audiovisualContent] : []) + (photo ? [UTType.image] : [])
     }
 
     /// `group` is the row's ways (TVs.groups); without them yet, the row's kind's.
     static func of(_ group: [Entry]?, row: String) -> TVOffer {
         let can = group?.map(\.can) ?? [TVKind.of(row).can]
-        return TVOffer(media: can.contains { $0.contains("media") }, photo: can.contains { $0.contains("photo") },
-                       doc: can.contains { $0.contains("doc") })
+        let media = can.contains { $0.contains("media") }
+        return TVOffer(media: media, photo: can.contains { $0.contains("photo") }, doc: can.contains { $0.contains("doc") },
+                       audioOnly: media && group.map { !$0.isEmpty && $0.allSatisfy { !$0.screen } } ?? false)
     }
 }
 
@@ -42,20 +46,22 @@ extension AppDelegate {
         let offer = TVOffer.of(groups.first { $0.contains { $0.id == r.id } }, row: r.id)
         // A Cast or DLNA speaker's own volume, with nothing cast to it (its sound from this Mac, or nothing).
         let speakerVolume = { [weak self] in
-            guard let self, self.caster.tvs.session(r.id) == nil, isSpeaker(groups, id: r.id),
-                  pickSound(groups, id: r.id)?.kind != .airplay else { return }
+            guard let self, self.caster.tvs.session(r.id) == nil, self.caster.tvs.ownVolumeWay(groups, row: r.id) != nil
+            else { return }
+            let v = self.caster.tvs.ownVolume(r.id)
             m.addItem(.separator())
-            m.addItem(self.tvVolumeItem(r, level: nil, muted: false))
+            m.addItem(self.tvVolumeItem(r, level: v?.level.map { Int($0.rounded()) }, muted: v?.muted ?? false))
         }
         guard offer.files else {
             speakerVolume()
             return m
         }
         m.addItem(.separator())
-        m.addItem(.run(offer.media ? "Show File…" : "Show Photos…", symbol: offer.media ? "doc" : "photo") { [weak self] in
+        let fileTitle = offer.audioOnly ? "Play Sound File…" : offer.media ? "Show File…" : "Show Photos…"
+        m.addItem(.run(fileTitle, symbol: offer.audioOnly ? "music.note" : offer.media ? "doc" : "photo") { [weak self] in
             self?.chooseFiles(for: r, types: offer.types)
         })
-        if offer.media {
+        if offer.media && !offer.audioOnly {
             let link = Self.clipboardLink()
             let linkTitle = link.flatMap { URL(string: $0)?.host }.map { "Show Link from Clipboard (\($0))" }
                 ?? "Show Link from Clipboard"

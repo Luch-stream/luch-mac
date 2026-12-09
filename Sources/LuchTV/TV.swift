@@ -61,7 +61,13 @@ public enum TVKind: String, CaseIterable, Comparable, Sendable {
 
 public struct TVError: Error, LocalizedError, Equatable {
     public let message: String
-    public init(_ message: String) { self.message = message }
+    /// What the TV said, where code depends on it: a Cast LAUNCH_ERROR's reason ("NOT_FOUND"), "NO_SOUND" when Cast
+    /// Streaming took none of the sound offered.
+    public var code: String?
+    public init(_ message: String, code: String? = nil) {
+        self.message = message
+        self.code = code
+    }
     public var errorDescription: String? { message }
 }
 

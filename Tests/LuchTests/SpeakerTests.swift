@@ -93,8 +93,11 @@ final class SpeakerTests: XCTestCase {
         let d = cast(fake.port, md: "Google Home", fn: "Bedroom", ca: "4")
         let want = MirrorWant(codecs: [], width: 0, height: 0, fps: 0, kbps: 0, audio: true)
         XCTAssertThrowsError(try CastMirror.start(d, want: want, delayMs: 100) { _ in }) { e in
-            XCTAssertTrue(LiveSound.castStreamingMissing(e.localizedDescription), e.localizedDescription)
+            XCTAssertEqual((e as? TVError)?.code, "NOT_FOUND")
+            XCTAssertTrue(LiveSound.castStreamingMissing(e), e.localizedDescription)
         }
+        XCTAssertFalse(LiveSound.castStreamingMissing(TVError("anything", code: "CANCELLED")))
+        XCTAssertTrue(LiveSound.castStreamingMissing(TVError("anything", code: "NO_SOUND")))
     }
 
     // MARK: - formats
@@ -321,6 +324,65 @@ final class SpeakerTests: XCTestCase {
         XCTAssertEqual(tvs.device(speaker.id)?.sink, ["http-get:*:audio/mpeg:*"])
     }
 
+    func testAStopWhileTheSpeakerLoadsStopsIt() throws {
+        let fake = try FakeCast(dur: 1)
+        fake.with { $0.loadDelay = 0.8 }
+        let srv = try files()
+        let d = cast(fake.port, md: LiveSound.castGroupModel, fn: "Downstairs", ca: "2084")
+        let link = try LiveSoundLink(d, server: srv, me: "127.0.0.1", title: "Mac (Luch)")
+        let feed = Feeder { link.audio($0, ptsUS: $1) }
+        defer { feed.stop() }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { link.stop() }
+        XCTAssertThrowsError(try link.play())
+        XCTAssertTrue(fake.with { $0.log.contains("media LOAD") })
+        XCTAssertNil(fake.with { $0.app }, "the speaker was left playing a dead link")
+        XCTAssertEqual(srv.sharedCount, 0)
+    }
+
+    func testASpeakerThatEndsTheLoadAtOnceIsAFailure() throws {
+        let fake = try FakeCast(dur: 1)
+        fake.with { $0.loadEnds = "ERROR" }
+        let srv = try files()
+        let d = cast(fake.port, md: LiveSound.castGroupModel, fn: "Downstairs", ca: "2084")
+        let link = try LiveSoundLink(d, server: srv, me: "127.0.0.1", title: "Mac (Luch)")
+        let feed = Feeder { link.audio($0, ptsUS: $1) }
+        defer { feed.stop() }
+        var ended: String?
+        link.onEnd = { ended = $0 }
+        XCTAssertThrowsError(try link.play())
+        XCTAssertNil(ended, "play() tells it, not onEnd")
+        XCTAssertEqual(srv.sharedCount, 0)
+    }
+
+    func testAnotherSessionEndingAtTheAddressKeepsTheStream() throws {
+        let srv = try files()
+        let stream = try LiveStream(LiveSound.Format(.wav))
+        let token = srv.shareLive(stream, client: "127.0.0.1")
+        let other = srv.share(.provided(key: "x"), client: "127.0.0.1", mime: "video/mp4")
+        let url = srv.url(host: "127.0.0.1", token: token, name: "sound.wav")
+        let feed = Feeder { stream.push($0, ptsUS: $1) }
+        defer { feed.stop() }
+        srv.forget(client: "127.0.0.1")
+        let r = try get(url, close: { stream.close() }, after: 1000)
+        XCTAssertTrue(r.head.hasPrefix("HTTP/1.1 200"), r.head)
+        XCTAssertEqual(srv.sharedCount, 1)
+        _ = other
+        srv.unshare(token)
+        XCTAssertEqual(srv.sharedCount, 0)
+    }
+
+    func testASpeakerRowOffersSoundFilesOnly() throws {
+        let r = FakeRenderer(dur: 600)
+        r.with { $0.sink = "http-get:*:audio/mpeg:*" }
+        let d = try XCTUnwrap(try SSDP.describe(r.location).get())
+        let offer = TVOffer.of([Entry(d)], row: d.id)
+        XCTAssertTrue(offer.audioOnly)
+        XCTAssertEqual(offer.types, [.audio])
+        let tvR = FakeRenderer(dur: 600)
+        let tv = try XCTUnwrap(try SSDP.describe(tvR.location).get())
+        XCTAssertFalse(TVOffer.of([Entry(tv)], row: tv.id).audioOnly)
+    }
+
     // MARK: - volume and the list
 
     func testASpeakersVolumeIsSetWithNothingCastToIt() throws {
@@ -339,9 +401,29 @@ final class SpeakerTests: XCTestCase {
         // Through the local API's command, as the menu sends it.
         let tvs = TVs()
         tvs.saw(d)
+        var changed = 0
+        tvs.onChange = { changed += 1 }
         let out = tvs.handle(["cmd": "volume", "what": "25"], row: d.id, luch: [], files: { throw TVError("none") })
         XCTAssertEqual(out?["ok"], .bool(true))
         XCTAssertEqual(fake.with { $0.volume }, 0.25, accuracy: 0.001)
+        XCTAssertEqual(tvs.ownVolume(d.id)?.level, 25, "the menu shows what was set")
+        XCTAssertEqual(changed, 1)
+        _ = tvs.handle(["cmd": "volume", "what": "mute"], row: d.id, luch: [], files: { throw TVError("none") })
+        XCTAssertEqual(tvs.ownVolume(d.id)?.muted, true)
+
+        // A DLNA TV (a screen) has its own volume while it plays this Mac's sound only.
+        let tvR = FakeRenderer(dur: 600)
+        var tv = try XCTUnwrap(try SSDP.describe(tvR.location).get())
+        tv.address = "127.0.0.9" // its own row, not a way of the Cast speaker at 127.0.0.1
+        tvs.saw(tv)
+        let groups = tvs.groups(luch: [])
+        XCTAssertNil(tvs.ownVolumeWay(groups, row: tv.id))
+        tvs.playsSound(tv.id, true)
+        XCTAssertEqual(tvs.ownVolumeWay(groups, row: tv.id)?.id, tv.id)
+        _ = tvs.handle(["cmd": "volume", "what": "9"], row: tv.id, luch: [], files: { throw TVError("none") })
+        XCTAssertEqual(tvR.with { $0.volume }, 9)
+        tvs.playsSound(tv.id, false)
+        XCTAssertNil(tvs.ownVolumeWay(groups, row: tv.id))
     }
 
     func testSpeakersAreListedAfterTheTVsWithTheirDelay() throws {

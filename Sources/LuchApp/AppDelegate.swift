@@ -215,6 +215,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         wireTogether()
         caster.tvs.onChange = { [weak self] in DispatchQueue.main.async { self?.refreshReceivers() } }
         tvMirroring.files = { [caster] in try caster.files() }
+        tvMirroring.soundRow = { [caster] row, yes in caster.tvs.playsSound(row, yes) }
         // Other TVs (DLNA, Chromecast, AirPlay screens) are real ones: not for a test instance.
         if !Home.isolated {
             caster.tvs.browse(AirPlayDNS.browser())

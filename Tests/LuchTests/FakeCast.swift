@@ -29,6 +29,9 @@ final class FakeTV {
     var fetchedType = ""
     /// Apps it does not have (LAUNCH_ERROR NOT_FOUND), as a speaker without the audio mirroring app.
     var lacks: [String] = []
+    /// Seconds it takes to answer a LOAD (a slow speaker), and an end it answers it with (IDLE for this reason).
+    var loadDelay = 0.0
+    var loadEnds: String?
     var state = "IDLE"
     var idleReason: String?
     var pos = 0.0
@@ -268,6 +271,8 @@ final class FakeCast: @unchecked Sendable {
         if type == "LOAD" {
             let media = v["media"] as? [String: Any] ?? [:]
             guard let url = media["contentId"] as? String else { return nil }
+            let delay = with { $0.loadDelay }
+            if delay > 0 { Thread.sleep(forTimeInterval: delay) }
             let okStream = ["BUFFERED", "LIVE", "NONE"].contains(media["streamType"] as? String ?? "")
             // The page's <video> asks for the start of the file.
             let video = testFetch(url, headers: ["Range": "bytes=0-"])
@@ -292,7 +297,11 @@ final class FakeCast: @unchecked Sendable {
                 t.rate = 1
                 t.idleReason = nil
                 t.activeTracks = (v["activeTrackIds"] as? [NSNumber] ?? []).map(\.intValue)
-                if v["autoplay"] as? Bool ?? true {
+                if let why = t.loadEnds {
+                    t.state = "IDLE"
+                    t.idleReason = why
+                    t.since = nil
+                } else if v["autoplay"] as? Bool ?? true {
                     t.state = "PLAYING"
                     t.since = now()
                 } else {

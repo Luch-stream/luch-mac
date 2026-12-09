@@ -82,7 +82,14 @@ public enum LiveSound {
     public static func noteFellBack(_ id: String) { _ = fellBackLock.withLock { fellBackIDs.insert(id) } }
 
     /// Whether a Cast Streaming failure means the speaker has no audio mirroring (and the live stream is the way):
-    /// the app is not there, or it takes none of the streams offered. Any other failure is told as it is.
+    /// the app is not there (LAUNCH_ERROR NOT_FOUND), or it takes none of the sound offered. Any other failure is told
+    /// as it is.
+    public static func castStreamingMissing(_ e: Error) -> Bool {
+        if let code = (e as? TVError)?.code { return code == "NOT_FOUND" || code == "NO_SOUND" }
+        return castStreamingMissing(e.localizedDescription)
+    }
+
+    /// The same by its words, for an error that has no code.
     public static func castStreamingMissing(_ why: String) -> Bool {
         let w = why.lowercased()
         return w.contains("not_found") || w.contains("no supported stream") || w.contains("did not take the sound")
@@ -189,13 +196,15 @@ public final class LiveStream: LiveFeed, @unchecked Sendable {
 
     public func listen() -> LiveListener {
         let l = LiveListener(head: format.kind == .wav ? LiveSound.wavHeader() : Data())
-        lock.withLock {
-            if closed { l.close() } else { listeners.append(l) }
-        }
         l.onClose = { [weak self, weak l] in
             guard let self, let l else { return }
             self.lock.withLock { self.listeners.removeAll { $0 === l } }
         }
+        let closedNow = lock.withLock { () -> Bool in
+            if !closed { listeners.append(l) }
+            return closed
+        }
+        if closedNow { l.close() }
         return l
     }
 
@@ -258,6 +267,8 @@ public final class LiveSoundLink: MirrorLink, @unchecked Sendable {
     private let lock = NSLock()
     private var session: TVSession?
     private var stopping = false
+    /// play() took: an end from the speaker is told by onEnd from now on.
+    private var started = false
 
     /// The format for `d` (a DLNA renderer's by what it lists, AAC or WAV for Cast), the stream shared with it.
     public init(_ d: Device, server: FileServer, me: String, title: String) throws {
@@ -283,21 +294,29 @@ public final class LiveSoundLink: MirrorLink, @unchecked Sendable {
         m.ours = true
         let onState: StateSink = { [weak self] _, v in
             guard let self, case let .mediaState(state) = v, state.state == "stopped" else { return }
-            let mine = self.lock.withLock { !self.stopping }
+            // Before play() returned, an end is play()'s to tell (it throws); after, it ends the link.
+            let mine = self.lock.withLock { !self.stopping && self.started }
             if mine { self.end(state.reason ?? "receiver") }
         }
         do {
             let s = device.kind == .dlna ? try DLNA.playLive(device, m, format: stream.format, onState: onState)
                 : try CastV2.playLive(device, m, onState: onState)
             // Stopped (or the capture ended) while the speaker took the link: it does not keep playing a dead one.
-            let late = lock.withLock { () -> Bool in
+            let (late, over) = lock.withLock { () -> (Bool, Bool) in
                 session = s
-                return stopping
+                let over = s.ended
+                if !stopping && !over { started = true }
+                return (stopping, over)
             }
             if late {
                 _ = s.ask(.stop)
                 close()
                 throw TVError("stopped before \(device.name) played")
+            }
+            // Over already (the speaker answered the LOAD with an end): nothing plays.
+            if over {
+                close()
+                throw TVError("\(device.name) did not play this Mac's sound: \(s.state.detail ?? s.state.reason ?? "it stopped")")
             }
             log("tv: \(device.name) plays this Mac's sound (\(stream.format.mime), about "
                 + "\((device.kind == .dlna ? LiveSound.dlnaMs : LiveSound.castHTTPMs) / 1000) s behind)")

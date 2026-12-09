@@ -350,7 +350,8 @@ public enum CastV2 {
                 let v = try ch.message(within: until - now())
                 switch v["type"] as? String {
                 case "LAUNCH_ERROR" where (v["requestId"] as? NSNumber)?.intValue == launch:
-                    throw TVError("the Chromecast could not start its player: \(v["reason"] as? String ?? "?")")
+                    throw TVError("the Chromecast could not start its player: \(v["reason"] as? String ?? "?")",
+                                  code: v["reason"] as? String ?? "LAUNCH_ERROR")
                 case "RECEIVER_STATUS":
                     guard let (s, t) = Self.app(app, in: v) else { continue }
                     guard ch.send(t, nsConnection, ["type": "CONNECT"]) else { throw gone }
@@ -373,10 +374,12 @@ public enum CastV2 {
     /// Launches the Default Media Receiver on `d` and has it play the live stream `m` (a speaker group, a speaker
     /// without the audio mirroring app).
     public static func playLive(_ d: Device, _ m: Media, onState: StateSink?) throws -> TVSession {
-        try play(d, onState: onState) { loadLive(m, session: $0) }
+        // A speaker that did not take it (or a stream that ended while it loaded) goes back to what it was.
+        try play(d, onState: onState, stopOnFail: true) { loadLive(m, session: $0) }
     }
 
-    static func play(_ d: Device, onState: StateSink?, body: (String) -> [String: Any]) throws -> TVSession {
+    static func play(_ d: Device, onState: StateSink?, stopOnFail: Bool = false,
+                     body: (String) -> [String: Any]) throws -> TVSession {
         let l = try launch(d, app: defaultMediaReceiver)
         let ch = l.ch
         do {
@@ -399,6 +402,9 @@ public enum CastV2 {
             }
             return s
         } catch {
+            if stopOnFail, let id = ch.request(platform, nsReceiver, ["type": "STOP", "sessionId": l.appSession]) {
+                _ = try? ch.answer(id, within: 2)
+            }
             ch.stream.close()
             throw error
         }

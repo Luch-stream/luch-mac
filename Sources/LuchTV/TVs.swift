@@ -88,6 +88,27 @@ public final class TVs {
         if prune(.dlna) || changed { onChange?() }
     }
 
+    private var ownVolumes: [String: VolumePayload] = [:]
+    private var soundRows = Set<String>()
+
+    /// Row `row` plays this Mac's sound (TVMirroring), or no longer does.
+    public func playsSound(_ row: String, _ yes: Bool) {
+        lock.withLock {
+            if yes { soundRows.insert(row) } else { soundRows.remove(row) }
+        }
+    }
+
+    /// The way a row's own volume is set with nothing cast to it: a Cast or DLNA speaker, or a Cast or DLNA TV
+    /// playing this Mac's sound; nil for any other row.
+    public func ownVolumeWay(_ groups: [[Entry]], row: String) -> Entry? {
+        guard let g = groups.first(where: { $0.contains { $0.id == row } }) else { return nil }
+        let sound = lock.withLock { soundRows.contains(row) }
+        return g.first { ($0.kind == .cast || $0.kind == .dlna) && (!$0.screen || sound) }
+    }
+
+    /// The row's own volume as last set or read here (ownVolumeWay); nil until then.
+    public func ownVolume(_ row: String) -> VolumePayload? { lock.withLock { ownVolumes[row] } }
+
     /// Notes a device; true when it is new or changed.
     @discardableResult
     public func saw(_ d: Device) -> Bool {
@@ -228,11 +249,12 @@ public final class TVs {
                 return ["ok": .bool(true)]
             case "volume":
                 let what = request["what"] as? String ?? ""
-                // A speaker (nothing cast to it, this Mac's sound or nothing): its own volume.
-                if playing == nil, let w = groups.first(where: { $0.contains { $0.id == row } })?
-                    .first(where: { !$0.screen && ($0.kind == .cast || $0.kind == .dlna) }), let d = device(w.id) {
+                // A speaker, or a TV playing this Mac's sound (nothing cast to it): its own volume.
+                if playing == nil, let w = ownVolumeWay(groups, row: row), let d = device(w.id) {
                     let msg = try Self.volumeMessage(what)
                     let v = d.kind == .cast ? try CastV2.setVolume(d, msg) : try DLNA.setVolume(d, msg)
+                    lock.withLock { ownVolumes[row] = v }
+                    onChange?()
                     return ["ok": .bool(true), "volume": .object(v.dictionary)]
                 }
                 guard let s = playing else {

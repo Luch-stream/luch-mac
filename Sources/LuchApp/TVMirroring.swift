@@ -30,6 +30,9 @@ final class TVMirroring: @unchecked Sendable {
     private var generation = 0
     /// The file server a speaker fetches this Mac's sound from (LiveSound).
     var files: (() throws -> FileServer)?
+    /// Told when a row starts and stops playing this Mac's sound (its own volume is set then: TVs.playsSound).
+    var soundRow: ((String, Bool) -> Void)?
+    private var soundOnly = false
 
     var active: Bool { row != nil }
 
@@ -80,6 +83,8 @@ final class TVMirroring: @unchecked Sendable {
         generation += 1
         let mine = generation
         self.row = row
+        self.soundOnly = soundOnly
+        if soundOnly { soundRow?(row, true) }
         kind = device.kind
         name = device.name
         line = ""
@@ -105,11 +110,14 @@ final class TVMirroring: @unchecked Sendable {
                 switch device.control {
                 case .cast where device.castGroup:
                     link = try live()
+                case .cast where soundOnly && !device.screen && LiveSound.fellBack(device.id):
+                    link = try live()
                 case .cast where soundOnly && !device.screen:
-                    // A speaker: Cast Streaming's audio app first (300 ms); one without it fetches the stream.
+                    // A speaker: Cast Streaming's audio app first (300 ms); one without it fetches the stream (and
+                    // does so from then on).
                     do {
                         link = try CastMirror.start(device, want: want, delayMs: delay, step: say)
-                    } catch where LiveSound.castStreamingMissing(error.localizedDescription) {
+                    } catch where LiveSound.castStreamingMissing(error) {
                         log("tv: \(device.name) has no Cast Streaming sound (\(error.localizedDescription)): live stream")
                         LiveSound.noteFellBack(device.id)
                         link = try live()
@@ -220,6 +228,8 @@ final class TVMirroring: @unchecked Sendable {
     }
 
     private func finish() {
+        if soundOnly, let row { soundRow?(row, false) }
+        soundOnly = false
         timer?.invalidate()
         timer = nil
         session = nil

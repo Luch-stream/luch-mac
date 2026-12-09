@@ -197,9 +197,14 @@ public final class FileServer {
     }
 
     /// Nothing shared with `client` is served any more (its session ended).
+    /// A live stream (`shareLive`) is not: another session ending at the same address (a DLNA Stop before a new
+    /// play, a Cast group at its leader's address) does not cut it; `unshare` ends it.
     public func forget(client: String) {
         lock.lock()
-        shared = shared.filter { $0.value.client != client }
+        shared = shared.filter {
+            if case .live = $0.value.item { return true }
+            return $0.value.client != client
+        }
         lock.unlock()
     }
 
@@ -416,11 +421,15 @@ public final class FileServer {
         if req.origin { head += "Access-Control-Allow-Origin: *\r\n" }
         head += "\r\n"
         guard write(fd, Data(head.utf8)), !req.head else { return }
+        // A TV that stops reading must not hold this thread for ever: a write waits a few seconds at most.
+        var wait = timeval(tv_sec: 5, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &wait, socklen_t(MemoryLayout<timeval>.size))
         let l = feed.listen()
         defer { l.close() }
         if !l.head.isEmpty, !write(fd, l.head) { return }
         while true {
             let (piece, timedOut) = l.next(within: 5)
+            if l.isClosed { return }
             if let piece {
                 if !write(fd, piece) { return }
             } else if !timedOut {
