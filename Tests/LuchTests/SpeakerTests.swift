@@ -97,6 +97,10 @@ final class SpeakerTests: XCTestCase {
             XCTAssertTrue(LiveSound.castStreamingMissing(e), e.localizedDescription)
         }
         XCTAssertFalse(LiveSound.castStreamingMissing(TVError("anything", code: "CANCELLED")))
+        // A refusal worded otherwise still goes by its words.
+        XCTAssertTrue(LiveSound.castStreamingMissing(TVError("the TV refused the stream: did not take the sound",
+                                                             code: "REFUSED")))
+        XCTAssertFalse(LiveSound.castStreamingMissing(TVError("the TV refused the stream: busy", code: "REFUSED")))
         let refused = CastOffer.answer(["type": "ANSWER", "seqNum": 3, "result": "error",
                                         "error": ["description": "No supported streams"]], seq: 3)
         guard case .failure(let e)? = refused else { return XCTFail("not a refusal") }
@@ -142,6 +146,7 @@ final class SpeakerTests: XCTestCase {
         XCTAssertEqual(String(decoding: h.prefix(4), as: UTF8.self), "RIFF")
         XCTAssertEqual(Array(h[4..<8]), [0xFF, 0xFF, 0xFF, 0xFF])
         XCTAssertEqual(String(decoding: h[36..<40], as: UTF8.self), "data")
+        XCTAssertEqual(Array(h[40..<44]), [0xFF, 0xFF, 0xFF, 0xFF], "the data size is unknown, not finite")
         XCTAssertEqual(Array(h[22..<28]), [2, 0, 0x80, 0xBB, 0, 0])
     }
 
@@ -358,6 +363,37 @@ final class SpeakerTests: XCTestCase {
         XCTAssertNil(ended, "play() tells it, not onEnd")
         XCTAssertNil(fake.with { $0.app }, "the receiver app was left launched")
         XCTAssertEqual(srv.sharedCount, 0)
+    }
+
+    func testASpeakerTakenByAnotherSenderDuringTheLoadIsNotStopped() throws {
+        let fake = try FakeCast(dur: 1)
+        fake.with { $0.loadEnds = "INTERRUPTED" }
+        let srv = try files()
+        let d = cast(fake.port, md: LiveSound.castGroupModel, fn: "Downstairs", ca: "2084")
+        let link = try LiveSoundLink(d, server: srv, me: "127.0.0.1", title: "Mac (Luch)")
+        let feed = Feeder { link.audio($0, ptsUS: $1) }
+        defer { feed.stop() }
+        XCTAssertThrowsError(try link.play())
+        XCTAssertNotNil(fake.with { $0.app }, "another sender's media was stopped")
+        XCTAssertFalse(fake.with { $0.log.contains("receiver STOP") })
+    }
+
+    func testAStartThatEndsLeavesALaterStartsLinkToStop() throws {
+        let srv = try files()
+        let d = cast(8009, md: LiveSound.castGroupModel, fn: "Downstairs", ca: "2084")
+        let a = try LiveSoundLink(d, server: srv, me: "127.0.0.1", title: "A")
+        let b = try LiveSoundLink(d, server: srv, me: "127.0.0.1", title: "B")
+        let box = TVMirroring.InFlight()
+        let since = box.count
+        XCTAssertTrue(box.begin(a, since: since))
+        XCTAssertTrue(box.begin(b, since: since))
+        box.end(a)
+        XCTAssertTrue(box.stop() === b, "A's end forgot B: a Stop during B's load would miss it")
+        // A start begun before that stop does not register.
+        let c = try LiveSoundLink(d, server: srv, me: "127.0.0.1", title: "C")
+        XCTAssertFalse(box.begin(c, since: since))
+        XCTAssertNil(box.stop())
+        for l in [a, b, c] { l.stop() }
     }
 
     func testAnotherSessionEndingAtTheAddressKeepsTheStream() throws {

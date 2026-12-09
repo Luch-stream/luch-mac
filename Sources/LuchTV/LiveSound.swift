@@ -85,7 +85,9 @@ public enum LiveSound {
     /// the app is not there (LAUNCH_ERROR NOT_FOUND), or it takes none of the sound offered. Any other failure is told
     /// as it is.
     public static func castStreamingMissing(_ e: Error) -> Bool {
-        if let code = (e as? TVError)?.code { return code == "NOT_FOUND" || code == "NO_SOUND" }
+        // By code where it is one of these; otherwise (a refusal worded otherwise, no code) by its words.
+        if let code = (e as? TVError)?.code, code == "NOT_FOUND" || code == "NO_SOUND" { return true }
+        if let code = (e as? TVError)?.code, code != "REFUSED" { return false }
         return castStreamingMissing(e.localizedDescription)
     }
 
@@ -167,7 +169,7 @@ public enum LiveSound {
         le16(4)
         le16(16)
         h.append(contentsOf: Array("data".utf8))
-        le32(UInt32.max - 36)
+        le32(UInt32.max) // unknown: a finite size would end a renderer that honours it after about 6 h
         return h
     }
 }

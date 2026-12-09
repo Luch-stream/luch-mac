@@ -53,7 +53,10 @@ final class TVMirroring: @unchecked Sendable {
             }
         }
 
-        func end() { lock.withLock { link = nil } }
+        /// `l`'s play is over: forgotten, unless another start's link took its place since.
+        func end(_ l: LiveSoundLink) {
+            lock.withLock { if link === l { link = nil } }
+        }
 
         /// A stop: the link in flight, if any, to be stopped.
         func stop() -> LiveSoundLink? {
@@ -186,7 +189,7 @@ final class TVMirroring: @unchecked Sendable {
                 // The speaker is told to play once the sound runs (a Chromecast answers the LOAD once it has some).
                 if let l = link as? LiveSoundLink {
                     let going = inFlight.begin(l, since: stopsAtStart)
-                    defer { inFlight.end() }
+                    defer { inFlight.end(l) }
                     do {
                         if !going { l.stop() }
                         try l.play()

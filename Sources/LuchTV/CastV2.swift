@@ -388,7 +388,8 @@ public enum CastV2 {
             }
             let first = try ch.answer(id, within: 30)
             guard first["type"] as? String == "MEDIA_STATUS" else {
-                throw TVError("the Chromecast could not play it: \(first["reason"] as? String ?? first["type"] as? String ?? "?")")
+                throw TVError("the Chromecast could not play it: \(first["reason"] as? String ?? first["type"] as? String ?? "?")",
+                              code: first["type"] as? String)
             }
             let s = TVSession(device: d, onState: onState)
             let p = Player(ch: ch, transport: l.transport, appSession: l.appSession, volume: l.volume, session: s)
@@ -397,7 +398,8 @@ public enum CastV2 {
                 // Over before it began (a picture shown and done, an error): the session ends with this. A live
                 // stream that did not play leaves no receiver app behind.
                 s.finish(why)
-                if stopOnFail, let id = ch.request(platform, nsReceiver, ["type": "STOP", "sessionId": l.appSession]) {
+                // Another sender's media took the receiver: its STOP would end theirs.
+                if stopOnFail, why != "replaced", let id = ch.request(platform, nsReceiver, ["type": "STOP", "sessionId": l.appSession]) {
                     _ = try? ch.answer(id, within: 2)
                 }
                 ch.stream.close()
@@ -406,7 +408,9 @@ public enum CastV2 {
             }
             return s
         } catch {
-            if stopOnFail, let id = ch.request(platform, nsReceiver, ["type": "STOP", "sessionId": l.appSession]) {
+            // A LOAD cancelled by another sender's is theirs now: no STOP.
+            if stopOnFail, (error as? TVError)?.code != "LOAD_CANCELLED",
+               let id = ch.request(platform, nsReceiver, ["type": "STOP", "sessionId": l.appSession]) {
                 _ = try? ch.answer(id, within: 2)
             }
             ch.stream.close()
