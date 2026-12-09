@@ -69,7 +69,7 @@ final class ConvertTests: XCTestCase {
         let v = Convert.plan(welcome: w, probe: probe("video/mp4", hevc, 3840, 2160, Convert.aac, fps: 60),
                              encoders: enc).video
         XCTAssertEqual(v.map { [$0.codec, "\($0.w)x\($0.h)@\($0.fps)"] }, [avc, "1280x720@60.0"])
-        let w30 = JSONValue.values(["media_types": ["video/mp4"], "hw": ["play": ["video": [avc: [
+        let w30 = JSONValue.values(["media_types": ["video/mp4", Convert.hls], "hw": ["play": ["video": [avc: [
             "decoder": "a", "hw": true, "fps": ["1080": 30, "720": 30, "480": 30]]]]]])
         let half = Convert.plan(welcome: w30, probe: probe("video/mp4", hevc, 3840, 2160, Convert.aac, fps: 60),
                                 encoders: enc).video
@@ -96,12 +96,19 @@ final class ConvertTests: XCTestCase {
     }
 
     func testOlderReceiverWithoutPlay() {
-        let w = JSONValue.values(["decoders": [avc], "max": "1920x1080"])
+        let w = JSONValue.values(["decoders": [avc], "max": "1920x1080", "media_types": ["video/mp4", Convert.hls]])
         XCTAssertEqual(Convert.plan(welcome: w, probe: probe("video/mp4", avc, 1920, 1080, Convert.aac),
                                     encoders: enc).way, .direct)
         let p = Convert.plan(welcome: w, probe: probe("video/mp4", hevc, 1920, 1080, Convert.ac3), encoders: enc)
         XCTAssertEqual(p.video?.codec, avc)
         XCTAssertEqual(p.sound?.codec, Convert.aac)
+    }
+
+    func testNoHlsNoConversion() {
+        let w = JSONValue.values(["decoders": [avc], "max": "1920x1080"])
+        let p = Convert.plan(welcome: w, probe: probe("video/x-matroska", hevc, 1920, 1080, Convert.ac3), encoders: enc)
+        XCTAssertEqual(p.way, .direct)
+        XCTAssertEqual(p.why.last, "no HLS to convert to")
     }
 
     func testNoHardwareIsH264OnTheProcessorAt1080() {

@@ -149,7 +149,12 @@ public enum Convert {
         let a = probe.a.indices.contains(track) ? probe.a[track] : probe.a.first
         var soundOK = a.map { soundPlays(w, $0.codec) } ?? true
         if !soundOK, let a { why.append("sound \(a.codec)") }
+        // A conversion goes out as HLS: a receiver whose player does not list it (or that lists nothing, as before
+        // media_types) gets the file as it is, as it did before conversions.
         if containerOK, videoOK, soundOK { return Plan(way: .direct, video: nil, sound: nil, why: why) }
+        if !lists(w["media_types"], hls) {
+            return Plan(way: .direct, video: nil, sound: nil, why: why + ["no HLS to convert to"])
+        }
         // Leaving the container: what fMP4 does not carry is converted too.
         videoOK = videoOK && probe.v.map { mp4Video.contains($0.codec) } ?? true
         soundOK = soundOK && a.map { mp4Sound.contains($0.codec) } ?? true
@@ -162,7 +167,10 @@ public enum Convert {
     /// The sound format plays here: hw.play.audio lists it, or (an older receiver) hw.audio does; a receiver with
     /// neither plays AAC and MP3, as every Android does.
     public static func soundPlays(_ w: JSONValue, _ codec: String) -> Bool {
-        if let m = w["hw"]["play"]["audio"].object { return m[codec] != nil }
+        // As the typed welcome reads it (PlaySound): an entry whose way is not one of the protocol's is none.
+        if let m = w["hw"]["play"]["audio"].object {
+            return ["decoder", "ext", "passthrough"].contains(m[codec]?["by"].string ?? "")
+        }
         if let l = w["hw"]["audio"].array { return l.contains(.string(codec)) }
         return codec == aac || codec == "audio/mpeg"
     }
