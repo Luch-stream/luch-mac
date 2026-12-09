@@ -234,11 +234,11 @@ SWIFT_TYPES = {
     # The picture's colour in `start.video` (PROTOCOL.md 4, Colour).
     "StartColor": "StartColor", "StartHdrMeta": "StartHdrMeta", "StartMastering": "StartMastering",
     # What cast media plays here (PROTOCOL.md 5, hw.play).
-    "Play": "Play", "PlayCodec": "PlayCodec", "PlayDecoder": "PlayDecoder",
+    "Play": "Play", "PlayCodec": "PlayCodec", "PlayDecoder": "PlayDecoder", "PlaySound": "PlaySound",
 }
 # Structs (and message fields) read as the schema has them (SchemaTypes.keep), as luch-proto's msg reads them: what
 # was read writes back valid, and a struct without one of its required fields is not read at all.
-STRICT = {"Play", "PlayCodec", "PlayDecoder", "ErrorFormat", ("error", "why")}
+STRICT = {"Play", "PlayCodec", "PlayDecoder", "PlaySound", "ErrorFormat", ("error", "why")}
 # Objects the schemas spell out in place, without a title: their Swift name by (message or struct, field).
 INLINE_TYPES = {
     # media_failed's source beyond the decoders (PROTOCOL.md 4b).
