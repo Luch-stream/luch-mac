@@ -48,6 +48,28 @@ final class ReportFilesTests: XCTestCase {
         XCTAssertEqual(plan([("README", 1_048_576), ("README", 1_048_576)]).map { $0[1] }, ["README", "README-2"])
     }
 
+    /// A name whose extension leaves no room for -2 (Android crashed on it): another name still, within 80, no dot first.
+    func testAnOddExtensionStillGetsANameOfItsOwn() {
+        let odd = "a." + String(repeating: "x", count: 78)
+        let names = plan([(odd, 10), (odd, 10), (odd, 10)]).map { $0[1] }
+        XCTAssertEqual(names[0], odd)
+        XCTAssertEqual(Set(names).count, 3, "\(names)")
+        for n in names {
+            XCTAssertLessThanOrEqual(n.count, 80, n)
+            XCTAssertFalse(n.hasPrefix("."), n)
+            XCTAssertEqual(ReportFiles.safeName(n), n, "a safe name as it is")
+        }
+        let dots = "." + String(repeating: "y", count: 79)
+        var taken: Set<String> = []
+        let first = ReportFiles.unique(ReportFiles.safeName("b" + dots), &taken)
+        let second = ReportFiles.unique(first, &taken)
+        XCTAssertNotEqual(second, first)
+        XCTAssertLessThanOrEqual(second.count, 80)
+        XCTAssertFalse(second.hasPrefix("."))
+        var t2: Set<String> = ["." + String(repeating: "z", count: 2)]
+        XCTAssertFalse(ReportFiles.unique(".zz", &t2).isEmpty)
+    }
+
     // MARK: - answers
 
     private func steps(_ replies: [(Int, String?, String?, Bool)]) -> (done: Bool, pauses: [Int], stopRest: Bool) {
@@ -125,7 +147,12 @@ final class ReportFilesTests: XCTestCase {
         var got: [TestRequest] = []
         var puts: [TestResponse]
         var event = TestResponse(status: 200, body: Data(#"{"id":"x"}"#.utf8))
-        lazy var server = TestHTTPServer { [unowned self] r in
+        /// Runs as a PUT comes in, before it is answered.
+        var onPut: (() -> Void)?
+        lazy var server = TestHTTPServer { [weak self] r in
+            // A PUT held past its test's end finds no fake.
+            guard let self else { return TestResponse(status: 500) }
+            if r.method == "PUT" { onPut?() }
             lock.lock()
             defer { lock.unlock() }
             got.append(r)
@@ -286,6 +313,52 @@ final class ReportFilesTests: XCTestCase {
         XCTAssertEqual(fake.requests.map(\.method), ["POST"])
         let e = try event(fake.requests[0])
         XCTAssertNil((e["tags"] as? [String: String])?["uploads"], "no uploads: no tag")
+    }
+
+    /// Stop while a file goes: the PUT under way ends, the send ends at once, the event still counts.
+    func testStopEndsAnUploadUnderWay() throws {
+        let hold = DispatchSemaphore(value: 0)
+        let fake = Fake([])
+        let inPut = DispatchSemaphore(value: 0)
+        fake.onPut = {
+            inPut.signal()
+            _ = hold.wait(timeout: .now() + 20)
+        }
+        defer { hold.signal() }
+        let dsn = try XCTUnwrap(ReportSender.DSN("http://k@127.0.0.1:\(fake.server.port)/3"))
+        let upload = ReportSender.Upload(try report(attached: [try big("a.mp4"), try big("b.mp4")]), to: dsn)
+        let done = expectation(description: "ended")
+        var out: Result<ReportSender.Sent, ReportError>?
+        upload.start(progress: { _ in }) { r in
+            out = r
+            done.fulfill()
+        }
+        XCTAssertEqual(inPut.wait(timeout: .now() + 10), .success)
+        let stopped = Date()
+        upload.cancel()
+        wait(for: [done], timeout: 5)
+        XCTAssertLessThan(Date().timeIntervalSince(stopped), 3)
+        XCTAssertEqual(try XCTUnwrap(out).get().notSent, ["a.mp4: stopped", "b.mp4: stopped"])
+    }
+
+    /// Stop during a retry's pause: the pause ends there, nothing more is sent.
+    func testStopEndsARetrysPause() throws {
+        let fake = Fake([refusal(503, "busy", headers: [("Retry-After", "60")])])
+        let dsn = try XCTUnwrap(ReportSender.DSN("http://k@127.0.0.1:\(fake.server.port)/3"))
+        let paused = DispatchSemaphore(value: 0)
+        // The pause never ends by itself: only Stop ends it.
+        let upload = ReportSender.Upload(try report(attached: [try big("a.mp4")]), to: dsn) { _, _ in paused.signal() }
+        let done = expectation(description: "ended")
+        var out: Result<ReportSender.Sent, ReportError>?
+        upload.start(progress: { _ in }) { r in
+            out = r
+            done.fulfill()
+        }
+        XCTAssertEqual(paused.wait(timeout: .now() + 10), .success)
+        upload.cancel()
+        wait(for: [done], timeout: 5)
+        XCTAssertEqual(try XCTUnwrap(out).get().notSent, ["a.mp4: stopped"])
+        XCTAssertEqual(fake.requests.filter { $0.method == "PUT" }.count, 1)
     }
 
     func testARefusedEventPutsNothing() throws {

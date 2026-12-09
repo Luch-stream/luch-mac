@@ -110,16 +110,19 @@ public enum ReportFiles {
 
     private static func dropDots(_ s: String) -> String { String(s.drop { $0 == "." }) }
 
-    /// `name`, or with -2, -3... before its extension (from its last dot) when taken; then taken.
+    /// `name`, or with -2, -3... before its extension (from its last dot) when taken; then taken. An extension that
+    /// leaves no room keeps the suffix's last 80 characters; nothing left is "file-k".
     static func unique(_ name: String, _ taken: inout Set<String>) -> String {
         var n = name
         let dot = name.lastIndex(of: ".").flatMap { $0 > name.startIndex ? $0 : nil }
         let stem = dot.map { String(name[..<$0]) } ?? name, ext = dot.map { String(name[$0...]) } ?? ""
         var k = 2
         while taken.contains(n) {
-            let suffix = "-\(k)\(ext)"
-            let s = stem.count + suffix.count > nameMax ? String(stem.suffix(max(0, nameMax - suffix.count))) : stem
-            n = dropDots(s + suffix)
+            var suffix = "-\(k)\(ext)"
+            if suffix.count > nameMax { suffix = String(suffix.suffix(nameMax)) }
+            let cut = min(stem.count, max(0, stem.count + suffix.count - nameMax))
+            n = dropDots(String(stem.dropFirst(cut)) + suffix)
+            if n.isEmpty { n = "file-\(k)" }
             k += 1
         }
         taken.insert(n)

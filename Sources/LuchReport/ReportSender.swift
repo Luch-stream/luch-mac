@@ -175,6 +175,8 @@ public enum ReportSender {
         private var progress: (Double) -> Void = { _ in }
         private let lock = NSLock()
         private var cancelled = false
+        /// The retry's pause under way: Stop ends it at once.
+        private var resume: (() -> Void)?
 
         public init(_ report: ProblemReport.Result, to dsn: DSN, pause: @escaping Pause = Upload.later) {
             self.report = report
@@ -258,8 +260,28 @@ public enum ReportSender {
             lock.lock()
             cancelled = true
             let t = task
+            let r = resume
+            resume = nil
             lock.unlock()
             t?.cancel()
+            r?()
+        }
+
+        /// The pause, ended by whichever comes first: its time or Stop; `then` once.
+        private func wait(_ seconds: Double, then: @escaping () -> Void) {
+            let once = { [self] in
+                lock.lock()
+                let r = resume
+                resume = nil
+                lock.unlock()
+                r?()
+            }
+            lock.lock()
+            let stop = cancelled
+            if !stop { resume = then }
+            lock.unlock()
+            if stop { return then() }
+            pause(seconds, once)
         }
 
         private func advance(_ bytes: Int) {
@@ -307,7 +329,7 @@ public enum ReportSender {
                 case .done:
                     then(nil, false)
                 case let .again(s):
-                    pause(Double(s)) { [self] in
+                    wait(Double(s)) { [self] in
                         if stopped { return then("stopped", true) }
                         put(f, retries: retries + 1, then: then)
                     }
