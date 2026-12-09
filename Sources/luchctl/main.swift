@@ -93,10 +93,14 @@ case "list":
         let kind = receiver["kind"] as? String ?? "luch"
         // The TV's volume and battery as Luch.app last heard them (`luchctl levels` asks again).
         let levels = (receiver["levels"] as? [String: Any])?["text"] as? String ?? ""
+        // What the TV shows, from whom (PROTOCOL.md 4o).
+        let show = receiver["show"] as? String ?? ""
         return ["\(name)\(mirroring)", "\(address):\(port)", iface.isEmpty ? "-" : iface, kind, model,
-                levels.isEmpty ? "-" : levels]
+                levels.isEmpty ? "-" : levels, show.isEmpty ? "-" : show]
     }
-    if !rows.isEmpty { Table.print(header: ["RECEIVER", "ADDRESS", "NET", "KIND", "MODEL", "LEVELS"], rows: rows) }
+    if !rows.isEmpty {
+        Table.print(header: ["RECEIVER", "ADDRESS", "NET", "KIND", "MODEL", "LEVELS", "SHOWING"], rows: rows)
+    }
 
 case "levels":
     // Every TV asked for its volume and battery (PROTOCOL.md 4e), the answers read once they had their time.
@@ -104,11 +108,14 @@ case "levels":
     Thread.sleep(forTimeInterval: 1.7)
     // Every TV listed, {} for one that told nothing.
     let known = (call(["cmd": "levels"])["levels"] as? [[String: Any]] ?? []).filter {
-        !(((($0["levels"] as? [String: Any])?["text"] as? String) ?? "").isEmpty)
+        !(((($0["levels"] as? [String: Any])?["text"] as? String) ?? "").isEmpty) || !(($0["show"] as? String) ?? "").isEmpty
     }
     if known.isEmpty { print("no TV told a volume or a battery below 100%") }
     for tv in known {
-        print("\(tv["name"] as? String ?? "?")\t\((tv["levels"] as? [String: Any])?["text"] as? String ?? "")")
+        // The levels, then what it shows (PROTOCOL.md 4o) when anything.
+        let line = [(tv["levels"] as? [String: Any])?["text"] as? String ?? "", tv["show"] as? String ?? ""]
+            .filter { !$0.isEmpty }.joined(separator: " · ")
+        print("\(tv["name"] as? String ?? "?")\t\(line)")
     }
 
 case "mirror":

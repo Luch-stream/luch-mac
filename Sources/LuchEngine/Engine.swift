@@ -263,6 +263,10 @@ public final class Engine: @unchecked Sendable {
     private var levelsNow = TVLevels()
     /// The TV's levels as last heard in this session.
     public var levels: TVLevels { locked(levelsLock) { levelsNow } }
+    /// What the TV shows as the session hears it (PROTOCOL.md 4o): the welcome's show, then every show_state.
+    /// Called on the session's task.
+    public var onShow: ((TVShowing) -> Void)?
+    private var showNow = TVShowing()
     /// The session ended on its own (receiver bye, capture error, socket loss).
     public var onStopped: ((String) -> Void)?
     public private(set) var receiver: Receiver?
@@ -330,7 +334,8 @@ public final class Engine: @unchecked Sendable {
         warmth = options.warmth
         let identity = senderIdentity()
         // TLS and pairing when the receiver offers them (Connector); fails with "asks for pairing" while a code waits.
-        let want = ["mirror", "reports"] + (input == nil ? [] : [InputControl.want])
+        // "show": the TV pushes what it shows (PROTOCOL.md 4o) only to a connection that asks.
+        let want = ["mirror", "reports", "show"] + (input == nil ? [] : [InputControl.want])
         let connection = try await Connector.shared.open(r, hello: HelloPayload(app: Proto.app, id: identity.id,
                                                                               name: identity.name,
                                                                               v: Int(Proto.version), want: want))
@@ -346,6 +351,7 @@ public final class Engine: @unchecked Sendable {
         log(caps.describe())
         input?.welcome(welcome, name: caps.name)
         noteLevels { $0.apply(welcome: connection.welcome.dictionary.jsonObject) }
+        noteShow { $0.apply(welcome: connection.welcome.dictionary.jsonObject) }
         self.caps = caps
         if options.soundOnly {
             try await startSound(ctl, caps: caps, receiver: r)
@@ -830,6 +836,7 @@ public final class Engine: @unchecked Sendable {
     private func handle(_ msg: Message) async {
         if input?.handle(msg) == true { return }
         if ["volume", "device", "stats"].contains(msg.type) { noteLevels { $0.apply(message: msg) } }
+        if case .showState = msg { noteShow { $0.apply(message: msg) } }
         switch msg {
         case .keyframe:
             log("<- keyframe request")
@@ -857,12 +864,27 @@ public final class Engine: @unchecked Sendable {
             // Mirroring answered ready, but nobody opened its screen on the TV in a minute (PROTOCOL.md 4).
             log("<- stop: screen_not_shown")
             await stop(reason: "screen_not_shown")
+        case let .stop(s) where s.reason == "stopped_elsewhere":
+            // Another paired device stopped this show (PROTOCOL.md 4o): its person is told who.
+            let who = s.extra["who"]?.string ?? ""
+            log("<- stop: stopped_elsewhere by \(who)")
+            await stop(reason: Plain.stoppedElsewhere + who)
         case .stop, .bye:
             log("<- \(msg.type)")
             await stop(reason: "receiver stopped")
         default:
             break
         }
+    }
+
+    /// Changes the show and tells `onShow` when it moved.
+    private func noteShow(_ change: (inout TVShowing) -> Void) {
+        let (now, moved) = locked(levelsLock) { () -> (TVShowing, Bool) in
+            let before = showNow
+            change(&showNow)
+            return (showNow, showNow != before)
+        }
+        if moved { onShow?(now) }
     }
 
     /// Changes the levels and tells `onLevels` when they moved.

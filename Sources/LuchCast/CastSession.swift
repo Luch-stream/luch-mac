@@ -174,9 +174,10 @@ public final class CastSession: @unchecked Sendable {
     /// `id` and `name` say who this sender is in the hello (a phone gives its own, not this Mac's).
     public static func open(_ r: Receiver, id: String, name: String, app: String,
                             connector: Connector = .shared) async throws -> CastSession {
-        // TLS and pairing when the receiver offers them; fails with "asks for pairing" while a code waits.
+        // TLS and pairing when the receiver offers them; fails with "asks for pairing" while a code waits. "show":
+        // the TV pushes what it shows (PROTOCOL.md 4o) only to a connection that asks.
         let c = try await connector.open(r, hello: HelloPayload(app: app, id: id, name: name, v: Int(Proto.version),
-                                                                want: ["media", "photo", "reports"]))
+                                                                want: ["media", "photo", "reports", "show"]))
         guard case let .welcome(welcome) = c.welcome else { throw CastError.bad("\(r.name): not a welcome") }
         let s = CastSession(receiver: r, ctl: c.channel, welcome: welcome)
         s.volumeNow = welcome.volume
@@ -241,6 +242,9 @@ public final class CastSession: @unchecked Sendable {
         case let .volume(volume):
             lock.withLock { volumeNow = volume }
             onShowing?()
+        case let .stop(stop) where stop.reason == "stopped_elsewhere":
+            // Another paired device stopped the show (PROTOCOL.md 4o): who, for its person.
+            ended(TVShowing.stoppedElsewhere + (stop.extra["who"]?.string ?? ""))
         case let .stop(stop):
             ended(stop.reason ?? "receiver")
         default:

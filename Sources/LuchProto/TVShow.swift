@@ -25,6 +25,9 @@ public struct TVShowing: Equatable, Sendable {
     static let kinds: Set<String> = ["none", "busy", "mirror", "audio", "media", "photo", "doc"]
     /// What a show without a title is called, by kind.
     static let unnamed = ["mirror": "screen", "audio": "sound", "media": "video", "photo": "photos", "doc": "document"]
+    /// Why a session of this sender ended when another device stopped its show (a stop with reason
+    /// stopped_elsewhere), the stopper's name after it.
+    public static let stoppedElsewhere = "stopped_elsewhere: "
     /// A title or a name is cut to this many code points.
     public static let maxText = 60
 

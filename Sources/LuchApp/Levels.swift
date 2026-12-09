@@ -1,7 +1,8 @@
-// The TV's levels next to its name in the menu (PROTOCOL.md 4e): "Living room TV  🔊 35% · 🔋 80%". When the menu
-// opens, every TV in it is asked at once (a Luch receiver with a probe hello, a Chromecast with GET_STATUS, a DLNA
-// renderer over RenderingControl), and each answer changes its row in place, the menu already open. A show keeps its
-// TV's row current from what the session hears. Nothing waits: the menu opens with what was known.
+// The TV's levels next to its name in the menu (PROTOCOL.md 4e): "Living room TV  🔊 35% · 🔋 80%", and under it what
+// the TV shows (4o): "▶ showing Big Buck Bunny from Linux Laptop". When the menu opens, every TV in it is asked at once
+// (a Luch receiver with a probe hello, over TLS with its pin when paired, a Chromecast with GET_STATUS, a DLNA renderer
+// over RenderingControl), and each answer changes its row in place, the menu already open. A show keeps its TV's row
+// current from what the session hears. Nothing waits: the menu opens with what was known.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import AppKit
 import LuchNet
@@ -10,8 +11,9 @@ import LuchTV
 
 /// How one row's levels are asked for.
 enum LevelsAsk: Equatable, Sendable {
-    /// A Luch receiver: the probe hello on its plain port.
-    case luch(host: String, port: UInt16, interfaceIndex: UInt32)
+    /// A Luch receiver: the probe hello on its plain port, or on `tlsPort` with its pin when this Mac is paired with
+    /// `id` (its whole show comes then).
+    case luch(host: String, port: UInt16, interfaceIndex: UInt32, id: String = "", tlsPort: UInt16 = 0)
     /// A TV without Luch, by its device id (Cast, DLNA).
     case tv(String)
     /// Something plays there for us: its session's last word, no question needed.
@@ -36,7 +38,7 @@ enum LevelsAsk: Equatable, Sendable {
             if (r?.tlsPort ?? 0) > 0 {
                 guard TVLevels.shouldAsk(tls: true, connected: false, askedAgo: askedAgo) else { return nil }
                 return .luch(host: r?.address ?? l.address, port: r?.port ?? l.port,
-                             interfaceIndex: r?.interfaceIndex ?? 0)
+                             interfaceIndex: r?.interfaceIndex ?? 0, id: l.id, tlsPort: r?.tlsPort ?? 0)
             }
         }
         if let tv = ways.first(where: { $0.kind == .cast }) ?? ways.first(where: { $0.kind == .dlna }) {
@@ -52,6 +54,11 @@ enum LevelsAsk: Equatable, Sendable {
 /// on the main thread only, the questions hop back to it before touching anything.
 final class LevelsBoard: @unchecked Sendable {
     private(set) var known: [String: TVLevels] = [:]
+    /// What each TV shows (PROTOCOL.md 4o), and when it was last heard.
+    private(set) var shows: [String: TVShowing] = [:]
+    private var showHeard: [String: Date] = [:]
+    /// This Mac's own id: its own show says "this device".
+    var ownID = senderIdentity().id
     /// The menu's row for each id and its title without the levels.
     private var rows: [String: (item: NSMenuItem, title: NSAttributedString)] = [:]
     /// Rows asked and not answered yet: opening the menu again does not ask them twice.
@@ -65,22 +72,47 @@ final class LevelsBoard: @unchecked Sendable {
         asked[id].map { now.timeIntervalSince($0) }
     }
 
-    /// The row's title with its levels after it, small and grey: "Living room TV  🔊 35% · 🔋 80%".
-    static func title(_ base: NSAttributedString, _ levels: TVLevels?) -> NSAttributedString {
-        guard let levels, !levels.text.isEmpty else { return base }
-        let s = NSMutableAttributedString(attributedString: base)
-        s.append(NSAttributedString(string: "   " + levels.text, attributes: [
+    /// The row's title with its levels after it, small and grey: "Living room TV  🔊 35% · 🔋 80%", and what the TV
+    /// shows on a line under it.
+    static func title(_ base: NSAttributedString, _ levels: TVLevels?, show: String = "") -> NSAttributedString {
+        let small: [NSAttributedString.Key: Any] = [
             .font: NSFont.menuFont(ofSize: NSFont.smallSystemFontSize),
             .foregroundColor: NSColor.secondaryLabelColor,
-        ]))
+        ]
+        let s = NSMutableAttributedString(attributedString: base)
+        if let levels, !levels.text.isEmpty { s.append(NSAttributedString(string: "   " + levels.text, attributes: small)) }
+        if !show.isEmpty { s.append(NSAttributedString(string: "\n" + show, attributes: small)) }
         return s
+    }
+
+    /// The line of what `id` shows; "" when nothing.
+    func showText(_ id: String) -> String {
+        shows[id]?.text(ownID: ownID) ?? ""
+    }
+
+    /// What `id` shows changed (a welcome, a show_state, a session's word): kept, and its row changed in place.
+    func setShow(_ id: String, _ show: TVShowing, now: Date = Date()) {
+        showHeard[id] = now
+        shows[id] = show
+        retitle(id)
+    }
+
+    /// A welcome or a show_state a session heard from `id`, read onto what was known.
+    func heardShow(_ id: String, _ m: Message) {
+        var show = shows[id] ?? TVShowing()
+        if case .welcome = m { show.apply(welcome: m.dictionary.jsonObject) } else { show.apply(message: m) }
+        setShow(id, show)
+    }
+
+    private func retitle(_ id: String) {
+        if let row = rows[id] { row.item.attributedTitle = Self.title(row.title, known[id], show: showText(id)) }
     }
 
     /// The menu was built again: these are its rows now, shown with what is known.
     func show(_ item: NSMenuItem, row id: String) {
         let base = item.attributedTitle ?? NSAttributedString(string: item.title)
         rows[id] = (item, base)
-        item.attributedTitle = Self.title(base, known[id])
+        item.attributedTitle = Self.title(base, known[id], show: showText(id))
     }
 
     func forgetRows() {
@@ -95,6 +127,13 @@ final class LevelsBoard: @unchecked Sendable {
 
     /// The query of `id` failed: what was heard less than 2 minutes ago stays, older values are cleared.
     func failed(_ id: String, now: Date = Date()) {
+        if var show = shows[id] {
+            show.queryFailed(heardAgo: showHeard[id].map { now.timeIntervalSince($0) } ?? .infinity)
+            if show != shows[id] {
+                shows[id] = show
+                retitle(id)
+            }
+        }
         guard var levels = known[id] else { return }
         levels.queryFailed(heardAgo: heard[id].map { now.timeIntervalSince($0) } ?? .infinity)
         if levels != known[id] { show(id, levels) }
@@ -102,7 +141,7 @@ final class LevelsBoard: @unchecked Sendable {
 
     private func show(_ id: String, _ levels: TVLevels) {
         known[id] = levels
-        if let row = rows[id] { row.item.attributedTitle = Self.title(row.title, levels) }
+        retitle(id)
     }
 
     /// Asks each row in `asks` that is not being asked already; answers come back on the main thread through `set`,
@@ -126,11 +165,18 @@ final class LevelsBoard: @unchecked Sendable {
             let device: Device?
             if case let .tv(id) = ask { device = tvs.device(id) } else { device = nil }
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                let levels: TVLevels?
+                var levels: TVLevels?
+                var welcome: [String: Any]?
                 switch ask {
-                case let .luch(host, port, index):
-                    levels = TVLevels.querySync(host: host, port: port, interfaceIndex: index, onto: base,
-                                                timeout: timeout)
+                case let .luch(host, port, index, id, tlsPort):
+                    let r = Receiver(id: id, name: id, model: "", address: host, interfaceName: "",
+                                     interfaceIndex: index, port: port, service: "", tlsPort: tlsPort)
+                    welcome = Connector.shared.queryWelcomeSync(r, timeout: timeout)
+                    levels = welcome.map { w in
+                        var l = base
+                        l.apply(welcome: w)
+                        return l
+                    }
                 case .tv:
                     levels = device.flatMap { TVLevels.of($0, onto: base, timeout: timeout) }
                 case .session:
@@ -139,6 +185,11 @@ final class LevelsBoard: @unchecked Sendable {
                 DispatchQueue.main.async {
                     guard let self else { return }
                     self.asking.remove(row)
+                    if let welcome {
+                        var show = TVShowing()
+                        show.apply(welcome: welcome)
+                        self.setShow(row, show)
+                    }
                     if let levels { self.set(row, levels) } else { self.failed(row) }
                 }
             }

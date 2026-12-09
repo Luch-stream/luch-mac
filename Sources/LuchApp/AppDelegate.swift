@@ -205,6 +205,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         startLocalServer()
         caster.onChange = { [weak self] in DispatchQueue.main.async { self?.rebuildMenu() } }
         caster.onWait = { r, w in ScreenNotices.tell(r, w) }
+        caster.onShow = { [weak self] id, m in DispatchQueue.main.async { self?.levels.heardShow(id, m) } }
+        caster.onStoppedElsewhere = { [weak self] _, words in
+            DispatchQueue.main.async {
+                self?.state = words
+                self?.rebuildMenu()
+            }
+        }
         pairPrompt.start()
         pairPrompt.onChange = { [weak self] in self?.rebuildMenu() }
         ReportNotices.shared.start()
@@ -329,14 +336,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                  "port": Int(receiver.port), "kind": TVKind.of(receiver.id).rawValue,
                  "mirroring": (engine != nil && currentReceiverID == receiver.id) || tvMirroring.row == receiver.id,
                  "media_types": caster.mediaTypes(receiver.id) ?? finding.finder.cachedWelcome(receiver.id)?["media_types"] ?? NSNull(),
-                 "levels": levels.known[receiver.id]?.dictionary ?? [:]]
+                 "levels": levels.known[receiver.id]?.dictionary ?? [:], "show": levels.showText(receiver.id)]
             }]
         case "levels":
             // The TVs' volume and battery as known now, every TV listed ({} when nothing is known); with "refresh",
             // each is asked again (not waited for), its answer in a later call.
             if request["refresh"] as? Bool == true { askLevels() }
             return ["levels": receivers.map { r in
-                ["id": r.id, "name": r.name, "levels": levels.known[r.id]?.dictionary ?? [:]]
+                ["id": r.id, "name": r.name, "levels": levels.known[r.id]?.dictionary ?? [:],
+                 "show": levels.showText(r.id)]
             }]
         case "state":
             return ["state": state, "streaming": engine != nil, "stats": statsDictionary()]
@@ -817,6 +825,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         engine.onLevels = { [weak self] l in
             DispatchQueue.main.async { self?.levels.set(receiver.id, l) }
         }
+        engine.onShow = { [weak self] show in
+            DispatchQueue.main.async { self?.levels.setShow(receiver.id, show) }
+        }
         let this = ObjectIdentifier(engine)
         engine.onStopped = { [weak self] reason in
             DispatchQueue.main.async {
@@ -1072,12 +1083,40 @@ extension AppDelegate {
             addShowing(kind, session: s, to: m, receiver: r)
         }
 
+        addShowControls(to: m, receiver: r)
+
         m.addItem(.separator())
         m.addItem(volumeItem(r))
         m.addItem(.run("Turn Off the TV", symbol: "power") { [weak self] in self?.send(["cmd": "sleep"], to: r) })
         m.addItem(.separator())
         pairPrompt.menuItems(for: r) { [weak self] in self?.send(["cmd": "connect"], to: r) }.forEach(m.addItem)
         return m
+    }
+
+    /// What the TV shows from another device, and its controls (PROTOCOL.md 4o); this Mac's own show has its own
+    /// controls above.
+    private func addShowControls(to m: NSMenu, receiver r: Receiver) {
+        guard let show = levels.shows[r.id], show.isShown, show.fromID != levels.ownID else { return }
+        m.addItem(.separator())
+        m.addItem(.label(show.text(ownID: levels.ownID)))
+        for button in show.buttons {
+            m.addItem(.run(button.label) { [weak self] in self?.press(button, on: r) })
+        }
+    }
+
+    /// Sends a show control on a connection of its own; a refusal is told, the show_state after it shown.
+    private func press(_ button: TVShowing.Button, on r: Receiver) {
+        Task { [weak self] in
+            let out = await ShowControl.send(button.command, to: r)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if let show = out.show { self.levels.heardShow(r.id, show) }
+                if let why = out.refused {
+                    self.state = why
+                    self.rebuildMenu()
+                }
+            }
+        }
     }
 
     /// The controls for what is shown: a video's, a document's pages, or just Stop.
