@@ -70,8 +70,22 @@ final class ScreenNotices: @unchecked Sendable {
     }
 
     func tell(_ r: Receiver, _ w: ScreenWait) {
-        let id = Self.identifier(r)
-        let body = Self.words(w)
+        post(Self.identifier(r), title: r.name, body: Self.words(w))
+    }
+
+    /// The one window shared on `r` went off this Mac's screen, or came back (PROTOCOL.md 4, "When sound comes and no
+    /// picture"): the person is told the TV gets the sound alone; the notification goes when the window is back.
+    static func windowHidden(_ r: Receiver, _ hidden: Bool) {
+        log("app: \(r.name): the shared window is \(hidden ? "off the screen: the TV gets the sound alone" : "back")")
+        shared?.windowHidden(r, hidden)
+    }
+
+    func windowHidden(_ r: Receiver, _ hidden: Bool) {
+        post("luch-window-\(r.id)", title: r.name, body: hidden ? NoPictureWords.appHidden(tv: r.name) : nil)
+    }
+
+    /// Notification `id` says `body`, or goes with nil; in order, after the permission is known.
+    func post(_ id: String, title: String, body: String?) {
         let step = lock.withLock { () -> Int in
             latest[id, default: 0] += 1
             return latest[id]!
@@ -91,7 +105,7 @@ final class ScreenNotices: @unchecked Sendable {
             guard lock.withLock({ latest[id] == step }) else { return }
             guard let body else { return center.remove(id) }
             // The same identifier: "nobody opened it" takes the place of "open Luch on the TV".
-            if granted == true { center.add(id, title: r.name, body: body) }
+            if granted == true { center.add(id, title: title, body: body) }
         }
     }
 

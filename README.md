@@ -136,13 +136,18 @@ open .build/Luch.app
 ./Tools/make-viewer.sh       # LuchViewer.app, the receiver alone
 ```
 
-macOS asks for **Screen Recording** and **Local Network** access on first use. The Screen Recording
-grant is tied to the code signature, so an ad-hoc build needs a fresh grant after every rebuild. Pass a
-stable identity to keep it:
+macOS asks for **Screen Recording** and **Local Network** access on first use. The grants are tied to the code
+signature, so an ad-hoc build needs fresh ones after every rebuild. `make-app.sh` signs with the **Developer ID
+Application** identity in your keychain when there is one (hardened runtime, `Tools/Luch.entitlements`), which keeps
+them; another identity, or ad hoc:
 
 ```sh
 SIGN_ID="<your code-signing identity>" ./Tools/make-app.sh
+SIGN_ID=- ./Tools/make-app.sh
 ```
+
+Releases are signed, notarized and stapled on the owner's Mac with `./Tools/release.sh v<version>` (the zip the updater
+takes and a DMG); [docs/signing.md](docs/signing.md) has what it needs once.
 
 `swift test` runs the package's tests (over 300): the wire format, the codec grading, casting, pairing, groups, the
 web receiver, and the Mac's sender mirroring to the Mac's receiver on loopback. A few of them check that the pages
@@ -189,7 +194,8 @@ and the missing encoder; `luch caps` lists the receiver's AV1 decoder as not sen
 codec the receiver shows in hardware (not when the person chose the codec), and H.264 in software last (Apple has no
 software HEVC encoder). One that will not open is passed over before the start. One that refuses at its first frames
 or breaks in the middle of the show (the session invalidated under it, three failed frames in a row, or nothing out
-for 2 s while frames go in) is left for the next rung: another codec is a new `start` on the same connection
+for 2 s while frames go in), or makes no first frame in 3 s with the screen on and the shared window shown though
+nudged three times 2 s apart (a key frame asked for, the last captured frame given again), is left for the next rung: another codec is a new `start` on the same connection
 (PROTOCOL.md 4, "A start again"), the same codec only a keyframe. A rung that failed is not tried again in the
 session; when none is left the show ends naming each failure. The log says each step:
 
@@ -296,6 +302,15 @@ Showing**; **Receiver Window** has Show Window, Full Screen, Always on Top, Show
 time, lost and dropped frames) and Take New Senders. The choice is kept across launches. This Mac's own receiver is
 left out of its list of receivers.
 
+**Sound and no picture** (PROTOCOL.md 4): sound or the sender's stats and not one video datagram for 5 s is said in the
+middle of the window (and in the menu) in plain words, in English, Russian, Ukrainian or Italian by the Mac's
+languages, with the reason from the sender's stats: its shared app or window hidden, its screen off, no picture made
+(0 fps), or sent and lost on the way. The words go when the picture comes; the log has the `viewer: no picture ...`,
+`viewer: video from ..., N ms after the start` and `viewer: mirror ended: ... datagrams= sound=` lines, and a problem
+report the last session shown here. As a sender the Mac says in `sender_stats` what its capture shows (`app_hidden`
+when the one window shared is minimized or its app hidden, `screen_off` when the display sleeps or the screen is
+locked) and tells its person in a notification when the shared window goes off the screen.
+
 It is a receiver as the TV is (PROTOCOL.md 3a, 4): beside its plain port it announces a TLS port (`tls=` in its TXT,
 47802 when free) with a certificate of its own (`receiver-cert.pem`, `receiver-key.pem`, made once next to the
 sender's). A sender that pairs (luchd, luch-win, another Mac) shows nothing the first time but asks for the code this
@@ -333,7 +348,7 @@ the receiver reports an honest `decode_ms`; those measurements are remembered an
 second; Receiver Window ▸ Prefer PCM Sound puts PCM first), played through `AVAudioEngine` by the same playout as
 luch-recv's (Sources/LuchPlayout/Playout.swift): it waits for the network's 95th percentile, never more than 30 ms; a
 lost frame is made up from the sound's own period, a stall is stretched over a period at a time and what it left
-behind caught up by leaving periods out, and every start, stop and jump is a fade or a cross-fade, never a click. A sender that goes quiet is asked for a keyframe after 5 s and let go after 10 s;
+behind caught up by leaving periods out, and every start, stop and jump is a fade or a cross-fade, never a click. A sender that goes quiet is asked for a keyframe after 5 s and let go after 10 s (not while its sound or stats still come: its missing picture is said instead);
 one that sends nothing at all for 4 s is gone. The window keeps its place between launches.
 
 The welcome lists the hardware decoders as `video/avc`, `video/hevc` and `video/av01` (Android's names; `dec=` in the

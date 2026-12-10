@@ -2,8 +2,10 @@
 # Builds Luch.app from the SwiftPM executable and signs it. Stable signing matters: Screen Recording
 # permission is tied to the signature, and ad-hoc builds need a fresh grant after every rebuild.
 #
-#   ./Tools/make-app.sh                     # ad-hoc
+#   ./Tools/make-app.sh                     # the "Developer ID Application" identity in the keychain, if there is one
+#                                           # (as MTMR's build.sh finds it); ad hoc otherwise
 #   SIGN_ID="<your code-signing identity>" ./Tools/make-app.sh
+#   SIGN_ID=- ./Tools/make-app.sh           # ad hoc
 #   REPORT_DSN="https://<key>@<host>/<project>" ./Tools/make-app.sh   # "Send to the Developers" and crash reports (GlitchTip)
 #   VERSION=0.5.1 ./Tools/make-app.sh       # the version the app says and compares with the releases (default: the
 #                                           # last v* tag); BUILD the build number (default: the commit count)
@@ -79,12 +81,20 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <string>Luch reads the QR code on a TV's screen, only while you ask it to find receivers that way.</string>
     <key>NSLocationUsageDescription</key>
     <string>Luch reads the name of your Wi-Fi network only when you connect directly to a TV, to come back to it after.</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>Luch asks for your administrator password to put its command line on the PATH, only when you choose to.</string>
     <key>NSLocationWhenInUseUsageDescription</key>
     <string>Luch reads the name of your Wi-Fi network only when you connect directly to a TV, to come back to it after.</string>
+    <!-- Every service type the app browses or publishes: macOS lets Local Network traffic through for these only
+         (BonjourServicesTests compares this list with the code). -->
     <key>NSBonjourServices</key>
     <array>
         <string>_luch._tcp</string>
         <string>_luchsrc._tcp</string>
+        <string>_googlecast._tcp</string>
+        <string>_airplay._tcp</string>
+        <string>_raop._tcp</string>
+        <string>_display._tcp</string>
     </array>
     <!-- Finder's Quick Actions / Services for selected files (Sources/LuchApp/ShowFiles.swift). -->
     <key>NSServices</key>
@@ -140,21 +150,29 @@ if [ -n "${REPORT_DSN:-}" ]; then
     /usr/libexec/PlistBuddy -c "Add :LuchReportDSN string $REPORT_DSN" "$APP/Contents/Info.plist"
 fi
 
-SIGN_ID="${SIGN_ID:-}"
+# Unset: the Developer ID in the keychain (`security find-identity -v -p codesigning`), so that every build has the
+# same designated requirement (bundle id and team) and keeps its Screen Recording and Local Network grants.
+if [ -z "${SIGN_ID+set}" ]; then
+    SIGN_ID=$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/"Developer ID Application/ {print $2; exit}' || true)
+fi
+[ "$SIGN_ID" = "-" ] && SIGN_ID=""
 LIBS="$APP/Contents/Frameworks/libLuchNowPlaying.dylib"
 [ -f "$APP/Contents/Frameworks/libopus.0.dylib" ] && LIBS="$LIBS $APP/Contents/Frameworks/libopus.0.dylib"
 # A Developer ID build is for others: the hardened runtime and a timestamp, which notarization asks for, and the
 # devices the runtime then needs named (the microphone for calibration and finding by sound, the camera for QR codes).
 OPTS=""
 case "$SIGN_ID" in
-    "Developer ID"*|[0-9A-F]*) if security find-identity -v -p codesigning | grep -F "$SIGN_ID" | grep -q "Developer ID"; then
-        OPTS="--options runtime --timestamp --entitlements Tools/Luch.entitlements"; fi ;;
+    "Developer ID"*|[0-9A-F]*) IDS=$(security find-identity -v -p codesigning || true)
+        if echo "$IDS" | grep -F "$SIGN_ID" | grep "Developer ID" >/dev/null; then OPTS="--options runtime --timestamp"; fi ;;
 esac
 if [ -n "$SIGN_ID" ]; then
     # shellcheck disable=SC2086
     codesign --force $OPTS --sign "$SIGN_ID" $LIBS "$APP/Contents/MacOS/luchctl"
+    # The entitlements are the app's alone: luchctl and the libraries get the runtime and a timestamp only.
+    ENT=""
+    [ -n "$OPTS" ] && ENT="--entitlements Tools/Luch.entitlements"
     # shellcheck disable=SC2086
-    if ! codesign --force $OPTS --sign "$SIGN_ID" "$APP"; then
+    if ! codesign --force $OPTS $ENT --sign "$SIGN_ID" "$APP"; then
         echo "codesign failed with: $SIGN_ID" >&2
         exit 1
     fi

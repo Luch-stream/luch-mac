@@ -394,6 +394,8 @@ final class Caster {
                 return ["error": "unknown command"]
             }
         } catch {
+            // `sent`: the TV got the request and may still act on it (a move stops it, Mover.swift).
+            if case CastError.unanswered = error { return ["error": error.localizedDescription, "sent": true] }
             return ["error": error.localizedDescription]
         }
     }

@@ -29,6 +29,9 @@ public final class AudioInput: @unchecked Sendable {
     private let peer: in_addr_t
     private let lock = NSLock()
     private var closed = false
+    /// Called for each sound packet from the sender, before it is put together or opened (the session counts them).
+    /// Set once, before the first read.
+    public var onPacket: (@Sendable () -> Void)?
     /// Frames being put together, by number: the header of a shard (the seal's associated data) and the shards.
     private var partial: [UInt32: (header: [UInt8], shards: [UInt16: [UInt8]])] = [:]
 
@@ -110,6 +113,7 @@ public final class AudioInput: @unchecked Sendable {
     /// One datagram; the frame it completes, if it does.
     func take(_ datagram: [UInt8], count n: Int) -> AudioFrame? {
         guard n > Proto.headerSize, datagram[0] == MediaKind.audio.rawValue else { return nil }
+        onPacket?()
         let shard = datagram.be16(2)
         let shards = Int(datagram.be16(4))
         let seq = datagram.be32(8)
@@ -181,7 +185,7 @@ enum MediaSource {
     /// The same, and where the datagram came from (its address and port: the flow input goes back on).
     static func receive(
         _ fd: Int32, _ buffer: inout [UInt8], from peer: in_addr_t, source: inout sockaddr_in,
-        flags: Int32 = 0
+        flags: Int32 = 0, dropped: (() -> Void)? = nil
     ) -> Int {
         while true {
             var from = sockaddr_in()
@@ -194,7 +198,10 @@ enum MediaSource {
                 }
             }
             if n <= 0 { return n }
-            if peer != 0, from.sin_family == sa_family_t(AF_INET), from.sin_addr.s_addr != peer { continue }
+            if peer != 0, from.sin_family == sa_family_t(AF_INET), from.sin_addr.s_addr != peer {
+                dropped?()
+                continue
+            }
             source = from
             return n
         }

@@ -919,7 +919,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         engine.onShow = { [weak self] show in
             DispatchQueue.main.async { self?.levels.setShow(receiver.id, show) }
         }
+        // The one window shared went off the screen: the TV gets the sound alone (PROTOCOL.md 4).
+        engine.onWindowHidden = { hidden in ScreenNotices.windowHidden(receiver, hidden) }
         engine.onStopped = { [weak self] reason in
+            ScreenNotices.shared?.windowHidden(receiver, false)  // a hidden window's notice ends with its show
             DispatchQueue.main.async {
                 guard let self else { return }
                 // The live session to the same TV keeps its show (a stale engine there ends after it started).

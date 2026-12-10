@@ -34,6 +34,10 @@ public final class MacReceiver {
     private var controlLabel: NSTextField?
     /// The words of that line now (empty: no line).
     public private(set) var controlLine = ""
+    /// Why no picture came (PROTOCOL.md 4, "When sound comes and no picture"), in the middle of the window until one
+    /// does; empty: nothing to say.
+    public private(set) var noPictureText = ""
+    private var noPictureLabel: NSTextField?
     /// Gamepads plugged into this Mac, for the sender while it is controlled.
     private var gamepads: Gamepads?
 
@@ -127,6 +131,11 @@ public final class MacReceiver {
             Task { @MainActor in self?.session(sender) }
         }
         receiver.onError = { @Sendable message in logFailure("receive", message) }
+        // On the main queue, in the order said: a take-down never overtakes the words it takes down.
+        receiver.onNoPicture = { @Sendable [weak self] why, sender in
+            let text = why.map { NoPictureWords.text($0, sender: sender) } ?? ""
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.noPicture(text) } }
+        }
         try receiver.start()
         self.receiver = receiver
         isOn = true
@@ -207,6 +216,20 @@ public final class MacReceiver {
         control.isHidden = controlLine.isEmpty
         container.addSubview(control)
         controlLabel = control
+
+        let words = NSTextField(wrappingLabelWithString: noPictureText)
+        words.font = .systemFont(ofSize: 22, weight: .regular)
+        words.textColor = .white
+        words.alignment = .center
+        words.wantsLayer = true
+        words.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.8).cgColor
+        words.layer?.cornerRadius = 8
+        words.frame = NSRect(
+            x: frame.width * 0.15, y: frame.height / 2 - 60, width: frame.width * 0.7, height: 120)
+        words.autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin, .maxYMargin, .width]
+        words.isHidden = noPictureText.isEmpty
+        container.addSubview(words)
+        noPictureLabel = words
 
         let label = NSTextField(labelWithString: statsLine)
         label.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
@@ -299,6 +322,28 @@ public final class MacReceiver {
         } else if pad.buttons != 0, [.idle, .takenBack].contains(input.status) {
             input.use(.gamepad)
         }
+    }
+
+    /// The words of a missing picture: shown over the picture, or taken down with "".
+    private func noPicture(_ text: String) {
+        noPictureText = text
+        noPictureLabel?.stringValue = text
+        noPictureLabel?.isHidden = text.isEmpty
+        fitNoPicture()
+        onChange?()
+    }
+
+    /// The words' box as tall as they need at 70% of the window's width (a long Russian or Italian text wraps to
+    /// more lines), in the middle.
+    private func fitNoPicture() {
+        guard let label = noPictureLabel, let area = label.superview?.bounds else { return }
+        let width = area.width * 0.7
+        label.preferredMaxLayoutWidth = width
+        let height = min(
+            area.height,
+            label.sizeThatFits(NSSize(width: width, height: .greatestFiniteMagnitude)).height + 16)
+        label.frame = NSRect(
+            x: (area.width - width) / 2, y: (area.height - height) / 2, width: width, height: height)
     }
 
     private func stats(_ line: String) {

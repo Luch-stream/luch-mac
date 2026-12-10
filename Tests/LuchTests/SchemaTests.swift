@@ -11,7 +11,7 @@ import XCTest
 
 final class SchemaTests: XCTestCase {
     private static let messages = ["welcome", "hello", "display", "start", "error", "screen_request", "screen_answer",
-                                   "report_started", "show_state", "media_cmd"]
+                                   "report_started", "show_state", "media_cmd", "sender_stats"]
 
     private func files(_ kind: String, _ message: String) throws -> [(String, JSONValue)] {
         let dir = SchemaValidator.protocolDir.appendingPathComponent(kind).appendingPathComponent(message)
@@ -74,6 +74,7 @@ final class SchemaTests: XCTestCase {
                 case let .error(e): left = e.extra.keys.sorted() + (e.format?.extra.keys.map { "format.\($0)" } ?? [])
                 case let .showState(s): left = s.extra.keys.sorted() + (s.show.map(Self.leftOver) ?? [])
                 case let .mediaCmd(c): left = c.extra.keys.sorted()
+                case let .senderStats(s): left = s.extra.keys.sorted()
                 case let .start(s):
                     left = s.extra.keys.sorted() + (s.video?.extra.keys.map { "video.\($0)" } ?? [])
                         + (s.audio?.extra.keys.map { "audio.\($0)" } ?? [])
@@ -112,6 +113,21 @@ final class SchemaTests: XCTestCase {
         colored.video?.extra["colour"] = .string("bt2020")
         let wire = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(Message.start(colored)))
         XCTAssertFalse(v.errors("start", wire).isEmpty, "a field start.json does not have is refused")
+    }
+
+    /// The `sender_stats` this Mac sends (Engine's, with what its capture shows: PROTOCOL.md 4, "When sound comes and
+    /// no picture") is the schema's; a capture the schema does not name is not.
+    func testTheSenderStatsThisMacSendsAreTheSchemas() throws {
+        let v = try SchemaValidator()
+        for capture in [CaptureShows.screen, .appHidden, .screenOff] {
+            let stats = SenderStatsPayload(capture: capture.rawValue, encoder: "hevc_videotoolbox", fps: 0, host_ms: 0,
+                                           mbps: 0, res: "1920x1080", rtt_ms: 1.5)
+            let wire = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(Message.senderStats(stats)))
+            XCTAssertEqual(v.errors("sender_stats", wire), [], "\(wire)")
+        }
+        let odd = SenderStatsPayload(capture: "window", fps: 60)
+        let wire = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(Message.senderStats(odd)))
+        XCTAssertFalse(v.errors("sender_stats", wire).isEmpty)
     }
 
     /// `hw.video` reads decoder by decoder, as luch-proto's msg does: one entry of the wrong type is left out and the

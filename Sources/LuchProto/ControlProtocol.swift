@@ -3652,50 +3652,54 @@ public struct ScreenRequestPayload: Codable, Sendable, Equatable {
         try c.encode(dictionary)
     }
 }
-/// `sender_stats`.
+/// `sender_stats` (protocol/schema/sender_stats.json).
 public struct SenderStatsPayload: Codable, Sendable, Equatable {
     /// Unknown keys the peer sent, kept for a round trip.
     public var extra: [String: JSONValue] = [:]
+    public var capture: String?
     public var encoder: String?
-    public var fps: Int?
+    public var fps: Double?
     public var host_ms: Double?
     public var mbps: Double?
     public var res: String?
     public var rtt_ms: Double?
-    public init(encoder: String? = nil, fps: Int? = nil, host_ms: Double? = nil, mbps: Double? = nil, res: String? = nil, rtt_ms: Double? = nil) {
+    public var virtual_monitor: Bool?
+    public init(capture: String? = nil, encoder: String? = nil, fps: Double? = nil, host_ms: Double? = nil, mbps: Double? = nil, res: String? = nil, rtt_ms: Double? = nil, virtual_monitor: Bool? = nil) {
+        self.capture = capture
         self.encoder = encoder
         self.fps = fps
         self.host_ms = host_ms
         self.mbps = mbps
         self.res = res
         self.rtt_ms = rtt_ms
+        self.virtual_monitor = virtual_monitor
     }
-
-    private static let known: Set<String> = ["encoder", "fps", "host_ms", "mbps", "res", "rtt_ms"]
-
+    private static let known: Set<String> = ["capture", "encoder", "fps", "host_ms", "mbps", "res", "rtt_ms", "virtual_monitor"]
     public var dictionary: [String: JSONValue] {
         var d = extra
+        if let v = capture { d["capture"] = .string(v) }
         if let v = encoder { d["encoder"] = .string(v) }
-        if let v = fps { d["fps"] = .int(v) }
+        if let v = fps { d["fps"] = .double(v) }
         if let v = host_ms { d["host_ms"] = .double(v) }
         if let v = mbps { d["mbps"] = .double(v) }
         if let v = res { d["res"] = .string(v) }
         if let v = rtt_ms { d["rtt_ms"] = .double(v) }
+        if let v = virtual_monitor { d["virtual_monitor"] = .bool(v) }
         return d
     }
-
     public init(from decoder: Decoder) throws {
         let c = try decoder.singleValueContainer()
         let d = try c.decode([String: JSONValue].self)
-        self.extra = d.filter { !Self.known.contains($0.key) && $0.key != "t" }
+        extra = d.filter { !Self.known.contains($0.key) && $0.key != "t" }
+        self.capture = d["capture"]?.decode(String.self)
         self.encoder = d["encoder"]?.decode(String.self)
-        self.fps = d["fps"]?.decode(Int.self)
+        self.fps = d["fps"]?.decode(Double.self)
         self.host_ms = d["host_ms"]?.decode(Double.self)
         self.mbps = d["mbps"]?.decode(Double.self)
         self.res = d["res"]?.decode(String.self)
         self.rtt_ms = d["rtt_ms"]?.decode(Double.self)
+        self.virtual_monitor = d["virtual_monitor"]?.decode(Bool.self)
     }
-
     public func encode(to encoder: Encoder) throws {
         var c = encoder.singleValueContainer()
         try c.encode(dictionary)

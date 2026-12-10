@@ -47,6 +47,9 @@ public final class Receiver: @unchecked Sendable {
     public private(set) var soundOnly = false
     public var onStats: ((VideoSession.Stats) -> Void)?
     public var onError: ((String) -> Void)?
+    /// Sound and no picture (PROTOCOL.md 4): why, and the sender's name, to say over the picture; nil takes the words
+    /// down (the picture came, or the session ended or was replaced). Called in order, on the receiver's threads.
+    public var onNoPicture: ((NoPicture.Why?, String) -> Void)?
     /// A sender paired with this receiver (its name).
     public var onPaired: ((String) -> Void)?
     /// This receiver driving the sender (PROTOCOL.md 4i): the window or the screen feeds it what the person does.
@@ -545,9 +548,11 @@ final class ControlServer: @unchecked Sendable {
                     codec: AnnexB.Codec(mime: codecText) ?? .avc, sink: sink, seal: seal,
                     peer: control.address)
                 session.onNeedsKeyframe = { [weak control] in control?.send(["t": "keyframe"]) }
+                session.judgesPicture = message["mode"] as? String != "audio" && message["video"] != nil
                 state.withLock {
                     self.session = session
                     self.current = control
+                    owner?.onNoPicture?(nil, "")  // what an earlier session said is not this one's
                 }
                 control.mirroredID = message["mode"] as? String
                 var ready: [String: Any] = [
@@ -562,6 +567,12 @@ final class ControlServer: @unchecked Sendable {
                     senderID: control.senderID, app: control.senderApp,
                     control: { [weak control] in control?.send($0) },
                     datagram: { [weak session] in session?.sendBack($0) })
+                // Before the media starts: its "video from" line comes after this one, as in its session.
+                log("viewer: start \(width)x\(height)@\(fps) \(codecText)\(seal == nil ? "" : ", sealed")")
+                state.withLock {
+                    idleSeconds = 0
+                    askedKeyframe = false
+                }
                 session.start()
                 if let input = session.audioInput() {
                     if let audio = owner?.makeAudio?(input) {
@@ -574,10 +585,11 @@ final class ControlServer: @unchecked Sendable {
                 startStats()
                 owner?.sessionStarted(
                     senderName(from: control), soundOnly: message["mode"] as? String == "audio")
-                log("viewer: start \(width)x\(height)@\(fps) \(codecText)\(seal == nil ? "" : ", sealed")")
                 // Sound only has no picture to compare.
                 let picture: StartAgain.Picture? = message["video"] == nil ? nil : (codecText, width, height)
-                if let picture, let line = StartAgain.line(from: again, to: picture) { log("viewer: " + line) }
+                if let picture, let line = StartAgain.line(from: again, to: picture) {
+                    log("viewer: " + line)
+                }
                 control.picture = picture
             } catch {
                 control.send(["t": "error", "code": "start_failed", "detail": "\(error)"])
@@ -597,7 +609,12 @@ final class ControlServer: @unchecked Sendable {
         case "input":
             // The grant, "no" or "off" for this session's input (PROTOCOL.md 4i); another connection's is not ours.
             if isCurrent(control) { owner?.input.handle(message) }
-        case "pong", "error", "sender_stats", "now_playing":
+        case "sender_stats":
+            // What the sender makes and shows now: the judge of a missing picture reads it (PROTOCOL.md 4).
+            if let session = state.withLock({ current === control ? self.session : nil }) {
+                session.senderStats(message)
+            }
+        case "pong", "error", "now_playing":
             break  // nothing to do with them here
         default:
             // PROTOCOL.md 3: what this receiver does not know is said so, for the sender to stop asking.
@@ -1044,6 +1061,7 @@ final class ControlServer: @unchecked Sendable {
                 guard let (session, control) = server.showing() else { break }
                 let stats = session.takeStats()
                 server.owner?.onStats?(stats)
+                server.sayNoPicture(session, control)
 
                 // The sender speaks every second; four quiet seconds mean it is gone, even if the
                 // socket close never reached us.
@@ -1052,7 +1070,10 @@ final class ControlServer: @unchecked Sendable {
                     server.endSession()
                     return
                 }
-                // Silence watchdog: ask for a keyframe first, give up only after ten quiet seconds.
+                // Silence watchdog: ask for a keyframe first, give up only after ten quiet seconds. Sound or the
+                // sender's stats in the last second keep the session (as Android ends only when media and control
+                // are both silent): its missing picture is said instead (sayNoPicture), never cut short.
+                let heard = session.takeHeard()
                 if stats.fps == 0 {
                     server.idleSeconds += 1
                     if server.idleSeconds == 5, !server.askedKeyframe {
@@ -1060,7 +1081,7 @@ final class ControlServer: @unchecked Sendable {
                         control.send(["t": "keyframe"])
                         log("viewer: quiet for 5 s, asked for a keyframe")
                     }
-                    if server.idleSeconds >= 10 {
+                    if server.idleSeconds >= 10, !heard {
                         log("viewer: the sender went quiet, ending the session")
                         server.endSession()
                         return
@@ -1092,13 +1113,41 @@ final class ControlServer: @unchecked Sendable {
         if first { thread.start() }
     }
 
+    /// Sound (or the sender's stats) and not one video datagram for a few seconds: said over the picture in plain
+    /// words, in the log and so in a problem report (NoPicture), each time the reason changes; taken down when the
+    /// picture comes. Only the session shown now says or clears anything: an ended one's words would stay over the
+    /// next one's picture.
+    private func sayNoPicture(_ session: VideoSession, _ control: Control) {
+        guard session.judgesPicture else { return }
+        let now = uptimeMs()
+        let why: NoPicture.Why? = state.withLock {
+            guard self.session === session else { return nil }
+            if session.noPicture.cleared() { owner?.onNoPicture?(nil, "") }
+            return session.noPicture.changed(now)
+        }
+        guard let why else { return }
+        log("viewer: " + session.noPictureLine(why, now: now))
+        let who = senderName(from: control)
+        state.withLock {
+            if self.session === session { owner?.onNoPicture?(why, who) }
+        }
+    }
+
     private func endSession() {
         let (audio, session) = state.withLock {
             let taken = (self.audio, self.session)
             self.audio = nil
             self.session = nil
             current = nil
+            // A later start judges its own picture again; under the lock, so a late check cannot put words back.
+            if taken.1 != nil { owner?.onNoPicture?(nil, "") }
             return taken
+        }
+        if let session {
+            let c = session.counts
+            log(
+                "viewer: mirror ended: in=\(session.framesTotal) decoder=\(session.decoderName) datagrams=\(c.datagrams)"
+                    + " sound=\(c.sound)")
         }
         owner?.input.end()
         audio?.stop()
