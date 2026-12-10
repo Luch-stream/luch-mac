@@ -15,7 +15,10 @@ final class ScreenAskHost: ScreenHost, @unchecked Sendable {
     init(_ app: AppDelegate) { self.app = app }
 
     func showing(_ tv: String) -> Bool {
-        DispatchQueue.main.sync { app.map { $0.engine != nil && $0.currentReceiverID == tv } ?? false }
+        // The screen, not only its sound (a sound-only session to that TV is not what it asks for).
+        DispatchQueue.main.sync {
+            app.map { $0.engine.map { !$0.options.soundOnly } == true && $0.currentReceiverID == tv } ?? false
+        }
     }
 
     func ask(tv: String, name: String, always: Bool,
@@ -46,7 +49,8 @@ final class ScreenAskHost: ScreenHost, @unchecked Sendable {
 }
 
 /// The question: the TV's name as one plain line, Allow, Allow Always (when offered) and Deny; closing it is
-/// `dismissed`. No button answers Return, so a key pressed by chance lets nobody in.
+/// `dismissed`. No button answers a key (Return, Esc), so a key pressed by chance in another app as it comes up
+/// neither lets the TV in nor counts as a Deny.
 @MainActor
 final class ScreenQuestion: NSObject, NSWindowDelegate {
     private let alert = NSAlert()
@@ -62,7 +66,7 @@ final class ScreenQuestion: NSObject, NSWindowDelegate {
         let titles = always ? ["Allow", "Allow Always", "Deny"] : ["Allow", "Deny"]
         for t in titles {
             let b = alert.addButton(withTitle: t)
-            b.keyEquivalent = t == "Deny" ? "\u{1b}" : ""
+            b.keyEquivalent = ""
             b.target = self
             b.action = #selector(clicked(_:))
         }
@@ -110,8 +114,8 @@ extension AppDelegate {
             }
             return
         }
-        askedBy = (tv, name)
         startMirror(r)
+        askedBy = (tv, name)
         rebuildMenu()
     }
 

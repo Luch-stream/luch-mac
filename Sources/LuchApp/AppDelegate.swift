@@ -743,6 +743,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                      ultra: UltraPriority? = nil, window: CGWindowID? = nil, displayID: CGDirectDisplayID? = nil,
                      attempt: UUID? = nil) {
         mirrorWaiters.startingOther(except: attempt)
+        // Started here: no longer the show a TV asked for (showAsked says so again after this).
+        askedBy = nil
         // A TV without Luch (or one picked to be reached another way) goes its own way (TVMirroring.swift).
         if let way = tvMirrorWay(receiver) {
             startTVMirror(receiver, way: way, soundOnly: soundOnly)
@@ -935,6 +937,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
     }
 
     @objc func stopMirror() {
+        askedBy = nil
         if tvMirroring.active {
             tvMirroring.stop()
             state = "Idle"

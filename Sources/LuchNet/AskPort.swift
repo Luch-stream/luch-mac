@@ -404,6 +404,13 @@ public final class AskPort: @unchecked Sendable {
                 return end()
             }
             if person == .timeout { takeAway.value?() }
+            // Paired again with another key, or forgotten, while the question was up: what was answered was asked
+            // for a pairing that is gone; nothing is kept or shown.
+            guard Pins.fingerprint(id, dir: pins) == peer else {
+                say("ask: \(Self.logged(id)) is no longer paired as it asked")
+                return send(ScreenAsk.answerLine(.no(reason: "not_paired", retryS: nil), detail: nil), conn,
+                            then: end)
+            }
             let after = ScreenAsk.answered(setting: setting, always: always, person: person)
             if after.always != always || after.setting != setting {
                 try? ScreenAskSettings.set(id, after.setting, always: after.always, dir: pins)

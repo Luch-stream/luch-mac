@@ -196,8 +196,9 @@ public enum ScreenAskSettings {
 
     static func all(_ dir: URL) -> [String: [String: Any]] {
         guard let d = try? Data(contentsOf: dir.appendingPathComponent(file)),
-              let v = try? JSONSerialization.jsonObject(with: d) as? [String: [String: Any]] else { return [:] }
-        return v
+              let v = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return [:] }
+        // An entry that is not an object is dropped alone, the others kept.
+        return v.compactMapValues { $0 as? [String: Any] }
     }
 
     private static func write(_ a: [String: [String: Any]], _ dir: URL) throws {

@@ -240,4 +240,17 @@ final class AskPortScreenTests: XCTestCase {
         XCTAssertGreaterThan(Date().timeIntervalSince(start), 5.5, "\(rest)")
         XCTAssertEqual(answers(rest), ["no timeout"])
     }
+
+    /// Paired again with another key while the question was up: the answer is for a pairing that is gone.
+    func testPairedAgainWhileAskedIsNotPairedAndKeepsNothing() throws {
+        try pin()
+        let link = try open()
+        try write(link, request())
+        _ = try link.read()
+        let other = try SenderCertificate.load(dir: try tempDir())
+        try pin("tv-1", other)
+        XCTAssertEqual(answers(lines(link)), ["no not_paired"])
+        XCTAssertTrue(ScreenAskSettings.all(macDir).isEmpty)
+        XCTAssertEqual(host.read { $0.started }, [])
+    }
 }
