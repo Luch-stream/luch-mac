@@ -28,6 +28,8 @@ public enum Converter {
         public var streams: [Int32]
         /// Each sound track's language and title as the file tags them (empty when not).
         public var names: [(lang: String, title: String)] = []
+        /// Each subtitle track's stream index.
+        public var subStreams: [Int32] = []
     }
 
     static func text<T>(_ t: T) -> String {
@@ -168,9 +170,33 @@ public enum Converter {
         let v: Convert.VideoTrack? = out.vindex < 0 ? nil : Convert.VideoTrack(
             codec: text(out.vcodec), profile: text(out.vprofile), bits: max(8, Int(out.bits)), w: max(0, Int(out.w)),
             h: max(0, Int(out.h)), fps: out.fps, hdr: text(out.hdr))
+        let ns = max(0, min(Int(out.ns), Int(LUCH_MAX_TRACKS)))
+        let subs = withUnsafeBytes(of: out.s) { Array($0.bindMemory(to: LuchSub.self).prefix(ns)) }
         let p = Convert.Probe(container: text(out.container), dur: out.dur, v: v,
-                              a: tracks.map { Convert.SoundTrack(codec: text($0.codec), ch: max(0, Int($0.ch))) })
-        return Probed(probe: p, streams: tracks.map { $0.index }, names: tracks.map { (text($0.lang), text($0.title)) })
+                              a: tracks.map { Convert.SoundTrack(codec: text($0.codec), ch: max(0, Int($0.ch))) },
+                              s: subs.map {
+                                  Convert.SubTrack(codec: text($0.codec), lang: text($0.lang), title: text($0.title),
+                                                   isDefault: $0.def != 0, forced: $0.forced != 0)
+                              })
+        return Probed(probe: p, streams: tracks.map { $0.index }, names: tracks.map { (text($0.lang), text($0.title)) },
+                      subStreams: subs.map { $0.index })
+    }
+
+    /// The text subtitle tracks of streams `index`, each as one WebVTT file whose cues line up with the pieces' times,
+    /// read in one pass over the file; `stop` set non-zero ends it early (an error).
+    public static func vtts(_ path: String, index: [Int32], stop: UnsafePointer<Int32>? = nil) throws -> [Data] {
+        _ = readerReady
+        var out = [UnsafeMutablePointer<CChar>?](repeating: nil, count: index.count)
+        var len = [Int](repeating: 0, count: index.count)
+        var e = err()
+        let r = index.withUnsafeBufferPointer { ix in
+            luch_conv_vtt(path, ix.baseAddress, Int32(index.count), stop, &out, &len, &e, e.count)
+        }
+        guard r >= 0 else { throw CastError.bad(String(cString: e)) }
+        return zip(out, len).map { o, n in
+            defer { luch_conv_free(o) }
+            return o.map { Data(bytes: $0, count: n) } ?? Data()
+        }
     }
 
     /// The picture's keyframe times, from the file's index (or by reading it).
@@ -333,7 +359,8 @@ public enum Converter {
             let t = share(job, server: server, client: client)
             NSLog("[luch] %@: converted (%@: %@)", (path as NSString).lastPathComponent, job.plan.way.rawValue,
                   job.plan.why.joined(separator: ", "))
-            return source(url: server.url(host: me, token: t, name: "index.m3u8"), probed: probed, plan: job.plan)
+            // The master playlist when the film's subtitles go beside it (its renditions), else the media playlist.
+            return source(url: server.url(host: me, token: t, name: job.entry), probed: probed, plan: job.plan)
         } catch {
             NSLog("[luch] %@: not converted: %@", path, "\(error)")
             return nil
@@ -355,6 +382,118 @@ public enum Converter {
 
         /// Its other parts when the file is a film of several sound tracks (`part`).
         private let alts: Alts?
+        /// Its text subtitle tracks, offered beside it (PROTOCOL.md 4b); only the whole has them, not its parts.
+        private let texts: Texts?
+
+        /// A conversion's text subtitle tracks, each an HLS subtitle rendition of one WebVTT piece. All are read in
+        /// one pass over the file, begun with the conversion (a Matroska file is read through to find them); a
+        /// request waits for it.
+        final class Texts: @unchecked Sendable {
+            let path: String
+            let subs: [Convert.SubTrack]
+            let streams: [Int32]
+            /// Those offered (the plan's `subs`), and the one shown first.
+            let offered: [Int]
+            let shown: Int?
+            let dur: Double
+            /// What the last read gave (one that failed is read again when next asked for), and whether one runs.
+            private var made: Result<[Int: Data], CastError>?
+            private var reading = false
+            private let cond = NSCondition()
+            /// Set when the conversion ends: the read stops.
+            private let stop = UnsafeMutablePointer<Int32>.allocate(capacity: 1)
+            init(path: String, probed: Probed, offered: [Int], dur: Double) {
+                (self.path, subs, streams, self.offered) = (path, probed.probe.s, probed.subStreams, offered)
+                shown = Convert.shownSub(probed.probe)
+                self.dur = dur
+                stop.initialize(to: 0)
+            }
+            deinit {
+                // The read holds the object until it ends: nothing is left to stop by now.
+                stop.deallocate()
+            }
+            /// Reads every offered track on a thread of its own, unless that is under way.
+            func read() {
+                cond.lock()
+                if reading || { if case .success? = made { return true } else { return false } }() {
+                    cond.unlock()
+                    return
+                }
+                reading = true
+                made = nil
+                cond.unlock()
+                let ks = offered
+                let index = ks.map { streams.indices.contains($0) ? streams[$0] : -1 }
+                Thread.detachNewThread { [self] in
+                    let r = Result { try Converter.vtts(path, index: index, stop: stop) }
+                        .map { Dictionary(uniqueKeysWithValues: zip(ks, $0)) }
+                        .mapError { ($0 as? CastError) ?? .bad("\($0)") }
+                    if case .failure(let e) = r { NSLog("[luch] conversion: subtitles: %@", "\(e)") }
+                    cond.lock()
+                    made = r
+                    reading = false
+                    cond.broadcast()
+                    cond.unlock()
+                }
+            }
+            /// Ends a read under way (the conversion has ended).
+            func end() { stop.pointee = 1 }
+            /// Track `k`'s WebVTT, waiting up to `wait` for the read (begun again if the last one failed).
+            func vtt(_ k: Int, wait: TimeInterval) -> Result<Data, CastError> {
+                cond.lock()
+                let failed: Bool = { if case .failure? = made { return true } else { return false } }()
+                cond.unlock()
+                if failed { read() }
+                let until = Date(timeIntervalSinceNow: wait)
+                cond.lock()
+                defer { cond.unlock() }
+                while true {
+                    switch made {
+                    case .success(let v)?: return v[k].map { .success($0) } ?? .failure(.bad("no such subtitle track"))
+                    case .failure(let e)? where !reading: return .failure(e)
+                    default: break
+                    }
+                    if !cond.wait(until: until) { return .failure(.bad("the subtitles took too long to read")) }
+                }
+            }
+        }
+
+        /// The playlist a Luch receiver is sent: when the film offers subtitles, `subs.m3u8`, a master playlist of the
+        /// media playlist (the sound chosen in it, as without them) and the subtitle renditions; else the media
+        /// playlist.
+        public var entry: String { texts == nil ? "index.m3u8" : "subs.m3u8" }
+
+        /// The subtitle renditions of the master playlist.
+        var subAlts: [Convert.SubAlt] {
+            guard let t = texts else { return [] }
+            return t.offered.compactMap { k in
+                guard t.subs.indices.contains(k) else { return nil }
+                let s = t.subs[k]
+                return Convert.SubAlt(name: Convert.subName(title: s.title, lang: s.lang, n: k + 1), lang: s.lang,
+                                      uri: "s\(k)/index.m3u8", isDefault: t.shown == k, forced: s.forced)
+            }
+        }
+
+        /// A subtitle rendition's file: `part` `s<k>`, `name` its playlist or its one WebVTT piece (made when first
+        /// asked for); nil when it has no such.
+        func subFile(_ part: String, _ name: String, head: Bool) -> (status: Int, mime: String, body: Data)? {
+            guard let t = texts, part.hasPrefix("s"), let k = Int(part.dropFirst()), "s\(k)" == part,
+                  t.offered.contains(k) else { return nil }
+            switch name {
+            case "index.m3u8":
+                return (200, hlsMime, head ? Data() : Data(Convert.subsPlaylist(dur: t.dur).utf8))
+            case "0.vtt":
+                let mime = "text/vtt; charset=utf-8"
+                if head { return (200, mime, Data()) }  // asking what it is makes nothing
+                switch t.vtt(k, wait: Converter.wait) {
+                case .success(let d): return (200, mime, d)
+                case .failure(let e):
+                    NSLog("[luch] conversion: %@/%@: %@", part, name, "\(e)")
+                    return (503, "", Data())
+                }
+            default: return nil
+            }
+        }
 
         /// What a job's renditions are made from, when the file has several sound tracks: every one to choose from
         /// in the master playlist (EXT-X-MEDIA), each its own job, made when first asked for (PROTOCOL.md 4b).
@@ -397,6 +536,11 @@ public enum Converter {
             } else {
                 alts = nil
             }
+            // The whole (not a part) offers the text subtitle tracks the plan does.
+            texts = welcome != nil && !plan.subs.isEmpty
+                ? Texts(path: path, probed: probed, offered: plan.subs, dur: probed.probe.dur) : nil
+            // Begun now: by the time the TV asks for them, a local film's are read.
+            texts?.read()
         }
 
         /// A rendition of this job, made when first asked for: `v` the picture alone, `a<k>` sound track k alone; nil
@@ -445,11 +589,13 @@ public enum Converter {
 
         /// The master playlist naming `index.m3u8` with its codecs (read from the init piece, made first if need be),
         /// its rate and size: what a Cast TV is given (PROTOCOL.md 4b).
-        public func master(wait: TimeInterval = Converter.wait) -> Result<String, CastError> {
-            guard let a = alts else {
+        /// `muxed`: the variant is `index.m3u8` even with several sound tracks (what a Luch receiver is given,
+        /// `subs.m3u8`).
+        public func master(wait: TimeInterval = Converter.wait, muxed: Bool = false) -> Result<String, CastError> {
+            guard let a = alts, !muxed else {
                 return piece(nil, wait: wait).map {
-                    Convert.masterPlaylist(media: "index.m3u8", codecs: Convert.initCodecs($0), bandwidth: bandwidth,
-                                           size: size)
+                    Convert.masterPlaylistSubs(video: "index.m3u8", codecs: Convert.initCodecs($0),
+                                               bandwidth: bandwidth, size: size, alts: [], subs: subAlts)
                 }
             }
             // Several sound tracks: the picture alone (v/), each track its own rendition (a<k>/), the codecs from
@@ -489,19 +635,21 @@ public enum Converter {
                                   uri: "a\(k)/index.m3u8", isDefault: k == a.def))
             }
             if !named { codecs = [] }
-            return .success(Convert.masterPlaylistAlts(video: "v/index.m3u8", codecs: codecs, bandwidth: bandwidth,
-                                                       size: size, alts: list))
+            return .success(Convert.masterPlaylistSubs(video: "v/index.m3u8", codecs: codecs, bandwidth: bandwidth,
+                                                       size: size, alts: list, subs: subAlts))
         }
 
         deinit {
             made.stop()
             alts.map { a in a.lock.withLock { a.box.made.values.forEach { $0.stop() } } }
+            texts?.end()
         }
 
         public var playlist: String { Converter.playlist(starts: made.starts, dur: made.dur) }
         func stop() {
             made.stop()
             alts.map { a in a.lock.withLock { a.box.made.values.forEach { $0.stop() } } }
+            texts?.end()
         }
         public func piece(_ i: Int?, wait: TimeInterval = Converter.wait) -> Result<Data, CastError> {
             made.piece(i, wait: wait)
@@ -511,6 +659,9 @@ public enum Converter {
         func answer(_ path: String, head: Bool) -> (status: Int, mime: String, body: Data) {
             // A part of it (a film of several sound tracks: `v/` the picture alone, `a<k>/` a track): that part's job.
             if let slash = path.firstIndex(of: "/") {
+                // A text subtitle track's rendition (`s<k>/`): its playlist, or its one WebVTT piece made first.
+                let (p, rest) = (String(path[..<slash]), String(path[path.index(after: slash)...]))
+                if p.hasPrefix("s") { return subFile(p, rest, head: head) ?? (404, "", Data()) }
                 switch part(String(path[..<slash])) {
                 case nil: return (404, "", Data())
                 case .failure(let e)?:
@@ -520,9 +671,10 @@ public enum Converter {
                 }
             }
             if path == "index.m3u8" { return (200, hlsMime, Data(playlist.utf8)) }
-            if path == "master.m3u8" {
+            if path == "master.m3u8" || path == "subs.m3u8" {
                 if head { return (200, hlsMime, Data()) }
-                switch master() {
+                // subs.m3u8 (a Luch receiver's, entry): the sound chosen, in index.m3u8; master.m3u8: each a rendition.
+                switch master(muxed: path == "subs.m3u8") {
                 case .success(let m): return (200, hlsMime, Data(m.utf8))
                 case .failure(let e):
                     NSLog("[luch] conversion: %@: %@", path, "\(e)")
@@ -566,6 +718,9 @@ public enum Converter {
             cfg.audio = audio.map { streams.indices.contains($0) ? streams[$0] : (streams.first ?? -1) } ?? -1
             cfg.seg = pieceSeconds
             cfg.novideo = novideo ? 1 : 0
+            // The picture subtitle track burnt into a picture made here (not into the sound alone).
+            cfg.burn = plan.burn.flatMap { !novideo && probed.subStreams.indices.contains($0) ? probed.subStreams[$0] : nil }
+                ?? -1
             if let v = plan.video, !novideo {
                 guard let name = tools.name(v.codec) else { throw CastError.bad("no encoder for \(v.codec)") }
                 Converter.put(&cfg.venc, name)

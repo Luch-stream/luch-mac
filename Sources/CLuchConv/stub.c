@@ -30,3 +30,13 @@ int luch_conv_has_encoder(const char *name) { return 0; }
 int luch_conv_encoder_opens(const char *name, const char *device, int bits) { return 0; }
 void luch_conv_tonemap_px(int trc, double peak_nits, uint16_t px[3]) {}
 void luch_conv_set_reader(const LuchReader *r) {}
+int luch_conv_vtt(const char *path, const int *index, int n, const volatile int *stop, char **out, size_t *len,
+                  char *err, size_t en) {
+    for (int k = 0; k < n; k++) {
+        out[k] = NULL;
+        len[k] = 0;
+    }
+    return none(err, en);
+}
+void luch_conv_free(void *p) {}
+void luch_conv_blend_test(int fmt, int trc, int out[4]) { out[0] = out[1] = out[2] = out[3] = 0; }

@@ -23,6 +23,12 @@ public enum Convert {
     static let mp4Video: Set<String> = [avc, hevc, av1, "video/x-vnd.on2.vp9"]
     /// The order a re-encoded picture's codec is chosen in: less data for the same picture first.
     static let encodeOrder = [av1, hevc, avc]
+    /// Subtitle tracks of text (SubRip, ASS/SSA, MP4's timed text, WebVTT): offered beside a conversion as HLS subtitle
+    /// renditions of WebVTT. luch-proto's convert::TEXT_SUBS.
+    public static let textSubs: Set<String> = ["application/x-subrip", "text/x-ssa", "application/x-quicktime-tx3g",
+                                               "text/vtt"]
+    /// Subtitle tracks of pictures (PGS, DVD's VobSub, DVB): the one shown first is burnt into the picture.
+    public static let imageSubs: Set<String> = ["application/pgs", "application/vobsub", "application/dvbsubs"]
 
     /// What is in a file, as the demuxer reads it.
     public struct Probe: Codable, Equatable, Sendable {
@@ -33,8 +39,11 @@ public enum Convert {
         public var v: VideoTrack?
         /// The sound tracks; the first plays unless the person chose another.
         public var a: [SoundTrack] = []
-        public init(container: String = "", dur: Double = 0, v: VideoTrack? = nil, a: [SoundTrack] = []) {
-            (self.container, self.dur, self.v, self.a) = (container, dur, v, a)
+        /// The subtitle tracks, in the file's order.
+        public var s: [SubTrack] = []
+        public init(container: String = "", dur: Double = 0, v: VideoTrack? = nil, a: [SoundTrack] = [],
+                    s: [SubTrack] = []) {
+            (self.container, self.dur, self.v, self.a, self.s) = (container, dur, v, a, s)
         }
         public init(from d: Decoder) throws {
             let c = try d.container(keyedBy: CodingKeys.self)
@@ -42,6 +51,32 @@ public enum Convert {
             dur = try c.decodeIfPresent(Double.self, forKey: .dur) ?? 0
             v = try c.decodeIfPresent(VideoTrack.self, forKey: .v)
             a = try c.decodeIfPresent([SoundTrack].self, forKey: .a) ?? []
+            s = try c.decodeIfPresent([SubTrack].self, forKey: .s) ?? []
+        }
+    }
+
+    /// A subtitle track, as the demuxer reads it. luch-proto's convert::SubTrack.
+    public struct SubTrack: Codable, Equatable, Sendable {
+        /// Its format as Media3 names it: one of textSubs or imageSubs, or any other (left out).
+        public var codec = ""
+        /// Its language as the file tags it; empty when none.
+        public var lang = ""
+        public var title = ""
+        /// The file marks it default, forced.
+        public var isDefault = false
+        public var forced = false
+        enum CodingKeys: String, CodingKey { case codec, lang, title, isDefault = "default", forced }
+        public init(codec: String, lang: String = "", title: String = "", isDefault: Bool = false,
+                    forced: Bool = false) {
+            (self.codec, self.lang, self.title, self.isDefault, self.forced) = (codec, lang, title, isDefault, forced)
+        }
+        public init(from d: Decoder) throws {
+            let c = try d.container(keyedBy: CodingKeys.self)
+            codec = try c.decodeIfPresent(String.self, forKey: .codec) ?? ""
+            lang = try c.decodeIfPresent(String.self, forKey: .lang) ?? ""
+            title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+            isDefault = try c.decodeIfPresent(Bool.self, forKey: .isDefault) ?? false
+            forced = try c.decodeIfPresent(Bool.self, forKey: .forced) ?? false
         }
     }
 
@@ -116,10 +151,19 @@ public enum Convert {
         public var sound: SoundOut?
         /// Why it is not direct, in words for logs.
         public var why: [String]
+        /// The text subtitle tracks offered beside a conversion (places in `Probe.s`); none for a file sent as it is.
+        public var subs: [Int] = []
+        /// The picture subtitle track burnt into the re-encoded picture (its place in `Probe.s`).
+        public var burn: Int?
 
-        /// As JSON, `video` and `sound` null where copied (the parity drivers' shape).
+        public init(way: Way, video: VideoOut?, sound: SoundOut?, why: [String], subs: [Int] = [], burn: Int? = nil) {
+            (self.way, self.video, self.sound, self.why, self.subs, self.burn) = (way, video, sound, why, subs, burn)
+        }
+
+        /// As JSON, `video` and `sound` null where copied, `burn` null when none (the parity drivers' shape).
         public var dictionary: [String: Any] {
-            var d: [String: Any] = ["way": way.rawValue, "why": why]
+            var d: [String: Any] = ["way": way.rawValue, "why": why, "subs": subs]
+            d["burn"] = burn.map { $0 as Any } ?? NSNull()
             d["video"] = video.map { ["codec": $0.codec, "w": $0.w, "h": $0.h, "fps": $0.fps, "bits": $0.bits,
                                       "tone_map": $0.tone_map, "kbps": $0.kbps] as [String: Any] } ?? NSNull()
             d["sound"] = sound.map { ["codec": $0.codec, "ch": $0.ch, "kbps": $0.kbps] as [String: Any] } ?? NSNull()
@@ -159,9 +203,20 @@ public enum Convert {
         videoOK = videoOK && probe.v.map { mp4Video.contains($0.codec) } ?? true
         soundOK = soundOK && a.map { mp4Sound.contains($0.codec) } ?? true
         let sound = soundOK ? nil : a.map { soundOut(w, $0) }
-        let video = videoOK ? nil : probe.v.map { videoOut(w, $0, encoders, avoid: failed) }
+        // The subtitle track shown first, when it is of pictures, is burnt into the picture: re-encoded even where it
+        // could have been copied.
+        let burn = shownSub(probe).flatMap { probe.v != nil && imageSubs.contains(probe.s[$0].codec) ? $0 : nil }
+        if let burn { why.append("subtitles \(probe.s[burn].codec) burnt in (the picture re-encoded)") }
+        let video = videoOK && burn == nil ? nil : probe.v.map { videoOut(w, $0, encoders, avoid: failed) }
         let way: Way = video != nil ? .video : sound != nil ? .sound : .remux
-        return Plan(way: way, video: video, sound: sound, why: why)
+        let subs = probe.s.indices.filter { textSubs.contains(probe.s[$0].codec) }
+        return Plan(way: way, video: video, sound: sound, why: why, subs: subs, burn: burn)
+    }
+
+    /// The subtitle track shown first (its place in `probe.s`): the first the file marks forced, else the first it
+    /// marks default, else none. luch-proto's convert::shown_sub.
+    public static func shownSub(_ probe: Probe) -> Int? {
+        probe.s.indices.first { probe.s[$0].forced } ?? probe.s.indices.first { probe.s[$0].isDefault }
     }
 
     /// The sound format plays here: hw.play.audio lists it, or (an older receiver) hw.audio does; a receiver with
@@ -518,8 +573,18 @@ public enum Convert {
     /// The name a rendition is listed under: `title`, else `lang`, else "Sound `n`"; no double quote or line break in
     /// it. luch-proto's convert::alt_name.
     public static func altName(title: String, lang: String, n: Int) -> String {
+        renditionName(title: title, lang: lang, none: "Sound \(n)")
+    }
+
+    /// The name a subtitle rendition is listed under: `title`, else `lang`, else "Subtitles `n`". luch-proto's
+    /// convert::sub_name.
+    public static func subName(title: String, lang: String, n: Int) -> String {
+        renditionName(title: title, lang: lang, none: "Subtitles \(n)")
+    }
+
+    static func renditionName(title: String, lang: String, none: String) -> String {
         let name = [title, lang].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
-            ?? "Sound \(n)"
+            ?? none
         return String(name.unicodeScalars.map { c -> Character in
             switch c {
             case "\"": return "'"
@@ -550,25 +615,73 @@ public enum Convert {
     /// convert::master_playlist_alts.
     public static func masterPlaylistAlts(video: String, codecs: [String], bandwidth: Int, size: (Int, Int)?,
                                           alts: [AudioAlt]) -> String {
-        if alts.isEmpty { return masterPlaylist(media: video, codecs: codecs, bandwidth: bandwidth, size: size) }
+        masterPlaylistSubs(video: video, codecs: codecs, bandwidth: bandwidth, size: size, alts: alts, subs: [])
+    }
+
+    /// A text subtitle track of a converted film offered as an HLS subtitle rendition (EXT-X-MEDIA, TYPE=SUBTITLES):
+    /// one WebVTT piece of the whole film. luch-proto's convert::SubAlt.
+    public struct SubAlt: Equatable, Sendable {
+        /// Its title, else its language, else "Subtitles N" (subName).
+        public var name: String
+        public var lang: String
+        /// Its media playlist, relative to the master playlist.
+        public var uri: String
+        /// The one shown first (shownSub); the file marks it forced.
+        public var isDefault: Bool
+        public var forced: Bool
+        public init(name: String, lang: String, uri: String, isDefault: Bool, forced: Bool) {
+            (self.name, self.lang, self.uri, self.isDefault, self.forced) = (name, lang, uri, isDefault, forced)
+        }
+    }
+
+    /// A language tag is letters, digits and hyphens: any other is left out of a rendition.
+    static func langAttr(_ lang: String) -> String {
+        let tag = !lang.isEmpty && lang.unicodeScalars.allSatisfy {
+            $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "-")
+        }
+        return tag ? "LANGUAGE=\"\(lang)\"," : ""
+    }
+
+    /// Every name in a group its own (RFC 8216 4.3.4.1.1): a repeated one gets its place, "eng (2)".
+    static func uniqueNames(_ names: [String]) -> [String] {
+        var out: [String] = []
+        for (k, n) in names.enumerated() { out.append(out.contains(n) ? "\(n) (\(k + 1))" : n) }
+        return out
+    }
+
+    /// masterPlaylistAlts with the text subtitle tracks too, each a rendition of group "s" the variant names. With no
+    /// `alts` the variant is `video` with its sound; with neither, masterPlaylist. luch-proto's
+    /// convert::master_playlist_subs.
+    public static func masterPlaylistSubs(video: String, codecs: [String], bandwidth: Int, size: (Int, Int)?,
+                                          alts: [AudioAlt], subs: [SubAlt]) -> String {
+        if alts.isEmpty && subs.isEmpty {
+            return masterPlaylist(media: video, codecs: codecs, bandwidth: bandwidth, size: size)
+        }
+        let yes = { (b: Bool) in b ? "YES" : "NO" }
         var out = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n"
-        var names: [String] = []
-        for (k, a) in alts.enumerated() {
-            // Every name in the group its own (RFC 8216 4.3.4.1.1): a repeated one gets its place, "eng (2)".
-            let name = names.contains(a.name) ? "\(a.name) (\(k + 1))" : a.name
-            names.append(name)
-            out += "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"\(name)\","
-            // A language tag is letters, digits and hyphens: any other is left out.
-            let tag = !a.lang.isEmpty && a.lang.unicodeScalars.allSatisfy {
-                $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "-")
-            }
-            if tag { out += "LANGUAGE=\"\(a.lang)\"," }
-            out += "DEFAULT=\(a.isDefault ? "YES" : "NO"),AUTOSELECT=YES,CHANNELS=\"\(a.channels)\",URI=\"\(a.uri)\"\n"
+        for (a, name) in zip(alts, uniqueNames(alts.map(\.name))) {
+            out += "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"\(name)\",\(langAttr(a.lang))"
+                + "DEFAULT=\(yes(a.isDefault)),AUTOSELECT=YES,CHANNELS=\"\(a.channels)\",URI=\"\(a.uri)\"\n"
+        }
+        for (s, name) in zip(subs, uniqueNames(subs.map(\.name))) {
+            // FORCED only where it is YES (RFC 8216 4.3.4.1: absent is NO).
+            out += "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"s\",NAME=\"\(name)\",\(langAttr(s.lang))"
+                + "DEFAULT=\(yes(s.isDefault)),AUTOSELECT=YES,\(s.forced ? "FORCED=YES," : "")URI=\"\(s.uri)\"\n"
         }
         var inf = "BANDWIDTH=\(bandwidth)"
         if !codecs.isEmpty { inf += ",CODECS=\"\(codecs.joined(separator: ","))\"" }
         if let (w, h) = size { inf += ",RESOLUTION=\(w)x\(h)" }
-        return out + "#EXT-X-STREAM-INF:\(inf),AUDIO=\"a\"\n\(video)\n"
+        if !alts.isEmpty { inf += ",AUDIO=\"a\"" }
+        if !subs.isEmpty { inf += ",SUBTITLES=\"s\"" }
+        return out + "#EXT-X-STREAM-INF:\(inf)\n\(video)\n"
+    }
+
+    /// A subtitle rendition's media playlist: one WebVTT piece, `0.vtt`, of the whole film (`dur` seconds).
+    /// luch-proto's convert::subs_playlist.
+    public static func subsPlaylist(dur: Double) -> String {
+        let d = max(dur, 0.1)
+        return "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:\(Int(d.rounded(.up)))\n#EXT-X-PLAYLIST-TYPE:VOD\n"
+            + "#EXTINF:\(String(format: "%.3f", d)),\n0.vtt\n#EXT-X-ENDLIST\n"
     }
 
     public static func masterPlaylist(media: String, codecs: [String], bandwidth: Int, size: (Int, Int)?) -> String {

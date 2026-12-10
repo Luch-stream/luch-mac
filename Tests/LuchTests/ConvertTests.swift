@@ -32,6 +32,48 @@ final class ConvertTests: XCTestCase {
                       a: [.init(codec: sound, ch: 6)])
     }
 
+    func sub(_ codec: String, _ lang: String, _ isDefault: Bool, _ forced: Bool) -> Convert.SubTrack {
+        Convert.SubTrack(codec: codec, lang: lang, title: "", isDefault: isDefault, forced: forced)
+    }
+
+    /// A converted film offers its text subtitle tracks (renditions), one sent as it is none (luchd's
+    /// text_subtitles_are_offered_beside_a_conversion).
+    func testTextSubtitlesAreOfferedBesideAConversion() {
+        var p = probe("video/x-msvideo", avc, 1280, 720, Convert.ac3)
+        p.s = [sub("application/x-subrip", "eng", false, false), sub("application/pgs", "eng", false, false),
+               sub("text/x-ssa", "rus", true, false), sub("application/x-ffmpeg-eia_608", "", false, false)]
+        let plan = Convert.plan(welcome: tv4k(), probe: p, encoders: enc)
+        XCTAssertEqual(plan.way, .remux, "\(plan.why)")
+        XCTAssertEqual(plan.subs, [0, 2], "the text tracks only")
+        XCTAssertNil(plan.burn, "a picture track not shown first stays out")
+        XCTAssertEqual(Convert.shownSub(p), 2)
+        p.container = "video/x-matroska"
+        let direct = Convert.plan(welcome: tv4k(), probe: p, encoders: enc)
+        XCTAssertEqual(direct.way, .direct)
+        XCTAssertEqual(direct.subs, [])
+        XCTAssertNil(direct.burn)
+    }
+
+    /// The picture track shown first (forced before default) is burnt in, which re-encodes the picture and says so
+    /// (luchd's a_picture_track_shown_first_is_burnt_in).
+    func testAPictureTrackShownFirstIsBurntIn() {
+        var p = probe("video/x-msvideo", avc, 1920, 1080, Convert.ac3)
+        p.s = [sub("application/x-subrip", "eng", true, false), sub("application/pgs", "eng", false, true)]
+        let plan = Convert.plan(welcome: tv4k(), probe: p, encoders: enc)
+        XCTAssertEqual(plan.way, .video)
+        XCTAssertEqual(plan.burn, 1, "forced before default")
+        XCTAssertTrue(plan.why.contains("subtitles application/pgs burnt in (the picture re-encoded)"), "\(plan.why)")
+        XCTAssertEqual(plan.subs, [0], "the text track still offered")
+        p.s = [sub("application/vobsub", "", true, false)]
+        XCTAssertEqual(Convert.plan(welcome: tv4k(), probe: p, encoders: enc).burn, 0)
+        p.s[0].isDefault = false
+        let copied = Convert.plan(welcome: tv4k(), probe: p, encoders: enc)
+        XCTAssertEqual(copied.way, .remux)
+        XCTAssertNil(copied.burn)
+        p.s = [sub("text/vtt", "", true, false), sub("application/dvbsubs", "", true, false)]
+        XCTAssertNil(Convert.plan(welcome: tv4k(), probe: p, encoders: enc).burn)
+    }
+
     func testPlaysAsItIs() {
         let p = Convert.plan(welcome: tv4k(), probe: probe("video/x-matroska", hevc, 3840, 2160, Convert.ac3),
                              encoders: enc)
