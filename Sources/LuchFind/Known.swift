@@ -100,6 +100,33 @@ public final class KnownReceivers {
         all[id] = r
     }
 
+    /// The known receivers that are off, for the menu, by name: not one that is on under another row (a TV on at the
+    /// same address, a Cast, AirPlay or DLNA way to it, the Luch app under a new id or its dev build; a TV whose
+    /// address changed, by its name), and one row per TV known under several ids (the one seen last). Loopback
+    /// (emulators through adb) tells nothing apart by address.
+    public static func asleep(_ all: [String: [String: Any]], online: [(id: String, name: String, address: String)])
+        -> [(id: String, info: [String: Any])] {
+        let ids = Set(online.map(\.id))
+        let names = Set(online.map(\.name).filter { !$0.isEmpty })
+        let addresses = Set(online.map(\.address).filter(tellsApart))
+        var one: [String: (id: String, info: [String: Any])] = [:]
+        for (id, r) in all where !ids.contains(id) {
+            let name = r["name"] as? String ?? id
+            let address = r["address"] as? String ?? ""
+            if names.contains(name) || (tellsApart(address) && addresses.contains(address)) { continue }
+            let key = tellsApart(address) ? name + "\u{0}" + address : "id\u{0}" + id
+            let seen = { (r: [String: Any]) in (r["seen"] as? Int) ?? 0 }
+            if let had = one[key], (seen(had.info), had.id) > (seen(r), id) { continue }
+            one[key] = (id, r)
+        }
+        return one.values.sorted { ($0.info["name"] as? String ?? $0.id, $0.id) < ($1.info["name"] as? String ?? $1.id, $1.id) }
+    }
+
+    /// An address that is one device's: not empty, not loopback.
+    private static func tellsApart(_ address: String) -> Bool {
+        !address.isEmpty && !address.hasPrefix("127.") && address != "::1"
+    }
+
     /// The ways a known receiver can be woken.
     public static func methods(_ r: [String: Any]) -> [String] {
         (r["mac"] is String ? ["wol"] : []) + (r["ble"] is String ? ["ble"] : [])

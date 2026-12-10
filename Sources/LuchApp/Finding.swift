@@ -88,11 +88,9 @@ final class Finding: @unchecked Sendable {
 
     // MARK: - menu
 
-    /// The TVs talked to before that are not on now (greyed, with Wake), then Find Receivers and Add Receiver.
+    /// The TVs talked to before that are not on now, each once and none listed already (greyed, with Wake), then Find Receivers and Add Receiver.
     func addMenu(to menu: NSMenu, online: [Receiver]) {
-        let here = Set(online.map(\.id))
-        let asleep = finder.known.load().filter { !here.contains($0.key) }
-            .sorted { ($0.value["name"] as? String ?? "") < ($1.value["name"] as? String ?? "") }
+        let asleep = KnownReceivers.asleep(finder.known.load(), online: online.map { ($0.id, $0.name, $0.address) })
         for (id, r) in asleep {
             let name = r["name"] as? String ?? id
             let item = NSMenuItem(title: name, action: nil, keyEquivalent: "")
