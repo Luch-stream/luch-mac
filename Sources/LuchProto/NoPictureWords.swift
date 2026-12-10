@@ -3,8 +3,8 @@ import Foundation
 
 /// What the receiver's screen says when sound comes and no picture (PROTOCOL.md 4), and what the sender tells its
 /// person when the one shared window goes off the screen: luch-android's strings (no_picture_*, cast_app_hidden) in
-/// its languages, picked by the person's preferred languages, English otherwise. The Mac app has no localized
-/// resources of its own, so the few words shown on a TV-like screen live here.
+/// its languages, picked by the person's preferred languages, English otherwise; the receiver here is a Mac's window, so
+/// "this TV" is "this screen". The Mac app has no localized resources of its own, so these few words live here.
 public enum NoPictureWords {
     /// The languages these words are in.
     public static let languages = ["en", "ru", "uk", "it"]
@@ -35,13 +35,13 @@ public enum NoPictureWords {
         case (.notMade, "it"): return "Arriva l'audio da \(s), ma l'immagine non viene creata. Ferma la trasmissione lì e riavviala."
         case (.notMade, _): return "Sound comes from \(s), but it makes no picture. Stop the show there and start it again."
         case (.notArriving, "ru"):
-            return "Звук от \(s) идёт, а изображение до этого ТВ не доходит: его теряет сеть. Попробуйте другую Wi-Fi или поставьте их ближе."
+            return "Звук от \(s) идёт, а изображение до этого экрана не доходит: его теряет сеть. Попробуйте другую Wi-Fi или поставьте их ближе."
         case (.notArriving, "uk"):
-            return "Звук від \(s) іде, а зображення до цього ТБ не доходить: його губить мережа. Спробуйте іншу Wi-Fi або поставте їх ближче."
+            return "Звук від \(s) іде, а зображення до цього екрана не доходить: його губить мережа. Спробуйте іншу Wi-Fi або поставте їх ближче."
         case (.notArriving, "it"):
-            return "Arriva l'audio da \(s), ma la sua immagine non raggiunge questa TV: la rete la perde. Prova un'altra Wi-Fi o avvicina i due dispositivi."
+            return "Arriva l'audio da \(s), ma la sua immagine non raggiunge questo schermo: la rete la perde. Prova un'altra Wi-Fi o avvicina i due dispositivi."
         case (.notArriving, _):
-            return "Sound comes from \(s), but its picture does not reach this TV. The network drops it: try another Wi-Fi, or bring the two closer."
+            return "Sound comes from \(s), but its picture does not reach this screen. The network drops it: try another Wi-Fi, or bring the two closer."
         case (.unknown, "ru"): return "Звук от \(s) идёт, изображения пока нет. Если оно не появится, остановите показ там и начните снова."
         case (.unknown, "uk"): return "Звук від \(s) іде, зображення поки немає. Якщо воно не з'явиться, зупиніть показ там і почніть знову."
         case (.unknown, "it"): return "Arriva l'audio da \(s), ma ancora nessuna immagine. Se non arriva, ferma la trasmissione lì e riavviala."

@@ -329,7 +329,21 @@ public final class MacReceiver {
         noPictureText = text
         noPictureLabel?.stringValue = text
         noPictureLabel?.isHidden = text.isEmpty
+        fitNoPicture()
         onChange?()
+    }
+
+    /// The words' box as tall as they need at 70% of the window's width (a long Russian or Italian text wraps to
+    /// more lines), in the middle.
+    private func fitNoPicture() {
+        guard let label = noPictureLabel, let area = label.superview?.bounds else { return }
+        let width = area.width * 0.7
+        label.preferredMaxLayoutWidth = width
+        let height = min(
+            area.height,
+            label.sizeThatFits(NSSize(width: width, height: .greatestFiniteMagnitude)).height + 16)
+        label.frame = NSRect(
+            x: (area.width - width) / 2, y: (area.height - height) / 2, width: width, height: height)
     }
 
     private func stats(_ line: String) {

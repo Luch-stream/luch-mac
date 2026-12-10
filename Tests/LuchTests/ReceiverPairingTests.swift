@@ -477,6 +477,15 @@ final class ReceiverPairingTests: XCTestCase {
             _ = offMain { c.waitForAny(["never"], timeout: 0.3) }
         }
         XCTAssertEqual(said.value, ["-", "not_made Laptop", "-"], "the picture came: the words go")
+
+        // Review: no picture for 10 s with the sender's stats still coming keeps the session (it ended at 10 s).
+        let ended = Slot(false)
+        r.onSession = { if $0 == nil { ended.value = true } }
+        while Date().timeIntervalSince(began) < 12 {
+            c.send(["t": "sender_stats", "fps": 0])
+            _ = offMain { c.waitForAny(["never"], timeout: 0.5) }
+        }
+        XCTAssertFalse(ended.value, "the sender is there: its missing picture is said, the session goes on")
     }
 
     /// PROTOCOL.md 4: media is taken only from the address of the control connection.

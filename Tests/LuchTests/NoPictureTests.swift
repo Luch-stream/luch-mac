@@ -88,6 +88,8 @@ final class NoPictureTests: XCTestCase {
             "no picture 5 s after the start: unknown; sound packets 9, video datagrams 0, no sender_stats")
         XCTAssertEqual(NoPicture.wireText(NSNumber(value: 59.8)), "59.8")
         XCTAssertEqual(NoPicture.wireText(nil), "null")
+        XCTAssertEqual(NoPicture.wireText(NSNumber(value: true)), "true", "a boolean is not 1")
+        XCTAssertEqual(NoPicture.wireText(NSNumber(value: 60)), "60")
         XCTAssertEqual(
             NoPicture.videoLine(address: "192.168.1.5", port: 50000, ms: 7210, late: true),
             "video from 192.168.1.5:50000, 7210 ms after the start: the picture came late, after the TV said it had none")
@@ -109,6 +111,10 @@ final class NoPictureTests: XCTestCase {
         XCTAssertEqual(NoPictureWords.language(["de-DE", "uk-UA", "en"]), "uk")
         XCTAssertEqual(NoPictureWords.language(["it_IT"]), "it")
         XCTAssertEqual(NoPictureWords.language(["fr"]), "en")
+        for lang in NoPictureWords.languages {
+            let t = NoPictureWords.text(.notArriving, sender: "A", language: lang)
+            XCTAssertFalse(t.contains("TV") || t.contains("ТВ") || t.contains("ТБ"), "a Mac's window is no TV: \(t)")
+        }
     }
 
     /// A problem report carries the last session shown here: its start, the missing picture said, its end; an earlier
@@ -120,6 +126,7 @@ final class NoPictureTests: XCTestCase {
             2026-12-10 10:00:09 [  9.000] viewer: mirror ended: in=0 decoder=VideoToolbox datagrams=0 sound=90
             2026-12-10 10:01:00 [ 60.000] stats: 60 fps, 8.0 Mbit/s
             2026-12-10 10:02:00 [120.000] viewer: start 1280x720@60 video/hevc
+            2026-12-10 10:02:00 [120.001] viewer: start again in this session: video/avc 1280x720 -> video/hevc 1280x720; decoder reopened
             2026-12-10 10:02:06 [126.000] viewer: no picture 6 s after the start: not_arriving; sound packets 300, video datagrams 0, sender says fps 60
             2026-12-10 10:02:07 [127.000] viewer: video from 10.0.0.2:4000, 7012 ms after the start: the picture came late, after the TV said it had none
             """

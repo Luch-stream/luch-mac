@@ -185,7 +185,7 @@ enum MediaSource {
     /// The same, and where the datagram came from (its address and port: the flow input goes back on).
     static func receive(
         _ fd: Int32, _ buffer: inout [UInt8], from peer: in_addr_t, source: inout sockaddr_in,
-        flags: Int32 = 0
+        flags: Int32 = 0, dropped: (() -> Void)? = nil
     ) -> Int {
         while true {
             var from = sockaddr_in()
@@ -198,7 +198,10 @@ enum MediaSource {
                 }
             }
             if n <= 0 { return n }
-            if peer != 0, from.sin_family == sa_family_t(AF_INET), from.sin_addr.s_addr != peer { continue }
+            if peer != 0, from.sin_family == sa_family_t(AF_INET), from.sin_addr.s_addr != peer {
+                dropped?()
+                continue
+            }
             source = from
             return n
         }

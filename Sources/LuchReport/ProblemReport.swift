@@ -301,10 +301,15 @@ public enum ProblemReport {
     /// earlier session's words are not taken for this one's.
     static func lastReceived(_ log: String) -> [String] {
         let lines = log.split(separator: "\n").map(String.init)
-        guard let from = lines.lastIndex(where: { $0.contains("] viewer: start ") }) else { return [] }
-        let keys = ["] viewer: start ", "] viewer: no picture ", "] viewer: video from ", "] viewer: mirror ended"]
-        return lines[from...].compactMap { l in
-            for key in keys {
+        // The start itself ("viewer: start 1920x1080@60 ..."), not "viewer: start again in this session".
+        func isStart(_ l: String) -> Bool {
+            guard let r = l.range(of: "] viewer: start ") else { return false }
+            return l[r.upperBound...].first?.isNumber == true
+        }
+        guard let from = lines.lastIndex(where: isStart) else { return [] }
+        let keys = ["] viewer: no picture ", "] viewer: video from ", "] viewer: mirror ended"]
+        return lines[from...].enumerated().compactMap { i, l in
+            for key in i == 0 ? ["] viewer: start "] : keys {
                 if let r = l.range(of: key) { return String(l[l.index(r.lowerBound, offsetBy: 2)...]) }
             }
             return nil

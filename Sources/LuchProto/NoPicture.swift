@@ -133,6 +133,8 @@ public final class NoPicture: @unchecked Sendable {
     public static func wireText(_ v: Any?) -> String {
         switch v {
         case nil, is NSNull: return "null"
+        case let n as NSNumber where CFGetTypeID(n) == CFBooleanGetTypeID():
+            return n.boolValue ? "true" : "false"
         case let n as NSNumber:
             let d = n.doubleValue
             return d == d.rounded() && abs(d) < 1e15 ? String(Int64(d)) : "\(d)"

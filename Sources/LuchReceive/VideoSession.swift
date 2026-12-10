@@ -72,6 +72,8 @@ public final class VideoSession: @unchecked Sendable {
     /// Datagrams that reached the video socket (any kind) and sound packets taken, for the end's line.
     private var datagrams = 0
     private var soundPackets = 0
+    /// Whether a datagram from the sender came (the first is logged and tells the judge).
+    private var sawVideo = false
     private var completed = 0
 
     /// The session's start, ms of uptime: the judge of a missing picture counts from it.
@@ -80,6 +82,9 @@ public final class VideoSession: @unchecked Sendable {
     public let noPicture: NoPicture
     /// False for a sound-only session: no picture is to come, nothing is said of it.
     public var judgesPicture = true
+    /// Sound packets counted when `takeHeard` last looked, and whether a `sender_stats` came since.
+    private var soundSeen = 0
+    private var statsSince = false
     /// The sender's latest `sender_stats` (its fps and capture as it sent them), for the log's line.
     private var latestStats: (fps: Any?, capture: Any?)?
 
@@ -200,8 +205,22 @@ public final class VideoSession: @unchecked Sendable {
     /// The sender's `sender_stats`: its fps and capture go to the judge.
     public func senderStats(_ message: [String: Any]) {
         let fps = message["fps"] as? NSNumber
-        lock.withLock { latestStats = (message["fps"], message["capture"]) }
+        lock.withLock {
+            latestStats = (message["fps"], message["capture"])
+            statsSince = true
+        }
         noPicture.senderStats(fps: fps?.doubleValue, capture: message["capture"] as? String)
+    }
+
+    /// Whether sound or a `sender_stats` came since the last look: the sender is there though no picture comes.
+    public func takeHeard() -> Bool {
+        lock.withLock {
+            defer {
+                soundSeen = soundPackets
+                statsSince = false
+            }
+            return soundPackets > soundSeen || statsSince
+        }
     }
 
     /// The video datagrams and sound packets so far.
@@ -277,7 +296,11 @@ public final class VideoSession: @unchecked Sendable {
         var datagram = [UInt8](repeating: 0, count: 64 * 1024)
         while running, videoFD >= 0 {
             var from = sockaddr_in()
-            let n = MediaSource.receive(videoFD, &datagram, from: peer, source: &from)
+            // One from another address is counted (as Android counts any datagram that reaches the socket) and
+            // dropped unread.
+            let n = MediaSource.receive(
+                videoFD, &datagram, from: peer, source: &from,
+                dropped: { [weak self] in self?.lock.withLock { self?.datagrams += 1 } })
             if n > 0, from.sin_port != 0 {
                 lock.lock()
                 source = from
@@ -289,7 +312,8 @@ public final class VideoSession: @unchecked Sendable {
             }
             if lock.withLock({ () -> Bool in
                 datagrams += 1
-                return datagrams == 1
+                defer { sawVideo = true }
+                return !sawVideo
             }) {
                 firstVideo(from)
             }

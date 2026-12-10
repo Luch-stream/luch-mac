@@ -567,6 +567,12 @@ final class ControlServer: @unchecked Sendable {
                     senderID: control.senderID, app: control.senderApp,
                     control: { [weak control] in control?.send($0) },
                     datagram: { [weak session] in session?.sendBack($0) })
+                // Before the media starts: its "video from" line comes after this one, as in its session.
+                log("viewer: start \(width)x\(height)@\(fps) \(codecText)\(seal == nil ? "" : ", sealed")")
+                state.withLock {
+                    idleSeconds = 0
+                    askedKeyframe = false
+                }
                 session.start()
                 if let input = session.audioInput() {
                     if let audio = owner?.makeAudio?(input) {
@@ -579,7 +585,6 @@ final class ControlServer: @unchecked Sendable {
                 startStats()
                 owner?.sessionStarted(
                     senderName(from: control), soundOnly: message["mode"] as? String == "audio")
-                log("viewer: start \(width)x\(height)@\(fps) \(codecText)\(seal == nil ? "" : ", sealed")")
                 // Sound only has no picture to compare.
                 let picture: StartAgain.Picture? = message["video"] == nil ? nil : (codecText, width, height)
                 if let picture, let line = StartAgain.line(from: again, to: picture) {
@@ -1065,7 +1070,10 @@ final class ControlServer: @unchecked Sendable {
                     server.endSession()
                     return
                 }
-                // Silence watchdog: ask for a keyframe first, give up only after ten quiet seconds.
+                // Silence watchdog: ask for a keyframe first, give up only after ten quiet seconds. Sound or the
+                // sender's stats in the last second keep the session (as Android ends only when media and control
+                // are both silent): its missing picture is said instead (sayNoPicture), never cut short.
+                let heard = session.takeHeard()
                 if stats.fps == 0 {
                     server.idleSeconds += 1
                     if server.idleSeconds == 5, !server.askedKeyframe {
@@ -1073,7 +1081,7 @@ final class ControlServer: @unchecked Sendable {
                         control.send(["t": "keyframe"])
                         log("viewer: quiet for 5 s, asked for a keyframe")
                     }
-                    if server.idleSeconds >= 10 {
+                    if server.idleSeconds >= 10, !heard {
                         log("viewer: the sender went quiet, ending the session")
                         server.endSession()
                         return
