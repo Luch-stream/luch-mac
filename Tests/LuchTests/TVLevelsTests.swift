@@ -225,3 +225,35 @@ final class FakeLevelsTV: @unchecked Sendable {
         }
     }
 }
+
+/// The Volume submenu's slider and mute: the open session's volume when there is one, else the level the row shows.
+final class VolumeMenuLevelTests: XCTestCase {
+    func testWithoutASessionTheRowsLevelIsUsed() {
+        let shown = TVLevels.menuVolume(session: nil, known: TVLevels(volume: 19))
+        XCTAssertEqual(shown.level, 19)
+        XCTAssertFalse(shown.muted)
+    }
+
+    func testAMutedRowStaysMuted() {
+        let shown = TVLevels.menuVolume(session: nil, known: TVLevels(volume: 19, muted: true))
+        XCTAssertEqual(shown.level, 19)
+        XCTAssertTrue(shown.muted)
+    }
+
+    func testTheSessionsLevelComesFirst() {
+        let shown = TVLevels.menuVolume(session: VolumePayload(level: 42.4, muted: false), known: TVLevels(volume: 19, muted: true))
+        XCTAssertEqual(shown.level, 42)
+        XCTAssertFalse(shown.muted)
+    }
+
+    func testASessionWithoutALevelFallsBackToTheRow() {
+        let shown = TVLevels.menuVolume(session: VolumePayload(), known: TVLevels(volume: 7))
+        XCTAssertEqual(shown.level, 7)
+    }
+
+    func testNothingKnown() {
+        let shown = TVLevels.menuVolume(session: nil, known: nil)
+        XCTAssertNil(shown.level)
+        XCTAssertFalse(shown.muted)
+    }
+}

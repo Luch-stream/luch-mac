@@ -1,7 +1,9 @@
 // "Send to the Developers": a report made by "Report a Problem…" goes, at the person's press, to the developers'
 // GlitchTip (a Sentry-compatible server) as a Sentry envelope with one event (what happened, about.txt and the tails
-// of the logs, as hidden as the file) and, best effort, a second with the zip attached. No account: the DSN's key is
-// baked into the build (Info.plist LuchReportDSN) and only says "this is Luch". As luchd's report_send.rs.
+// of the logs, as hidden as the file). Its files (the logs' zip, files the person attached) go as PROTOCOL.md 6b has
+// them: the small ones in the event, the others to luch-files after it (ReportFiles.swift), as GlitchTip drops
+// Sentry attachments. No account: the DSN's key is baked into the build (Info.plist LuchReportDSN) and only says
+// "this is Luch". As luchd's report_send.rs.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
 import LuchCrash
@@ -51,8 +53,18 @@ public enum ReportSender {
         String(s.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(200))
     }
 
-    /// The event for a report: its title is what happened's first line, its `extra` the texts of the file (tails).
-    public static func event(_ f: ProblemReport.Facts, id: String, now: Date) -> [String: Any] {
+    /// A file in the event: its place, what it is, and its bytes (base64 in `extra`) or its luch-files address.
+    public struct EventFile {
+        public var placed: ReportFiles.Placed
+        public var file: ReportFiles.File
+        public var data = Data()
+        public var url: URL?
+    }
+
+    /// The event for a report: its title is what happened's first line, its `extra` the texts of the file (tails),
+    /// the inline files (`file:<name>`, listed in `attachments`) and those that go to luch-files (`uploads`).
+    public static func event(_ f: ProblemReport.Facts, id: String, now: Date, reportID: String = "",
+                             files: [EventFile] = []) -> [String: Any] {
         let what = f.what.trimmingCharacters(in: .whitespacesAndNewlines)
         let first = what.split(separator: "\n").first.map { String($0.trimmingCharacters(in: .whitespaces).prefix(100)) } ?? ""
         var tags: [String: String] = [:]
@@ -60,13 +72,36 @@ public enum ReportSender {
             where !v.isEmpty {
             tags[k] = tag(v)
         }
+        if !reportID.isEmpty { tags["report"] = reportID }
+        var extra: [String: Any] = [:]
         var left = total
-        var extra: [String: String] = [:]
+        let inline = files.filter { $0.placed.where == .inline }
+        if !inline.isEmpty {
+            for e in inline {
+                let b64 = e.data.base64EncodedString()
+                extra["file:" + e.placed.name] = b64
+                left -= b64.utf8.count
+            }
+            extra["attachments"] = inline.map {
+                ["name": $0.placed.name, "mime": $0.file.mime, "bytes": $0.data.count, "title": $0.file.title,
+                 "key": "file:" + $0.placed.name, "how": "base64 in extra; tools/report_files.py LUCH-… writes it out"]
+                    as [String: Any]
+            }
+        }
+        let uploads = files.filter { $0.placed.where == .upload }
+        if !uploads.isEmpty {
+            extra["uploads"] = uploads.map {
+                ["name": $0.placed.name, "mime": $0.file.mime, "bytes": $0.placed.bytes, "title": $0.file.title,
+                 "url": $0.url?.absoluteString ?? ""] as [String: Any]
+            }
+            tags["uploads"] = String(uploads.count)
+        }
+        left = max(0, left)
         let w = tail(what, each)
         left -= w.utf8.count
         extra["what happened"] = w
         for (name, text) in f.texts {
-            let t = tail(text, min(each, left))
+            let t = tail(text, max(0, min(each, left)))
             left -= t.utf8.count
             extra[name] = t
         }
@@ -108,18 +143,31 @@ public enum ReportSender {
         }
     }
 
-    /// A report sent: the number to tell, and why the zip did not go when it did not.
+    /// A report sent: the number to tell, and the files that did not go.
     public struct Sent: Sendable {
+        /// "LUCH-" and the report id's start.
         public let number: String
         public let eventID: String
-        public let attachError: String?
+        public let reportID: String
+        /// "name: why" for each file that did not go (PROTOCOL.md 6b: the person is told which).
+        public let notSent: [String]
     }
 
-    /// One send: the event, then the zip, with the bytes sent so far for a progress bar. Cancel stops it.
-    public final class Upload: NSObject, URLSessionTaskDelegate {
+    /// One send: the event with the small files in it, then each other file to luch-files, with the bytes sent so far
+    /// for a progress bar. Cancel stops it: before the event is in nothing is sent, after it the files not yet up
+    /// stay out. `@unchecked Sendable`: its counters and task are touched under `lock`; the rest is set before start.
+    public final class Upload: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+        /// Waits `seconds`, then calls on (a retry's pause): tests take it at once.
+        public typealias Pause = (Double, @escaping () -> Void) -> Void
+        public static func later(_ seconds: Double, _ then: @escaping () -> Void) {
+            nonisolated(unsafe) let then = then
+            DispatchQueue.global().asyncAfter(deadline: .now() + seconds) { then() }
+        }
+
         private let report: ProblemReport.Result
         private let dsn: DSN
         private let client: String
+        private let pause: Pause
         private var session: URLSession!
         private var task: URLSessionTask?
         private var done = 0
@@ -127,15 +175,30 @@ public enum ReportSender {
         private var progress: (Double) -> Void = { _ in }
         private let lock = NSLock()
         private var cancelled = false
+        /// The retry's pause under way: Stop ends it at once.
+        private var resume: (() -> Void)?
+        /// luch-files answered the pre-check 405 or 501: no more questions in this report.
+        private var noCheck = false
+        private var noPreCheck: Bool {
+            get { lock.lock(); defer { lock.unlock() }; return noCheck }
+            set { lock.lock(); noCheck = newValue; lock.unlock() }
+        }
 
-        public init(_ report: ProblemReport.Result, to dsn: DSN) {
+        public init(_ report: ProblemReport.Result, to dsn: DSN, pause: @escaping Pause = Upload.later) {
             self.report = report
             self.dsn = dsn
+            self.pause = pause
             client = "luch/\(report.facts.version)"
             super.init()
             let c = URLSessionConfiguration.ephemeral
             c.timeoutIntervalForRequest = 60
             session = URLSession(configuration: c, delegate: self, delegateQueue: nil)
+        }
+
+        private var stopped: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return cancelled
         }
 
         /// Runs it; `progress` (0…1) and `finished` on a background queue.
@@ -147,30 +210,54 @@ public enum ReportSender {
                 session?.finishTasksAndInvalidate()
                 finished(r)
             }
-            let zip: Data
-            do {
-                zip = try Data(contentsOf: report.file)
-            } catch {
-                finish(.failure(ReportError("cannot read \(report.file.lastPathComponent): \(error.localizedDescription)")))
-                return
+            var notSent: [String] = []
+            // The logs' zip first: it is what every report needs; then what the person attached, in order.
+            guard let logs = ReportFiles.File(report.file, title: "the logs of this Mac and its TVs") else {
+                return finish(.failure(ReportError("cannot read \(report.file.lastPathComponent)")))
             }
-            let id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+            var files = [logs]
+            for url in report.attachments {
+                if let f = ReportFiles.File(url, title: "attached on the Mac") {
+                    files.append(f)
+                } else {
+                    notSent.append("\(url.lastPathComponent): cannot be read")
+                }
+            }
+            let eventID = ReportFiles.newID()
+            let reportID = ReportFiles.isID(report.reportID) ? report.reportID : eventID
+            let base = ReportFiles.base(dsn).absoluteString + eventID + "/"
+            var placed: [EventFile] = []
+            for (p, f) in zip(ReportFiles.plan(sizes: files.map { ($0.url.lastPathComponent, $0.bytes) }), files) {
+                switch p.where {
+                case .inline:
+                    guard let data = try? Data(contentsOf: f.url) else {
+                        notSent.append("\(p.name): cannot be read")
+                        continue
+                    }
+                    placed.append(EventFile(placed: p, file: f, data: data))
+                case .upload:
+                    placed.append(EventFile(placed: p, file: f, url: URL(string: base + p.name)))
+                case .leftOut:
+                    notSent.append("\(p.name): beyond what a report takes (200 MB a file, 12 files and 400 MB)")
+                }
+            }
             let now = Date()
-            let header: [String: Any] = ["event_id": id, "sent_at": ReportSender.utc(now)]
-            let ev = (try? JSONSerialization.data(withJSONObject: ReportSender.event(report.facts, id: id, now: now),
-                                                  options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data()
-            let first = ReportSender.envelope(header: header, items: [(["type": "event"], ev)])
-            let second = ReportSender.envelope(header: header, items: [(["type": "attachment", "filename": report.file.lastPathComponent,
-                                                            "content_type": "application/zip",
-                                                            "attachment_type": "event.attachment"], zip)])
-            total = first.count + second.count
-            post(first) { [self] why in
+            let header: [String: Any] = ["event_id": eventID, "sent_at": ReportSender.utc(now)]
+            let event = ReportSender.event(report.facts, id: eventID, now: now, reportID: reportID, files: placed)
+            let ev = (try? JSONSerialization.data(withJSONObject: event, options: [.sortedKeys, .withoutEscapingSlashes]))
+                ?? Data()
+            let envelope = ReportSender.envelope(header: header, items: [(["type": "event"], ev)])
+            let uploads = placed.filter { $0.placed.where == .upload }
+            lock.lock()
+            total = envelope.count + uploads.reduce(0) { $0 + $1.placed.bytes }
+            lock.unlock()
+            post(envelope) { [self] why in
                 if let why { return finish(.failure(ReportError(why))) }
-                done = first.count
-                // GlitchTip may refuse attachments (glitchtip-backend #241): the event is in, so this cannot fail it.
-                post(second) { why in
-                    if let why { log("report \(ReportSender.number(id)): the zip was not taken: \(why)") }
-                    finish(.success(Sent(number: ReportSender.number(id), eventID: id, attachError: why)))
+                advance(envelope.count)
+                putEach(uploads[...], stopRest: false, notSent: notSent) { notSent in
+                    progress(1)
+                    finish(.success(Sent(number: ReportSender.number(reportID), eventID: eventID,
+                                         reportID: reportID, notSent: notSent)))
                 }
             }
         }
@@ -179,8 +266,129 @@ public enum ReportSender {
             lock.lock()
             cancelled = true
             let t = task
+            let r = resume
+            resume = nil
             lock.unlock()
             t?.cancel()
+            r?()
+        }
+
+        /// The pause, ended by whichever comes first: its time or Stop; `then` once.
+        private func wait(_ seconds: Double, then: @escaping () -> Void) {
+            let once = { [self] in
+                lock.lock()
+                let r = resume
+                resume = nil
+                lock.unlock()
+                r?()
+            }
+            lock.lock()
+            let stop = cancelled
+            if !stop { resume = then }
+            lock.unlock()
+            if stop { return then() }
+            pause(seconds, once)
+        }
+
+        private func advance(_ bytes: Int) {
+            lock.lock()
+            done += bytes
+            lock.unlock()
+        }
+
+        /// Each file in turn, the next once the last is done or failed; `then` with every file that did not go.
+        private func putEach(_ left: ArraySlice<EventFile>, stopRest: Bool, notSent: [String],
+                             then: @escaping ([String]) -> Void) {
+            guard let f = left.first else { return then(notSent) }
+            let rest = left.dropFirst()
+            if stopRest || stopped {
+                advance(f.placed.bytes)
+                return putEach(rest, stopRest: stopRest, notSent: notSent
+                    + ["\(f.placed.name): \(stopped ? "stopped" : "left out after the one before")"], then: then)
+            }
+            put(f, retries: 0) { [self] why, stop in
+                advance(f.placed.bytes)
+                putEach(rest, stopRest: stop, notSent: notSent + (why.map { ["\(f.placed.name): \($0)"] } ?? []),
+                        then: then)
+            }
+        }
+
+        /// One PUT and its retries; `then` with why it did not go (nil: it went) and whether the rest stay out.
+        /// `ask`: a file over 1 MiB is asked about first (6b), unless the service has no pre-check or the last
+        /// answer was the PUT's own 429 or 503 (its retry goes straight to the PUT).
+        private func put(_ f: EventFile, retries: Int, ask: Bool = true, then: @escaping (String?, Bool) -> Void) {
+            guard let url = f.url else { return then("no address", false) }
+            var r = URLRequest(url: url)
+            r.httpMethod = "PUT"
+            r.setValue(String(f.placed.bytes), forHTTPHeaderField: "Content-Length")
+            r.setValue(f.file.mime, forHTTPHeaderField: "Content-Type")
+            r.setValue(client, forHTTPHeaderField: "User-Agent")
+            // `fromPut`: the answer is the PUT's, not the pre-check's.
+            let answered: (Data?, URLResponse?, Error?, Bool) -> Void = { [self] data, response, error, fromPut in
+                let status = error == nil ? (response as? HTTPURLResponse)?.statusCode ?? 0 : 0
+                let json = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                let code = json?["error"] as? String
+                let same = status == 409 && (json?["sha256"] as? String).map {
+                    $0.lowercased() == ReportFiles.sha256(of: f.file.url)
+                } == true
+                let retryAfter = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Retry-After")
+                let step = ReportFiles.next(retries: retries, status: status, error: code, retryAfter: retryAfter,
+                                            sameSHA: same)
+                // A file the server took counts, even when Stop came as its answer did.
+                if step == .done { return then(nil, false) }
+                if (error as? URLError)?.code == .cancelled || stopped { return then("stopped", true) }
+                switch step {
+                case .done:
+                    then(nil, false)
+                case let .again(s):
+                    wait(Double(s)) { [self] in
+                        if stopped { return then("stopped", true) }
+                        put(f, retries: retries + 1, ask: !(fromPut && (status == 429 || status == 503)), then: then)
+                    }
+                case let .failed(stopRest):
+                    let why = ReportFiles.why(status: status, error: code)
+                    log("report: \(f.placed.name) did not go: \(why)")
+                    then(why, stopRest)
+                }
+            }
+            let putIt = { [self] in
+                if !run({ session.uploadTask(with: r, fromFile: f.file.url) { answered($0, $1, $2, true) } }) {
+                    then("stopped", true)
+                }
+            }
+            // Only a file over 1 MiB is ever asked about.
+            guard ask, f.placed.bytes > ReportFiles.checkOver, !noPreCheck,
+                  let checkURL = URL(string: url.absoluteString + "?size=\(f.placed.bytes)") else { return putIt() }
+            // Asked first (6b): any 2xx sends it (a proxy may answer OPTIONS itself: never done by that alone); 405
+            // or 501, a service without the pre-check, sends it and asks no more in this report; any other answer
+            // is the file's own.
+            var q = URLRequest(url: checkURL)
+            q.httpMethod = "OPTIONS"
+            q.setValue(client, forHTTPHeaderField: "User-Agent")
+            let checked: (Data?, URLResponse?, Error?) -> Void = { [self] data, response, error in
+                let status = error == nil ? (response as? HTTPURLResponse)?.statusCode ?? 0 : 0
+                if (200..<300).contains(status) { return putIt() }
+                if status == 405 || status == 501 {
+                    noPreCheck = true
+                    return putIt()
+                }
+                answered(data, response, error, false)
+            }
+            if !run({ session.dataTask(with: q, completionHandler: checked) }) { then("stopped", true) }
+        }
+
+        /// Makes the task and starts it, unless Stop was pressed: then none is made and false.
+        private func run(_ make: () -> URLSessionTask) -> Bool {
+            lock.lock()
+            guard !cancelled else {
+                lock.unlock()
+                return false
+            }
+            let t = make()
+            task = t
+            lock.unlock()
+            t.resume()
+            return true
         }
 
         private func post(_ body: Data, then: @escaping (String?) -> Void) {
@@ -188,7 +396,7 @@ public enum ReportSender {
             r.httpMethod = "POST"
             r.setValue(Sentry.auth(dsn, client: client), forHTTPHeaderField: "X-Sentry-Auth")
             r.setValue("application/x-sentry-envelope", forHTTPHeaderField: "Content-Type")
-            let t = session.uploadTask(with: r, from: body) { data, response, error in
+            let answered: (Data?, URLResponse?, Error?) -> Void = { data, response, error in
                 if let error {
                     let stopped = (error as? URLError)?.code == .cancelled
                     return then(stopped ? ReportSender.stopped : "cannot reach the developers' server: \(error.localizedDescription)")
@@ -198,25 +406,32 @@ public enum ReportSender {
                              retryAfter: h?.value(forHTTPHeaderField: "Retry-After")))
             }
             lock.lock()
+            guard !cancelled else {
+                lock.unlock()
+                return then(ReportSender.stopped)
+            }
+            let t = session.uploadTask(with: r, from: body, completionHandler: answered)
             task = t
-            let stop = cancelled
             lock.unlock()
-            if stop { return then(ReportSender.stopped) }
             t.resume()
         }
 
         public func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
                                totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
-            guard total > 0 else { return }
-            progress(min(1, Double(done + Int(totalBytesSent)) / Double(total)))
+            lock.lock()
+            let (d, t) = (done, total)
+            lock.unlock()
+            guard t > 0 else { return }
+            progress(min(1, Double(d + Int(totalBytesSent)) / Double(t)))
         }
     }
 
     /// The whole send, waited for (luchctl's `report --send`, answered on the socket's thread).
-    public static func send(_ report: ProblemReport.Result, to dsn: DSN) -> Swift.Result<Sent, ReportError> {
+    public static func send(_ report: ProblemReport.Result, to dsn: DSN,
+                            pause: @escaping Upload.Pause = Upload.later) -> Swift.Result<Sent, ReportError> {
         let wait = DispatchSemaphore(value: 0)
         var out: Swift.Result<Sent, ReportError> = .failure(ReportError(ReportSender.stopped))
-        let u = Upload(report, to: dsn)
+        let u = Upload(report, to: dsn, pause: pause)
         u.start(progress: { _ in }) { r in
             out = r
             wait.signal()

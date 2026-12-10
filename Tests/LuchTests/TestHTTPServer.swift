@@ -12,6 +12,7 @@ struct TestRequest {
 }
 
 struct TestResponse {
+    /// Below 0: no answer, the connection is closed.
     var status: Int
     var headers: [(String, String)] = []
     var body = Data()
@@ -79,6 +80,8 @@ final class TestHTTPServer {
             let body = carry.prefix(len)
             carry.removeFirst(len)
             let r = handler(TestRequest(method: first.first ?? "", path: first.count > 1 ? first[1] : "/", headers: headers, body: Data(body)))
+            // A status below 0: the connection drops with no answer (a network error to the client).
+            if r.status < 0 { return }
             var out = "HTTP/1.1 \(r.status) X\r\n"
             for (k, v) in r.headers { out += "\(k): \(v)\r\n" }
             out += "Content-Length: \(r.body.count)\r\n\r\n"
@@ -89,20 +92,51 @@ final class TestHTTPServer {
     }
 }
 
-/// A blocking GET with headers, as a TV makes it: (status, headers lowercased, body).
+/// A blocking GET with headers, as a TV makes it: (status, headers lowercased, body). A stream with no length (a
+/// live one) is read for a second at most, as a player reads its start and plays on.
 func testFetch(_ url: String, headers: [String: String] = [:], method: String = "GET") -> (Int, [String: String], Data) {
     var r = URLRequest(url: URL(string: url)!, timeoutInterval: 5)
     r.httpMethod = method
     for (k, v) in headers { r.setValue(v, forHTTPHeaderField: k) }
+    let f = TestFetch()
+    let session = URLSession(configuration: .ephemeral, delegate: f, delegateQueue: nil)
+    let task = session.dataTask(with: r)
+    task.resume()
+    _ = f.headers.wait(timeout: .now() + 6)
+    let endless = f.lock.withLock { f.expected < 0 }
+    _ = f.done.wait(timeout: .now() + (endless ? 1 : 6))
+    task.cancel()
+    session.invalidateAndCancel()
+    return f.lock.withLock { f.out }
+}
+
+private final class TestFetch: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    let lock = NSLock()
+    let headers = DispatchSemaphore(value: 0)
     let done = DispatchSemaphore(value: 0)
     var out: (Int, [String: String], Data) = (0, [:], Data())
-    URLSession(configuration: .ephemeral).dataTask(with: r) { data, response, _ in
+    var expected: Int64 = 0
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         let h = response as? HTTPURLResponse
         var hs: [String: String] = [:]
         for (k, v) in h?.allHeaderFields ?? [:] { hs[String(describing: k).lowercased()] = String(describing: v) }
-        out = (h?.statusCode ?? 0, hs, data ?? Data())
+        lock.withLock {
+            out.0 = h?.statusCode ?? 0
+            out.1 = hs
+            expected = response.expectedContentLength
+        }
+        headers.signal()
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lock.withLock { out.2.append(data) }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        headers.signal()
         done.signal()
-    }.resume()
-    _ = done.wait(timeout: .now() + 6)
-    return out
+    }
 }

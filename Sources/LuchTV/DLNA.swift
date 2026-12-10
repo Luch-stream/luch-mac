@@ -71,6 +71,17 @@ public enum DLNA {
             + "restricted=\"1\">\(item)</item></DIDL-Lite>"
     }
 
+    /// The DIDL-Lite of a live stream of this Mac's sound: a music track, its DLNA profile, no seeking.
+    public static func didlLive(_ m: Media, format: LiveSound.Format) -> String {
+        let e = XML.escape
+        let item = "<dc:title>\(e(m.title.isEmpty ? "Luch" : m.title))</dc:title>"
+            + "<upnp:class>object.item.audioItem.musicTrack</upnp:class>"
+            + "<res protocolInfo=\"http-get:*:\(e(format.mime)):\(e(format.dlnaFeatures))\">\(e(m.url))</res>"
+        return "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" "
+            + "xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\" xmlns:dlna=\"urn:schemas-dlna-org:metadata-1-0/\">"
+            + "<item id=\"luch\" parentID=\"0\" restricted=\"1\">\(item)</item></DIDL-Lite>"
+    }
+
     static func subType(_ s: Sub) -> String {
         if s.mime.contains("vtt") { return "vtt" }
         if s.url.lowercased().hasSuffix(".ass") { return "ass" }
@@ -85,12 +96,21 @@ public enum DLNA {
 
     /// Starts `m` on the renderer; returns once it has taken the link and been told to play.
     static func play(_ d: Device, _ m: Media, onState: StateSink?) throws -> TVSession {
+        try play(d, m, meta: didl(m), onState: onState)
+    }
+
+    /// Has the renderer play the live stream `m` of this Mac's sound in `format`.
+    public static func playLive(_ d: Device, _ m: Media, format: LiveSound.Format, onState: StateSink?) throws -> TVSession {
+        try play(d, m, meta: didlLive(m, format: format), onState: onState)
+    }
+
+    static func play(_ d: Device, _ m: Media, meta: String, onState: StateSink?) throws -> TVSession {
         guard case let .dlna(avURL, avType, rendering) = d.control else { throw TVError("not a DLNA renderer") }
         let av = Soap(url: avURL, type: avType)
         let rc = rendering.map { Soap(url: $0.url, type: $0.type) }
         // Some TVs take a new link only when stopped; when nothing plays they answer 701, which is fine.
         _ = av.call("Stop", [("InstanceID", "0")])
-        _ = try av.call("SetAVTransportURI", [("InstanceID", "0"), ("CurrentURI", m.url), ("CurrentURIMetaData", didl(m))]).get()
+        _ = try av.call("SetAVTransportURI", [("InstanceID", "0"), ("CurrentURI", m.url), ("CurrentURIMetaData", meta)]).get()
         _ = try av.call("Play", [("InstanceID", "0"), ("Speed", "1")]).get()
         let s = TVSession(device: d, onState: onState)
         let player = Player(av: av, rc: rc, session: s, media: m)
@@ -170,6 +190,19 @@ public enum DLNA {
             s.finish(why)
         }
         return s
+    }
+
+    /// Sets (or reads) the volume of renderer `d` over RenderingControl, nothing playing for us: a speaker playing
+    /// this Mac's sound.
+    public static func setVolume(_ d: Device, _ v: VolumePayload) throws -> VolumePayload {
+        guard case let .dlna(avURL, avType, rendering) = d.control, let r = rendering else {
+            throw TVError("\(d.name) has no volume to set from here")
+        }
+        let rc = Soap(url: r.url, type: r.type)
+        let p = Player(av: Soap(url: avURL, type: avType), rc: rc, session: TVSession(device: d, onState: nil),
+                       media: Media())
+        guard let out = try p.volume(rc, v).get() else { throw TVError("the TV said nothing about its volume") }
+        return out
     }
 
     /// What the TV said last.

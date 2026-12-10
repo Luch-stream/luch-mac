@@ -147,7 +147,13 @@ enum Complete {
             if before.isEmpty { out.add([("auto", "send crashes to the developers on their own")]) }
             else if before == ["auto"] { out.add([("on", ""), ("off", "")]) }
         case "report":
-            if before.isEmpty { out.add([("--keep-names", "a problem report with addresses and names")]) }
+            if before.isEmpty {
+                out.add([("--keep-names", "a problem report with addresses and names"),
+                          ("--send", "send it to the developers"), ("--attach", "a file to send with it"),
+                          ("--join", "a TV's report id: send it with the TV's report")])
+            } else if before.last == "--attach" {
+                out.files = true
+            }
             else if before.count == 1, Int(before[0]) != nil { out.add([("open", "the issue, filled in"), ("dismiss", "")]) }
         case "wake":
             if before.isEmpty { out.add(names) }

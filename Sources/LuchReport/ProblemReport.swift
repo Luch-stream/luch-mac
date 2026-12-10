@@ -36,6 +36,11 @@ public enum ProblemReport {
         public var reportsBase: URL = supportDirectory()
         public var connector: Connector = .shared
         public var machine: Machine = .current()
+        /// The report's id (PROTOCOL.md 6b), made when its form opened, or a TV's that this Mac joins (6d): the
+        /// number the person is shown and the `report` tag of what is sent.
+        public var reportID = ReportFiles.newID()
+        /// Files the person attached, in order: sent with the report (6b), not put into the zip.
+        public var files: [URL] = []
 
         public init(what: String, hide: Bool, receivers: [Receiver], inUse: Set<String>, otherNames: [String],
                     me: (id: String, name: String), app: String, logPath: String?, downloads: URL) {
@@ -61,6 +66,10 @@ public enum ProblemReport {
         public let notes: [String]
         /// What a sent report carries (ReportSender), as hidden as the file.
         public let facts: Facts
+        /// The report's id (Input.reportID).
+        public var reportID = ReportFiles.newID()
+        /// The files the person attached (Input.files).
+        public var attachments: [URL] = []
     }
 
     /// The file's texts and what it is about, for "Send to the Developers".
@@ -162,9 +171,12 @@ public enum ProblemReport {
                           os: input.machine.os, model: input.machine.model,
                           receivers: parts.map(\.receiver.model).filter { !$0.isEmpty },
                           codec: plan.flatMap { $0.dropFirst(6).split(separator: " ").first.map(String.init) } ?? "")
-        return Result(file: file, description: description,
-                      issueURL: issueURL(what: what, description: description, file: file.lastPathComponent),
-                      notes: notes, facts: facts)
+        var result = Result(file: file, description: description,
+                            issueURL: issueURL(what: what, description: description, file: file.lastPathComponent),
+                            notes: notes, facts: facts)
+        result.reportID = input.reportID
+        result.attachments = input.files
+        return result
     }
 
     // MARK: - receivers

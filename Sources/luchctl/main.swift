@@ -499,7 +499,7 @@ default:
                    | find [auto|all|mdns,scan,ble,sound,qr] | add <link|host[:port]> | refresh | id | info [r]
                    | known | wake [r] | wake <r> learn | wake <r> mac|ble <value>|off
                    | pair [r] [code] | paired | forget <r> | reports | report <n> [open|dismiss] | reports auto [on|off]
-                   | report [--keep-names] [--send] [what happened…]
+                   | report [--keep-names] [--send] [--attach FILE]… [--join REPORT_ID] [what happened…]
                    | web [allow|deny <code> | forget <n>]
            present: shows a PDF or a presentation on the receiver and opens the presenter view here (current and
            next slide, notes, timer; the mouse is a laser pointer, dragging draws, a clicker turns the slides)
@@ -514,7 +514,8 @@ default:
            asks for it too); both then know each other and later connections need nothing. forget: pair again next time
            report: this Mac's log and its paired receivers' logs in one zip in Downloads, for a chat or an issue;
            addresses and names hidden unless --keep-names; --send also sends it to the developers (no account;
-           when the app was built with a report address) and says its number
+           when the app was built with a report address) and says its number; --attach sends a file with it
+           (screenshots, a video); --join sends it with a TV's report (the id its notification carries)
            reports auto: send this Mac's crashes and failed sessions to the developers on their own (on by default
            when the app was built with a report address): what failed and where, no logs, names or addresses
     """ + "\n" + togetherUsage + "\n" + calibrateUsage)

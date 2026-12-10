@@ -13,11 +13,20 @@ extension Caster {
     func rows(_ luch: [Receiver]) -> [Receiver] {
         let groups = tvs.groups(luch: Self.entries(luch))
         let best = Set(groups.map { $0[0].id })
-        let others = groups.map { $0[0] }.filter { $0.kind != .luch }.map {
+        // Speakers (nothing to look at) after the TVs, as luchd lists them.
+        let tvsFirst = groups.map { $0[0] }.filter { $0.kind != .luch }.enumerated()
+            .sorted { (isSpeaker(groups, id: $0.1.id) ? 1 : 0, $0.0) < (isSpeaker(groups, id: $1.1.id) ? 1 : 0, $1.0) }
+            .map(\.1)
+        let others = tvsFirst.map {
             Receiver(id: $0.id, name: $0.name, model: $0.model, address: $0.address, interfaceName: "",
                      interfaceIndex: 0, port: $0.port, service: $0.kind.rawValue)
         }
         return luch.filter { best.contains($0.id) } + others
+    }
+
+    /// Whether row `id` is a speaker (Cast speaker or group, AirPlay or DLNA speaker): listed under Speakers.
+    func isSpeakerRow(_ id: String, luch: [Receiver]) -> Bool {
+        TVKind.of(id) != .luch && isSpeaker(tvs.groups(luch: Self.entries(luch)), id: id)
     }
 
     static func entries(_ receivers: [Receiver]) -> [Entry] {

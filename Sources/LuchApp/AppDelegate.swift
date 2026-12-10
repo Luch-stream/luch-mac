@@ -125,7 +125,7 @@ final class Preferences: @unchecked Sendable {
 final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
     private var statusItem: NSStatusItem!
     let menu = NSMenu()
-    private let discovery = Discovery()
+    let discovery = Discovery()
     /// Receivers past mDNS, the ones talked to before, waking them (Finding.swift).
     private(set) lazy var finding = Finding(discovery: discovery)
     /// Do-not-disturb follows a mirroring session (sound only does not count).
@@ -192,7 +192,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         // A test instance (LUCH_HOME) keeps to itself: no climb over the network, no announcement.
         if !Home.isolated { try? finding.finder.start("auto") }
         let identity = senderIdentity()
-        if !Home.isolated { discovery.publish(name: identity.name, id: identity.id) }
+        if !Home.isolated {
+            discovery.publish(name: identity.name, id: identity.id)
+            startAskPort()
+        }
         // Links and photos to an AirPlay TV pair as mirroring does: as this Mac, asking for a code when it shows one.
         AirPlayPlay.connect = { [senderID = identity.id] d, info in
             let ourName = SCDynamicStoreCopyComputerName(nil, nil) as String? ?? "Mac"
@@ -211,6 +214,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         setUpPresenting { [weak self] id in self?.currentReceiverID == id ? self?.engine : nil }
         wireTogether()
         caster.tvs.onChange = { [weak self] in DispatchQueue.main.async { self?.refreshReceivers() } }
+        tvMirroring.files = { [caster] in try caster.files() }
+        tvMirroring.soundRow = { [caster] row, yes in caster.tvs.playsSound(row, yes) }
         // Other TVs (DLNA, Chromecast, AirPlay screens) are real ones: not for a test instance.
         if !Home.isolated {
             caster.tvs.browse(AirPlayDNS.browser())
@@ -254,6 +259,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
     let receiving = MacReceiver()
     /// Updating the app by itself (Updates.swift).
     let updates = AppUpdates()
+    /// Where a paired TV says it started a problem report (PROTOCOL.md 4n, 6d; AppDelegate+Report.swift).
+    var askPort: AskPort?
 
     /// Whether this Mac shows or plays something anywhere, or shows another sender's screen: an update waits for it.
     /// On the main thread.
@@ -331,7 +338,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                  "port": Int(receiver.port), "kind": TVKind.of(receiver.id).rawValue,
                  "mirroring": (engine != nil && currentReceiverID == receiver.id) || tvMirroring.row == receiver.id,
                  "media_types": caster.mediaTypes(receiver.id) ?? finding.finder.cachedWelcome(receiver.id)?["media_types"] ?? NSNull(),
-                 "levels": levels.known[receiver.id]?.dictionary ?? [:]]
+                 "levels": levels.known[receiver.id]?.dictionary ?? [:]].merging(speakerFields(receiver)) { a, _ in a }
             }]
         case "levels":
             // The TVs' volume and battery as known now, every TV listed ({} when nothing is known); with "refresh",
@@ -489,7 +496,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
             menu.addItem(.label("Open Luch on the TV: it shows up here"))
             menu.addItem(finding.searchHarderItem())
         }
+        var speakersShown = false
         for receiver in receivers {
+            if !speakersShown, caster.isSpeakerRow(receiver.id, luch: receivers) {
+                speakersShown = true
+                menu.addItem(.label("Speakers"))
+            }
             let item = NSMenuItem(title: receiver.name, action: nil, keyEquivalent: "")
             // The menu follows the way in use: a Luch receiver's, or a TV's without Luch when that way is taken.
             let way = wayRow(receiver)
@@ -1149,9 +1161,7 @@ extension AppDelegate {
         let parent = NSMenuItem(title: "Volume", action: nil, keyEquivalent: "")
         parent.image = NSImage(systemSymbolName: "speaker.wave.2", accessibilityDescription: nil)
         let menu = NSMenu()
-        let v = caster.existing(r.id)?.currentVolume
-        let level = v?.level.map { Int($0.rounded()) }
-        let muted = v?.muted ?? false
+        let (level, muted) = TVLevels.menuVolume(session: caster.existing(r.id)?.currentVolume, known: levels.known[r.id])
         if let level { parent.title = muted ? "Volume · muted" : "Volume · \(level)%" }
 
         let row = NSView(frame: NSRect(x: 0, y: 0, width: 220, height: 26))

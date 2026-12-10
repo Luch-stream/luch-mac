@@ -7,7 +7,7 @@ the examples here and what older versions sent.
 
 | Path | What |
 |---|---|
-| `schema/<message>.json` | the message: `welcome`, `hello`, `display`, `start`, `error` so far; `common.json` holds the shared pieces (sizes, modes, MIME types) |
+| `schema/<message>.json` | the message: `welcome`, `hello`, `display`, `start`, `error`, `screen_request`, `screen_answer`, `report_started` (and the rest of the schema directory); `common.json` holds the shared pieces (sizes, modes, MIME types) |
 | `examples/<message>/` | messages that must validate: what each receiver or sender sends today |
 | `legacy/<message>/` | what older versions really sent: must **not** validate (nobody may send it again), but every reader must still read it (`legacy/welcome/README.md` says how) |
 | `invalid/<message>/` | messages that must not validate, so that every validator is seen to refuse them for the same reasons |
@@ -24,7 +24,7 @@ the examples here and what older versions sent.
 - **Optional unless required.** `required` lists what every version has always sent; everything else may be missing,
   and a missing flag is "unknown", not `false`.
 - **Units** are in the field's name (`_ms`, `_mah`, `_port`) or its `description`.
-- **Keywords**: only those `check.py` lists in `KEYWORDS` (types, `const`, `enum`, `pattern`, lengths and bounds,
+- **Keywords**: only those `check.py` lists in `KEYWORDS` (types, `const`, `enum`, `pattern`, lengths and bounds (`minItems`/`maxItems` too),
   `properties`, `required`, `additionalProperties`, `patternProperties`, `propertyNames`, `items`, `uniqueItems`,
   `oneOf`, `anyOf`, `allOf`, `not`, `if`/`then`, local and `common.json` `$ref`s). The Swift tests validate with a
   small validator of their own that knows exactly these; `check.py` fails on any other.

@@ -89,6 +89,37 @@ c698674), so it joins the TV's Cast and DLNA ways in one row; the system's mirro
 is followed only for the old way's RTSP port and feature bits (no rows of its own), so such a row is not renamed by its
 MAC as on Windows and Linux.
 
+## Speakers: Cast, Cast groups, DLNA
+
+Rows under **Speakers**, after the TVs (`LiveSound.swift`, as luchd's `tv/live.rs`):
+
+- A Google Cast device without video out (`ca` bit 1 clear) is a speaker (`screen` false, can `audio` and `volume`);
+  one whose model is `Google Cast Group` is a speaker group, announced as its own `_googlecast` entry at its leader's
+  address on its own port: always a row of its own, never a way to the device it comes from.
+- A DLNA renderer is asked ConnectionManager's `GetProtocolInfo` when found: one that lists sound and nothing to look
+  at is a speaker (it also plays music files). A renderer that does not answer later keeps what it said before.
+- **Play This Computer's Sound** (with "about 3 s behind" where it is seconds): a Cast speaker through Cast
+  Streaming's audio app (`85CDB22F`, about 0.3 s); one without it (NOT_FOUND, or it takes no sound offered: only
+  these fall back, remembered per speaker, which then says 3 s), and every speaker group, through the Default Media
+  Receiver: a `LIVE` LOAD (`metadataType` 3) of a live HTTP stream from the FileServer, AAC in ADTS frames
+  (AudioToolbox), WAV where no AAC encoder exists. A DLNA renderer gets the same stream by SetAVTransportURI in the
+  first it lists of LPCM (`audio/L16;rate=48000;channels=2`, big-endian, no encoding; also when it lists nothing,
+  `*` or `audio/*`), WAV, AAC/ADTS (its own MIME spelling); one that lists only MP3 is told so. DIDL `res` with
+  `DLNA.ORG_PN`, `OP=00`, streaming transfer; the answer has no length and no ranges (a later start is 416). Each
+  fetch gets the sound from when it connects, one that falls behind loses what it missed (512 pieces kept). Stop
+  ends the stream (every fetch ends, the link is gone) and stops the speaker; a speaker stopped there (Home, another
+  app) ends it here. Stopped while the speaker was still taking the link: it is stopped again, not left on a dead link.
+- Volume (the row's menu, `luchctl volume`) is the speaker's own: Cast receiver volume, RenderingControl; also a
+  Cast or DLNA TV's while it plays this Mac's sound. The menu shows the level and mute last set from here.
+- A DLNA speaker's row offers sound files only (Play Sound File…), no links. A Cast speaker once fallen back goes
+  straight to the stream after that. A live link outlives other sessions ending at the same address (`forget`);
+  a speaker that stops reading (paused) keeps its fetch, losing what it missed, until the stream ends or a minute
+  passes without a byte taken. A failed or stopped live LOAD stops the receiver app.
+- The local API's `receivers` says `screen: false`, `sound_ms` (300 or 3000) and `group: true` for a Cast group.
+- Several speakers at once: each row is its own session (one sound session at a time in the app, as mirroring); one
+  stream to several DLNA renderers in step is not possible over plain UPnP AV (no shared clock). A Cast speaker
+  group is how Cast plays in step.
+
 ## Cast Streaming
 
 The way Chrome mirrors a tab, ported from luchd's `tv/cast_stream/` (`LuchTV/CastStream/`):
@@ -211,7 +242,11 @@ Mac and TVs on one network; Luch.app from this branch; Console.app filtered on `
    `resent`/`dropped` grow or the picture stutters. Play a video with sound on the Mac: lips in step. Press Home on the
    TV: "Stopped on …". Cast YouTube from a phone while mirroring: "… shows something else now". Stop Mirroring: the TV
    back to its ambient screen.
-2. **Sound only** to a Chromecast (and a Nest speaker group, which has no screen and is not listed): Sound Only.
+2. **Sound only** to a Chromecast: Sound Only. To a Nest speaker (Speakers ▸ its row ▸ Play This Computer's Sound):
+   about 0.3 s behind; to a Cast speaker group and a DLNA speaker (Sonos, a networked amplifier): "about 3 s behind",
+   music from the Mac plays there, the volume in its menu moves the speaker's, Stop ends it, stopping it on the speaker
+   (its app) says so here. Note the real delay (slo-mo), and which DLNA format it took (log: `tv: … plays this Mac's
+   sound (audio/L16…)`).
 3. **AirPlay**: an Apple TV and an AirPlay 2 TV (Samsung, LG). Mirror with Luch (AirPlay): "Pairing with …", a code
    window if the TV shows one (Mirror again: no code, the pairing is kept), then "Mirroring to … · H.264 1280x720 ·
    Luch (AirPlay)"; the menu line gives delay, resolution, fps and Mbit/s. Sound in step with the picture. Stop on the

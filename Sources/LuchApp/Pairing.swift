@@ -245,6 +245,24 @@ final class ReportNotices: NSObject, UNUserNotificationCenterDelegate, @unchecke
     static let shared = ReportNotices()
     /// A click on "Luch 0.5.1 is available" (Updates.swift).
     var onUpdate: (() -> Void)?
+    /// A click on "The TV … is reporting a problem" (PROTOCOL.md 6d): its report id and the TV's name.
+    var onJoinReport: ((String, String) -> Void)?
+
+    /// A paired TV started a problem report (AskPort): offer to add to it from here.
+    func tellReportStarted(tv: String, report: String) {
+        guard Bundle.main.bundleIdentifier != nil else {
+            return log("app: \(tv) is reporting a problem (luchctl report --join \(report))")
+        }
+        let center = UNUserNotificationCenter.current()
+        center.requestAuthorization(options: [.alert]) { granted, _ in
+            guard granted else { return log("app: \(tv) is reporting a problem (luchctl report --join \(report))") }
+            let content = UNMutableNotificationContent()
+            content.title = "The TV \(oneLine(tv)) is reporting a problem"
+            content.body = "Describe it here: what you write and the files you attach go with its report."
+            content.userInfo = ["join_report": report, "tv": tv]
+            center.add(UNNotificationRequest(identifier: "report-" + report, content: content, trigger: nil))
+        }
+    }
 
     func start() {
         // Outside an app bundle (swift run) the notification center is not there at all.
@@ -269,6 +287,12 @@ final class ReportNotices: NSObject, UNUserNotificationCenterDelegate, @unchecke
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                 withCompletionHandler done: @escaping () -> Void) {
+        let info = response.notification.request.content.userInfo
+        if let report = info["join_report"] as? String {
+            let tv = info["tv"] as? String ?? "The TV"
+            DispatchQueue.main.async { self.onJoinReport?(report, tv) }
+            return done()
+        }
         if response.notification.request.content.userInfo["update"] != nil {
             DispatchQueue.main.async { self.onUpdate?() }
             return done()

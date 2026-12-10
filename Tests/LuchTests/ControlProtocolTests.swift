@@ -10,7 +10,7 @@ final class ControlProtocolTests: XCTestCase {
     }
 
     func testEveryProtocolTypeHasACase() {
-        XCTAssertEqual(MessageType.allCases.count, 54)
+        XCTAssertEqual(MessageType.allCases.count, 57)
         for t in MessageType.allCases {
             let json = Data("{\"t\":\"\(t.rawValue)\"}".utf8)
             let msg = try? JSONDecoder().decode(Message.self, from: json)

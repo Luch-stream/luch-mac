@@ -11,6 +11,7 @@ public enum SSDP {
     public static let renderer = "urn:schemas-upnp-org:device:MediaRenderer:1"
     static let avTransport = "urn:schemas-upnp-org:service:AVTransport:"
     static let rendering = "urn:schemas-upnp-org:service:RenderingControl:"
+    static let connection = "urn:schemas-upnp-org:service:ConnectionManager:"
     static let maxDescription = 256 * 1024
 
     /// Where to search and how far: the real group with the TTL the spec asks for (2) on every LAN interface, or, in
@@ -130,8 +131,29 @@ public enum SSDP {
         case .success(let a):
             guard (200..<300).contains(a.status) else { return .failure(TVError("\(location): HTTP \(a.status)")) }
             guard a.body.count <= maxDescription else { return .failure(TVError("\(location): description too long")) }
-            return .success(device(location: location, description: a.text))
+            guard var d = device(location: location, description: a.text) else { return .success(nil) }
+            // What it plays: the format of this Mac's sound for it, and whether it is a speaker (LiveSound). A
+            // renderer that does not say is taken as it was before.
+            if let (url, type) = connectionManager(location: location, description: a.text),
+               case .success(let r) = DLNA.Soap(url: url, type: type).call("GetProtocolInfo", []),
+               let sink = XML.text(r, "Sink") {
+                d.sink = sink.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                d.screen = !LiveSound.sinkIsSpeaker(d.sink)
+            }
+            return .success(d)
         }
+    }
+
+    /// The ConnectionManager's control URL (absolute) and service type, when the description has one.
+    static func connectionManager(location: String, description desc: String) -> (String, String)? {
+        let base = XML.text(desc, "URLBase").flatMap { $0.hasPrefix("http") ? $0 : nil } ?? location
+        for s in XML.all(desc, "service") {
+            let s = String(s)
+            guard let ty = XML.text(s, "serviceType"), ty.hasPrefix(connection),
+                  let rel = XML.text(s, "controlURL") else { continue }
+            return (URL(string: rel, relativeTo: URL(string: base))?.absoluteURL.absoluteString ?? rel, ty)
+        }
+        return nil
     }
 
     /// The device a description makes, its control URLs made absolute (against URLBase, else the LOCATION).

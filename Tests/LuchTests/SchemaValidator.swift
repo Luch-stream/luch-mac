@@ -94,6 +94,8 @@ struct SchemaValidator {
             if let items = k["items"] {
                 for (i, item) in a.enumerated() { check(items, item, root: root, at: "\(at)/\(i)", &out) }
             }
+            if let n = k["minItems"]?.int, a.count < n { out.append("\(at): fewer than \(n) items") }
+            if let n = k["maxItems"]?.int, a.count > n { out.append("\(at): more than \(n) items") }
             if k["uniqueItems"]?.bool == true {
                 for i in a.indices where a[..<i].contains(where: { Self.same($0, a[i]) }) {
                     out.append("\(at)/\(i): a repeat")
