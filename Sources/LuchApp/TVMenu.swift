@@ -75,6 +75,7 @@ extension AppDelegate {
             m.addItem(self.tvVolumeItem(r, level: v?.level.map { Int($0.rounded()) }, muted: v?.muted ?? false))
         }
         guard offer.files else {
+            if let move = moveItem(r) { m.addItem(.separator()); m.addItem(move) }
             speakerVolume()
             return m
         }
@@ -92,6 +93,7 @@ extension AppDelegate {
             })
         }
         guard let s = caster.tvs.session(r.id) else {
+            if let move = moveItem(r) { m.addItem(.separator()); m.addItem(move) }
             speakerVolume()
             return m
         }
@@ -152,6 +154,8 @@ extension AppDelegate {
             m.addItem(speed)
         }
         m.addItem(.run("Stop Showing", symbol: "xmark.circle") { [weak self] in self?.send(["cmd": "stop_cast"], to: r) })
+        // Last among the show's controls (PROTOCOL.md 4p).
+        if let move = moveItem(r) { m.addItem(move) }
 
         // The volume of such a TV is reached through what plays on it.
         m.addItem(.separator())

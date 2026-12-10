@@ -132,6 +132,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
     private(set) var engine: Engine? { didSet { caster.presenter.mirroring(engine.map { !$0.options.soundOnly } ?? false) } }
     /// What is happening now, first in the menu; "Idle" shows nothing.
     var state = "Idle"
+    /// Who waits for a mirror's start: a move of the mirror (one attempt on one TV).
+    let mirrorWaiters = MirrorWaiters()
     private var statsLine = ""
     private var statsItem: NSMenuItem?
     /// macOS refused Screen Recording: the menu shows the way to the switch and a restart, which it needs.
@@ -732,8 +734,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         startMirror(receivers[0])
     }
 
+    /// `attempt`: the move waiting for this start (MirrorWaiters); any other start ends that wait.
     func startMirror(_ receiver: Receiver, soundOnly: Bool = false, extend: Bool? = nil,
-                     ultra: UltraPriority? = nil, window: CGWindowID? = nil, displayID: CGDirectDisplayID? = nil) {
+                     ultra: UltraPriority? = nil, window: CGWindowID? = nil, displayID: CGDirectDisplayID? = nil,
+                     attempt: UUID? = nil) {
+        mirrorWaiters.startingOther(except: attempt)
         // A TV without Luch (or one picked to be reached another way) goes its own way (TVMirroring.swift).
         if let way = tvMirrorWay(receiver) {
             startTVMirror(receiver, way: way, soundOnly: soundOnly)
@@ -804,7 +809,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
 
     private func beginMirror(_ receiver: Receiver, soundOnly: Bool, extend: Bool, ultra: UltraPriority?,
                              window: CGWindowID?, displayID: CGDirectDisplayID?) {
-        guard screenRecordingAllowed(for: receiver) else { return }
+        guard screenRecordingAllowed(for: receiver) else { return mirrorWaiters.result(row: receiver.id, state) }
 
         stopMirror()
         DispatchQueue.global(qos: .userInitiated).async { [together] in together.stop() }
@@ -883,6 +888,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                 let codec = engine.plan?.codec.label ?? ""
                 let batteryNote = engine.deviceOnBattery ? " · 🔋 on battery" : ""
                 DispatchQueue.main.async {
+                    self?.mirrorWaiters.result(row: receiver.id, nil)
                     self?.state = soundOnly ? "Playing sound on \(receiver.name)"
                         : extend ? "\(receiver.name) is a second screen · \(codec)"
                         : ultra != nil ? "Mirroring to \(receiver.name) at its \(engine.ultraMode.map { "\($0)" } ?? "") · \(codec)"
@@ -894,13 +900,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                 DispatchQueue.main.async {
                     // The TV shows a code: the window for it comes with the pairing, and the mirror starts after.
                     if case ConnectError.pairingNeeded = error {
+                        // A move waiting for this start goes on waiting through the pairing.
+                        let attempt = self?.mirrorWaiters.token(for: receiver.id)
                         self?.pairPrompt.after(receiver.id) {
-                            self?.startMirror(receiver, soundOnly: soundOnly, extend: extend, ultra: ultra)
+                            self?.startMirror(receiver, soundOnly: soundOnly, extend: extend, ultra: ultra,
+                                              attempt: attempt)
                         }
                         self?.state = "Pairing with \(receiver.name): type the code the TV shows"
                     } else {
                         ShownFailure.report("session", "start failed: \(error.localizedDescription)")
                         self?.state = Plain.problem(error.localizedDescription).map { "\(receiver.name): \($0)" } ?? "Idle"
+                        self?.mirrorWaiters.result(row: receiver.id,
+                                                   Plain.problem(error.localizedDescription) ?? error.localizedDescription)
                     }
                     self?.engine = nil
                     self?.rebuildMenu()
@@ -1104,6 +1115,11 @@ extension AppDelegate {
         }
 
         addShowControls(to: m, receiver: r)
+        // Last among the show's controls (PROTOCOL.md 4p).
+        if let move = moveItem(r) {
+            m.addItem(.separator())
+            m.addItem(move)
+        }
 
         m.addItem(.separator())
         m.addItem(volumeItem(r))
