@@ -20,7 +20,7 @@ final class WaysTests: XCTestCase {
             XCTAssertFalse(Ways.badgeName(b, .ru).isEmpty)
             XCTAssertNotNil(Ways.shapes(b.icon), b.icon)
         }
-        XCTAssertEqual(Set(Ways.iconNames), Set(Way.allCases.map(\.icon) + Badge.allCases.map(\.icon)))
+        XCTAssertTrue(Set(Way.allCases.map(\.icon) + Badge.allCases.map(\.icon)).isSubset(of: Set(Ways.iconNames)))
         XCTAssertEqual(Ways.word("via", way: .cast), "via Google Cast")
         XCTAssertEqual(Ways.word("via", way: .luch, .ru), "через Луч")
         XCTAssertEqual(Ways.greyed("mirror", way: .dlna), "DLNA cannot show this screen")

@@ -6,6 +6,7 @@
 // Runs the commands on the local socket's thread (a group waits for every receiver); AppKit only on the main one.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import AppKit
+import LuchWays
 import LuchEngine
 import LuchMedia
 import LuchLocal
@@ -482,9 +483,11 @@ final class Together: @unchecked Sendable {
         lock.unlock()
         guard let g else {
             let can = candidates(receivers)
-            menu.addItem(.run("Play on Several TVs…", enabled: can.count >= 2, symbol: "hifispeaker.2") { [weak self] in
+            let start = NSMenuItem.run("Play on Several TVs…", enabled: can.count >= 2) { [weak self] in
                 MainActor.assumeIsolated { self?.choose(from: can) } // a menu acts on the main thread
-            })
+            }
+            start.image = Ways.image(Icons.row(way: nil, group: true))
+            menu.addItem(start)
             if !text.isEmpty { menu.addItem(.label(text)) }
             return
         }
@@ -493,7 +496,7 @@ final class Together: @unchecked Sendable {
         let playing = g.members
         let parent = NSMenuItem(title: GroupWords.title(playing.map { names[$0.receiver.id] ?? $0.receiver.name }),
                                 action: nil, keyEquivalent: "")
-        parent.image = NSImage(systemSymbolName: "hifispeaker.2", accessibilityDescription: nil)
+        parent.image = Ways.image(Icons.row(way: nil, showing: true, group: true))
         let sub = NSMenu()
         for m in playing {
             let role = members.first { $0.id == m.receiver.id }?.role ?? m.role.rawValue

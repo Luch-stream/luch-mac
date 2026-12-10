@@ -67,6 +67,8 @@ final class PairPrompt: NSObject, @unchecked Sendable {
     private var typing: Set<String> = []
     /// The menu follows what is paired.
     var onChange: (() -> Void)?
+    /// The window is up: a code to type, Allow to press on the TV, or what failed.
+    var waiting: Bool { MainActor.assumeIsolated { panel?.isVisible == true } }
 
     func start() {
         Connector.shared.onPairChanged = { [weak self] id, state in
@@ -213,6 +215,7 @@ final class PairPrompt: NSObject, @unchecked Sendable {
 
     private func close() {
         panel?.orderOut(nil)
+        defer { onChange?() }
         pairing = nil
         retry = nil
         pairButton.title = "Pair"
