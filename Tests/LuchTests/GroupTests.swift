@@ -15,6 +15,12 @@ final class FakeSyncReceiver {
     let route: String
     /// The answer to a message other than start (a calibration's probe), set before the group starts.
     var answer: (([String: Any]) -> [String: Any]?)?
+    /// Lines sent after a start and before its ready (a show_state, another connection's media_cmd refused), set
+    /// before the group starts.
+    var beforeReady: [[String: Any]] = []
+    private var helloLine: [String: Any]?
+    /// The sender's hello.
+    var hello: [String: Any]? { lock.withLock { helloLine } }
     private let listener: Int32
     private let videoSock: Int32
     private let audioSock: Int32
@@ -24,7 +30,8 @@ final class FakeSyncReceiver {
     private var control: Int32 = -1
     private var senderAudio: sockaddr_in?
 
-    init(name: String, needMs: Double, route: String = "builtin", sync: Bool = true, audio: [String] = ["audio/opus"]) {
+    init(name: String, needMs: Double, route: String = "builtin", sync: Bool = true, audio: [String] = ["audio/opus"],
+         show: [String: Any]? = nil) {
         self.name = name
         self.needMs = needMs
         self.route = route
@@ -43,6 +50,7 @@ final class FakeSyncReceiver {
         var welcome: [String: Any] = ["t": "welcome", "v": 0, "name": name, "modes": ["mirror", "audio"],
                                       "decoders": ["video/avc"], "hw": ["audio": audio]]
         if sync { welcome["sync"] = ["v": 1, "clock": true, "probe": false, "mic": false] }
+        if let show { welcome["show"] = show }
         Thread.detachNewThread { [weak self, listener] in
             let c = accept(listener, nil, nil)
             guard c >= 0, let self else { return }
@@ -65,13 +73,17 @@ final class FakeSyncReceiver {
                     buffer.append(more)
                 }
             }
-            _ = line() // hello
+            let hello = line()
+            self.lock.lock()
+            self.helloLine = hello
+            self.lock.unlock()
             self.send(welcome)
             while let m = line() {
                 self.lock.lock()
                 self.messages.append(m)
                 self.lock.unlock()
                 if m["t"] as? String == "start" {
+                    for line in self.beforeReady { self.send(line) }
                     self.send(["t": "ready", "video_port": Int(vp), "audio_port": Int(ap)])
                     Thread.detachNewThread { [weak self] in
                         while self?.report() ?? false { Thread.sleep(forTimeInterval: 0.2) }
@@ -395,5 +407,52 @@ final class GroupTests: XCTestCase {
         XCTAssertEqual(bedroom.received("start").first?["mode"] as? String, "audio")
         XCTAssertTrue(eventually { !bedroom.media(kind: 2).isEmpty })
         XCTAssertTrue(bedroom.media(kind: 1).isEmpty)
+    }
+
+    /// Every member's connection asks for the show (PROTOCOL.md 4o): its welcome's show and every show_state go to
+    /// the menu's per-TV store by receiver id, a show_state or another connection's media_cmd refused meanwhile is
+    /// not taken for the start's answer, and a member's end forgets what it said. The last member stopped from
+    /// another device ends the group saying who.
+    func testEachMemberTellsWhatItShowsAndTheWaitsIgnoreItsPushes() throws {
+        let kitchen = FakeSyncReceiver(name: "Kitchen", needMs: 50, show: ["kind": "none"])
+        let den = FakeSyncReceiver(name: "Den", needMs: 50)
+        kitchen.beforeReady = [
+            ["t": "show_state", "show": ["kind": "media", "from": ["id": "x", "name": "Phone"], "title": "Film",
+                                         "state": "playing", "can": ["pause", "stop"]]],
+            ["t": "error", "code": "cannot", "for": "media_cmd"],
+        ]
+        let g = GroupSession(members: [GroupMember(kitchen.receiver, role: .audio), GroupMember(den.receiver, role: .audio)],
+                             mode: .watching, soundOnly: true, options: options(), store: store)
+        let lock = NSLock()
+        var shows: [String: TVShowing] = [:]
+        var forgotten: [String] = []
+        var ended: String?
+        g.onShow = { id, show in
+            lock.withLock {
+                if let show { shows[id] = show } else { forgotten.append(id) }
+            }
+        }
+        g.onStopped = { reason in lock.withLock { ended = reason } }
+        try runBlocking { try await g.start() }
+        defer { try? runBlocking { await g.stop(reason: "test") } }
+
+        for tv in [kitchen, den] {
+            XCTAssertTrue((tv.hello?["want"] as? [String] ?? []).contains("show"), "\(tv.name): want show")
+        }
+        XCTAssertTrue(eventually { lock.withLock { shows["kitchen"]?.text(ownID: "me") } == "▶ showing Film from Phone" })
+        XCTAssertEqual(lock.withLock { shows["kitchen"]?.buttons.map(\.label) }, ["Pause", "Stop the show"])
+        kitchen.send(["t": "show_state", "show": ["kind": "media", "from": ["id": "x", "name": "Phone"], "title": "Film",
+                                                  "state": "paused", "can": ["play", "stop"]]])
+        XCTAssertTrue(eventually { lock.withLock { shows["kitchen"]?.text(ownID: "me") } == "⏸ paused Film from Phone" })
+        XCTAssertNil(lock.withLock { shows["den"] }, "a welcome without show: nothing known")
+
+        // Stopped elsewhere: the first member to go leaves the other playing; the last ends the group, saying who.
+        den.send(["t": "stop", "by": "receiver", "reason": "stopped_elsewhere", "who": "Anna"])
+        XCTAssertTrue(eventually { lock.withLock { forgotten } == ["den"] })
+        XCTAssertNil(lock.withLock { ended })
+        kitchen.send(["t": "stop", "by": "receiver", "reason": "stopped_elsewhere", "who": "Bob's\nPhone"])
+        XCTAssertTrue(eventually { lock.withLock { ended } != nil })
+        XCTAssertEqual(Plain.stopped(lock.withLock { ended } ?? ""), "Bob's Phone stopped the show")
+        XCTAssertEqual(lock.withLock { forgotten }, ["den", "kitchen"])
     }
 }
