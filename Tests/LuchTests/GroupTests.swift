@@ -18,6 +18,8 @@ final class FakeSyncReceiver {
     /// Lines sent after a start and before its ready (a show_state, another connection's media_cmd refused), set
     /// before the group starts.
     var beforeReady: [[String: Any]] = []
+    /// Sent for a start instead of its ready (a refusal), set before the group starts.
+    var startAnswer: [String: Any]?
     private var helloLine: [String: Any]?
     /// The sender's hello.
     var hello: [String: Any]? { lock.withLock { helloLine } }
@@ -84,6 +86,10 @@ final class FakeSyncReceiver {
                 self.lock.unlock()
                 if m["t"] as? String == "start" {
                     for line in self.beforeReady { self.send(line) }
+                    if let refusal = self.startAnswer {
+                        self.send(refusal)
+                        continue
+                    }
                     self.send(["t": "ready", "video_port": Int(vp), "audio_port": Int(ap)])
                     Thread.detachNewThread { [weak self] in
                         while self?.report() ?? false { Thread.sleep(forTimeInterval: 0.2) }
@@ -454,5 +460,78 @@ final class GroupTests: XCTestCase {
         XCTAssertTrue(eventually { lock.withLock { ended } != nil })
         XCTAssertEqual(Plain.stopped(lock.withLock { ended } ?? ""), "Bob's Phone stopped the show")
         XCTAssertEqual(lock.withLock { forgotten }, ["den", "kitchen"])
+    }
+
+    /// What a member said it shows is forgotten wherever its part ends: a start that failed, a join that failed, a
+    /// member removed; a show_state it sends after that does not bring it back.
+    func testAMembersShowIsForgottenWhereverItsPartEnds() throws {
+        let film: [String: Any] = ["kind": "media", "from": ["id": "x", "name": "Phone"], "title": "Film"]
+        let lock = NSLock()
+        var told: [(String, TVShowing?)] = []
+        let record = { (id: String, show: TVShowing?) in lock.withLock { told.append((id, show)) } }
+        func said(_ id: String) -> [TVShowing?] { lock.withLock { told.filter { $0.0 == id }.map(\.1) } }
+
+        // A start that failed: every member connected is forgotten.
+        let tv = FakeSyncReceiver(name: "Living room TV", needMs: 15, show: film)
+        let old = FakeSyncReceiver(name: "Bedroom", needMs: 15, sync: false, show: film)
+        let failed = GroupSession(members: [GroupMember(tv.receiver, role: .both), GroupMember(old.receiver, role: .audio)],
+                                  mode: .watching, soundOnly: true, options: options(), store: store)
+        failed.onShow = record
+        XCTAssertThrowsError(try runBlocking { try await failed.start() })
+        for id in ["living room tv", "bedroom"] {
+            XCTAssertEqual(said(id).count, 2, id)
+            XCTAssertNotNil(said(id).first ?? nil, id)
+            XCTAssertNil(said(id).last ?? nil, "\(id): forgotten")
+        }
+
+        // A join that failed (it plays none of the group's sound), and a member removed.
+        let kitchen = FakeSyncReceiver(name: "Kitchen", needMs: 50)
+        let den = FakeSyncReceiver(name: "Den", needMs: 50, show: film)
+        let g = GroupSession(members: [GroupMember(kitchen.receiver, role: .audio), GroupMember(den.receiver, role: .audio)],
+                             mode: .watching, soundOnly: true, options: options(), store: store)
+        g.onShow = record
+        try runBlocking { try await g.start() }
+        defer { try? runBlocking { await g.stop(reason: "test") } }
+        let attic = FakeSyncReceiver(name: "Attic", needMs: 50, audio: ["audio/pcm"], show: film)
+        XCTAssertThrowsError(try runBlocking { try await g.add(GroupMember(attic.receiver, role: .audio)) })
+        XCTAssertEqual(said("attic").count, 2)
+        XCTAssertNil(said("attic").last ?? nil, "a failed join forgets")
+        XCTAssertEqual(try runBlocking { await g.remove("den") }, false)
+        XCTAssertEqual(said("den").count, 2)
+        XCTAssertNil(said("den").last ?? nil, "removed: forgotten")
+        den.send(["t": "show_state", "show": film])
+        Thread.sleep(forTimeInterval: 0.4)
+        XCTAssertEqual(said("den").count, 2, "a show_state after it was forgotten does not bring it back")
+    }
+
+    /// The start's answer: an error for start, or one that names nothing, is its refusal; another connection's
+    /// media_cmd refused is not, and goes nowhere (not to a calibration's onMessage).
+    func testAStartsRefusalIsItsAnswerAndAForeignOneGoesNowhere() throws {
+        for refusal: [String: Any] in [["t": "error", "code": "busy", "detail": "busy elsewhere", "for": "start"],
+                                       ["t": "error", "code": "busy", "detail": "busy elsewhere"]] {
+            let kitchen = FakeSyncReceiver(name: "Kitchen", needMs: 50)
+            let den = FakeSyncReceiver(name: "Den", needMs: 50)
+            den.startAnswer = refusal
+            let g = GroupSession(members: [GroupMember(kitchen.receiver, role: .audio), GroupMember(den.receiver, role: .audio)],
+                                 mode: .watching, soundOnly: true, options: options(), store: store)
+            XCTAssertThrowsError(try runBlocking { try await g.start() }) { error in
+                XCTAssertEqual(error.localizedDescription, "Den: busy elsewhere", "\(refusal)")
+            }
+        }
+
+        let kitchen = FakeSyncReceiver(name: "Kitchen", needMs: 50)
+        let den = FakeSyncReceiver(name: "Den", needMs: 50)
+        let g = GroupSession(members: [GroupMember(kitchen.receiver, role: .audio), GroupMember(den.receiver, role: .audio)],
+                             mode: .watching, soundOnly: true, options: options(), store: store)
+        let lock = NSLock()
+        var heard: [String] = []
+        g.onMessage = { _, m in
+            if case let .error(e) = m { lock.withLock { heard.append(e.for ?? "") } }
+        }
+        try runBlocking { try await g.start() }
+        defer { try? runBlocking { await g.stop(reason: "test") } }
+        kitchen.send(["t": "error", "code": "cannot", "for": "media_cmd"])
+        kitchen.send(["t": "error", "code": "probe_off", "for": "probe"])
+        XCTAssertTrue(eventually { lock.withLock { heard } == ["probe"] }, "\(lock.withLock { heard })")
     }
 }
