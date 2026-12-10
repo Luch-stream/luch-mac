@@ -379,7 +379,10 @@ enum FairPlay {
     }
 
     static func mutate(_ msg: inout [UInt32], _ a: UInt32, _ b: UInt32, _ c: UInt32, _ d: UInt32, _ mutation: Mutation) {
-        let nibbles = [a & 15, b & 15, c & 15, d & 15, a >> 4 & 15, b >> 4 & 15, c >> 4 & 15, d >> 4 & 15].map { Int($0) }
+        // Spelled out: as one array literal of shifts and masks the compiler gave up type-checking it in time.
+        let low: [UInt32] = [a & 15, b & 15, c & 15, d & 15]
+        let high: [UInt32] = [(a >> 4) & 15, (b >> 4) & 15, (c >> 4) & 15, (d >> 4) & 15]
+        let nibbles: [Int] = (low + high).map { Int($0) }
         switch mutation {
         case .swap:
             for (i, j) in nibbles.enumerated() { msg.swapAt(i, j) }

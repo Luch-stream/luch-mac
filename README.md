@@ -149,7 +149,8 @@ SIGN_ID=- ./Tools/make-app.sh
 ```
 
 Releases are signed, notarized and stapled on the owner's Mac with `./Tools/release.sh v<version>` (the zip the updater
-takes and a DMG); [docs/signing.md](docs/signing.md) has what it needs once.
+takes and a DMG), notarized with the keychain's `Luch` notarytool profile or else MTMR's (`MTMR`, the same team);
+[docs/signing.md](docs/signing.md) has what it needs once.
 
 `swift test` runs the package's tests (over 300): the wire format, the codec grading, casting, pairing, groups, the
 web receiver, and the Mac's sender mirroring to the Mac's receiver on loopback. A few of them check that the pages
