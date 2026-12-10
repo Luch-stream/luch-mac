@@ -62,7 +62,7 @@ public final class ConfigServer: @unchecked Sendable {
     /// one (the extension then hears that app, not Luch).
     @discardableResult
     public func start() -> Bool {
-        guard lock.withLock({ fd < 0 }) else { return true }
+        guard lock.withLock({ self.fd < 0 }) else { return true }
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { return false }
         var yes: Int32 = 1
