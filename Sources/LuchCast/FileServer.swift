@@ -178,7 +178,11 @@ public final class FileServer {
     public func share(_ item: CastItem, client: String, mime: String) -> String {
         let token = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         lock.lock()
-        if case .relayFolder = item, let (old, _) = shared.first(where: { $0.value.item == item && $0.value.client == client }) {
+        // A link the converter reads on the loopback keeps its token too: one per link, not per cast.
+        var keeps = false
+        if case .relayFolder = item { keeps = true }
+        if case .relay = item, client == "127.0.0.1" { keeps = true }
+        if keeps, let (old, _) = shared.first(where: { $0.value.item == item && $0.value.client == client }) {
             lock.unlock()
             return old
         }

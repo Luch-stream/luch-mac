@@ -50,7 +50,7 @@ public enum Converter {
         var size: Int64?
         var buf = Data()
         var bufAt: Int64 = 0
-        static let chunk: Int64 = 2 << 20
+        static let chunk: Int64 = 8 << 20
         static let session: URLSession = {
             let c = URLSessionConfiguration.ephemeral
             c.connectionProxyDictionary = [:]
@@ -60,27 +60,38 @@ public enum Converter {
 
         init(url: URL) { self.url = url }
 
-        /// Bytes from `at`, up to a chunk; false when the link did not answer.
+        /// Ends a request whose answer is not a range at its head, before its body comes: an origin that reads no
+        /// ranges would send the whole film into memory.
+        final class RangesOnly: NSObject, URLSessionDataDelegate {
+            func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                            completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                completionHandler(code == 206 || code == 416 ? .allow : .cancel)
+            }
+        }
+
+        /// Bytes from `at`, up to a chunk; false when the link did not answer with a range. An origin that reads no
+        /// ranges is not converted from, nor a link of unknown length (a live stream: its keyframes would be read
+        /// forever). luchd's conv::link.
         func fetch(_ at: Int64) -> Bool {
             var req = URLRequest(url: url)
             req.setValue("bytes=\(at)-\(at + Link.chunk - 1)", forHTTPHeaderField: "Range")
             var got: (Data?, HTTPURLResponse?) = (nil, nil)
             let done = DispatchSemaphore(value: 0)
-            Link.session.dataTask(with: req) { d, r, _ in
+            let task = Link.session.dataTask(with: req) { d, r, _ in
                 got = (d, r as? HTTPURLResponse)
                 done.signal()
-            }.resume()
+            }
+            task.delegate = RangesOnly()
+            task.resume()
             done.wait()
             guard let r = got.1, let d = got.0 else { return false }
             switch r.statusCode {
             case 206:
-                if let total = (r.value(forHTTPHeaderField: "Content-Range")?.split(separator: "/").last)
-                    .flatMap({ Int64($0) }) { size = total }
+                guard let total = (r.value(forHTTPHeaderField: "Content-Range")?.split(separator: "/").last)
+                    .flatMap({ Int64($0) }) else { return false }
+                size = total
                 (buf, bufAt) = (d, at)
-            case 200:
-                // A server that sends the whole: kept whole.
-                size = Int64(d.count)
-                (buf, bufAt) = (d, 0)
             case 416:
                 size = size ?? at
                 (buf, bufAt) = (Data(), at)
@@ -106,23 +117,28 @@ public enum Converter {
         }
 
         func seek(_ off: Int64, _ whence: Int32) -> Int64 {
+            let to: Int64
             switch whence {
             case 0x10000: return size ?? -1
-            case 0: pos = off
-            case 1: pos += off
+            case 0: to = off
+            case 1: to = pos + off
             case 2:
                 guard let size else { return -1 }
-                pos = size + off
+                to = size + off
             default: return -1
             }
-            return pos < 0 ? -1 : pos
+            guard to >= 0 else { return -1 }
+            pos = to
+            return pos
         }
     }
 
     static let readerReady: Void = {
         var r = LuchReader(
             open: { what in
-                guard let what, let url = URL(string: String(cString: what)) else { return nil }
+                guard let what, let link = Cast.link(key: String(cString: what)), let url = URL(string: link) else {
+                    return nil
+                }
                 let l = Link(url: url)
                 guard l.fetch(0) else { return nil }
                 return Unmanaged.passRetained(l).toOpaque()

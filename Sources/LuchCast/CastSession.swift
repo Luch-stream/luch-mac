@@ -458,8 +458,9 @@ public final class CastSession: @unchecked Sendable {
         }
         #endif
         var msg = try Cast.build(items, o: options, server: server, client: receiver.address, me: ctl.localAddress)
+        let local = Self.localMedia(items)
         guard case var .media(m) = msg, options.sources.isEmpty,
-              let path = Self.localMedia(items) ?? Self.mediaLink(m, server: server), let convert = Self.convert else {
+              let path = local ?? Self.mediaLink(m, server: server), let convert = Self.convert else {
             lock.withLock {
                 retries += 1
                 retry = nil
@@ -474,7 +475,9 @@ public final class CastSession: @unchecked Sendable {
             return retries
         }
         let began = Date()
-        let src = convert(path, welcomeJSON, nil, server, receiver.address, ctl.localAddress) { [weak self] in
+        // A link of a type the receiver plays goes as it is; a cannot_decode converts it then (Retry).
+        let asIs = local == nil && Self.playsAsIs(m, welcome: welcomeJSON)
+        let src = asIs ? nil : convert(path, welcomeJSON, nil, server, receiver.address, ctl.localAddress) { [weak self] in
             self?.lock.withLock { self?.retries == number } ?? false
         }
         // Another cast or show came while this one was converted: it is not sent (nor ends the newer conversion).
@@ -525,10 +528,22 @@ public final class CastSession: @unchecked Sendable {
     /// kept; Converter's link reader). luchd's media_link.
     public static func mediaLink(_ m: MediaPayload, server: FileServer) -> String? {
         guard m.via == "sender", let src = m.src?.first, let url = src.url,
-              let (item, mime) = server.item(of: url), case .relay = item else { return nil }
-        if ["mpegurl", "dash+xml"].contains(where: { (src.mime ?? mime).contains($0) }) { return nil }
+              let (item, mime) = server.item(of: url), case let .relay(origin, _, _) = item else { return nil }
+        let named = (origin.split(whereSeparator: { $0 == "?" || $0 == "#" }).first.map(String.init) ?? "").lowercased()
+        if ["mpegurl", "dash+xml"].contains(where: { (src.mime ?? mime).contains($0) })
+            || [".m3u8", ".m3u", ".mpd"].contains(where: { named.hasSuffix($0) }) { return nil }
         let t = server.share(item, client: "127.0.0.1", mime: mime)
-        return "luchio:" + server.url(host: "127.0.0.1", token: t, name: "media")
+        return Cast.linkPath(server.url(host: "127.0.0.1", token: t, name: "media"))
+    }
+
+    /// Whether a Luch receiver is sent the link `m` names as it is, unread here first: its type is one the receiver
+    /// says it plays. One that then finds it cannot decode it gets it converted; reading every link first would ask
+    /// its origin once more, with the page's cookies, for each cast. luchd's plays_as_is.
+    public static func playsAsIs(_ m: MediaPayload, welcome: [String: JSONValue]) -> Bool {
+        guard let mime = m.src?.first?.mime, !mime.isEmpty, case let .array(types)? = welcome["media_types"] else {
+            return false
+        }
+        return types.contains(.string(mime))
     }
 
     public static func localMedia(_ items: [String]) -> String? {
