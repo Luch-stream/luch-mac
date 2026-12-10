@@ -81,7 +81,8 @@ public final class CastSession: @unchecked Sendable {
     nonisolated(unsafe) public static var navTimeout: TimeInterval = 30
     /// How long a media waits for the receiver's media_ready: a slow TV opening its player takes a while, as long as a
     /// page is given to switch an episode (luch-win's READY_WAIT). Photos, documents and apps wait `firstAnswer`.
-    public static let mediaReadyWait: TimeInterval = 30
+    /// `nonisolated(unsafe)`: only a test changes it, before any session.
+    nonisolated(unsafe) public static var mediaReadyWait: TimeInterval = 30
     private var go: String?
     private var goTimer: DispatchWorkItem?
     /// The media_go waited for (its token), until it is answered, given up on or a newer one comes; nil when none.
@@ -598,7 +599,8 @@ public final class CastSession: @unchecked Sendable {
         await ctl.send(msg)
         guard let r = await answer(["media_ready", "photo_ready", "doc_ready", "app_opened"], to: t,
                                    timeout: t == MessageType.media.rawValue ? Self.mediaReadyWait : Self.firstAnswer) else {
-            throw CastError.bad("\(receiver.name) did not answer")
+            // Sent, so it may still start there late: whoever asked stops it (CastError.unanswered).
+            throw CastError.unanswered("\(receiver.name) did not answer")
         }
         let kind = Self.kind(of: t)
         var taken = true
