@@ -82,7 +82,8 @@ public enum EncoderMode: String, CaseIterable, Sendable {
 public final class VideoEncoder {
     /// Called with one Annex-B access unit: (data, isIRAP, pts).
     public var onPacket: ((Data, Bool, CMTime) -> Void)?
-    /// Called once when the session breaks (EncoderHealth), with why; nothing goes in or out after it.
+    /// Called once when the session breaks (EncoderHealth), with why; nothing goes in or out after it. Unset, a broken
+    /// session is fed on.
     public var onBroken: ((String) -> Void)?
 
     public let codec: VideoCodec
@@ -110,6 +111,9 @@ public final class VideoEncoder {
 
     /// Whether a frame came out yet: a failure before that is a refusal at the start, after it a break mid-show.
     public var started: Bool { healthLock.withLock { packets > 0 } }
+
+    /// Why this session broke, once it did and someone steps down from it (onBroken); nil while it is fed.
+    public var broken: String? { healthLock.withLock { health.broken } }
 
     /// Is there a hardware (or any) encoder for this codec at this size on this machine?
     public static func supports(_ codec: VideoCodec, width: Int, height: Int) -> Bool {
@@ -326,8 +330,15 @@ public final class VideoEncoder {
     }
 
     private func broke(_ why: String) {
+        // Nobody steps down from it (a TV's mirror, a group): every next frame is tried, as before the ladder, never
+        // a picture frozen for good with the show still on.
+        guard let onBroken else {
+            log("encoder: \(name) encode failed: \(why)")
+            healthLock.withLock { health = EncoderHealth() }
+            return
+        }
         logFailure("encoder", "\(name) broke: \(why)")
-        onBroken?(why)
+        onBroken(why)
     }
 
     private func emit(_ sampleBuffer: CMSampleBuffer) {

@@ -48,6 +48,29 @@ final class EncoderStepDownTests: XCTestCase {
         }
     }
 
+    /// Only a show that steps down (onBroken set: the engine's) stops feeding a broken encoder. One that does not
+    /// (a TV's mirror, a group) keeps trying every frame, as before the ladder: never a picture frozen for good.
+    func testAnEncoderNobodyStepsDownKeepsTryingEachFrame() throws {
+        func frame() throws -> CVPixelBuffer {
+            var pb: CVPixelBuffer?
+            let attrs = [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary] as CFDictionary
+            XCTAssertEqual(CVPixelBufferCreate(nil, 320, 240, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, attrs, &pb),
+                           kCVReturnSuccess)
+            return try XCTUnwrap(pb)
+        }
+        let fault = EncoderFault("fail-after:0")
+        let alone = try XCTUnwrap(VideoEncoder(codec: .h264, width: 320, height: 240, fps: 30, kbps: 1000, fault: fault))
+        for i in 0..<5 { alone.encode(try frame(), pts: CMTime(value: Int64(i), timescale: 30), forceIDR: i == 0) }
+        XCTAssertNil(alone.broken, "nobody to step down: nothing latched")
+
+        let stepped = try XCTUnwrap(VideoEncoder(codec: .h264, width: 320, height: 240, fps: 30, kbps: 1000, fault: fault))
+        var heard: [String] = []
+        stepped.onBroken = { heard.append($0) }
+        for i in 0..<5 { stepped.encode(try frame(), pts: CMTime(value: Int64(i), timescale: 30), forceIDR: i == 0) }
+        XCTAssertEqual(heard.count, 1, "\(heard)")
+        XCTAssertNotNil(stepped.broken)
+    }
+
     func testEachRungHasItsEncodersName() {
         XCTAssertEqual(hevcHW.name, "hevc_videotoolbox")
         XCTAssertEqual(h264HW.name, "h264_videotoolbox")
