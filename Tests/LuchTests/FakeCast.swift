@@ -143,6 +143,17 @@ final class FakeCast: @unchecked Sendable {
         }
     }
 
+    /// Another phone loads its own media into our app session (the Default Media Receiver is shared).
+    func loadFromAnother(_ url: String) {
+        with { t in
+            t.mediaSession += 1
+            t.content = url
+            t.state = "PLAYING"
+            t.idleReason = nil
+            t.push = t.mediaStatus(0)
+        }
+    }
+
     /// Another phone starts its own app: ours is gone.
     func takeOver() {
         with { t in

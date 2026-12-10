@@ -33,6 +33,9 @@ final class Album {
     }
 
     var count: Int { items.count }
+    /// Whether the TV playing `url` plays one of this album's pictures (the one shown, or one a failed turn left there):
+    /// anything else is another sender's.
+    func holds(_ url: String) -> Bool { items.contains { DLNA.sameLink(url, $0.url) } }
     var shown: Media { items[index] }
     /// The state told: a paused slideshow is "paused".
     var state: String { paused ? "paused" : "playing" }

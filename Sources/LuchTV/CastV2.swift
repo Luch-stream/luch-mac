@@ -469,8 +469,13 @@ public enum CastV2 {
         func status(_ v: [String: Any]) -> String? {
             let tell = session.tell
             if let album {
-                if let s = (v["status"] as? [[String: Any]])?.first,
-                   let id = (s["mediaSessionId"] as? NSNumber)?.intValue { mediaSession = id }
+                if let s = (v["status"] as? [[String: Any]])?.first {
+                    // Another phone's media loaded into the app session: the album is over.
+                    if let url = (s["media"] as? [String: Any])?["contentId"] as? String, !url.isEmpty, !album.holds(url) {
+                        return "replaced"
+                    }
+                    if let id = (s["mediaSessionId"] as? NSNumber)?.intValue { mediaSession = id }
+                }
                 album.say(tell)
                 return nil
             }

@@ -102,6 +102,31 @@ final class TVAlbumTests: XCTestCase {
         XCTAssertEqual(fake.actions.last, "Stop")
     }
 
+    /// A turn the TV took the link of but refused to Play (701, busy a moment) is a failed turn, not the end of the
+    /// album: the TV now holding another of the album's pictures is no other sender's media.
+    func testATurnTheTVWouldNotPlayLeavesTheAlbumOn() throws {
+        let fake = FakeRenderer(dur: 600)
+        let tvs = TVs()
+        let d = try XCTUnwrap(try SSDP.describe(fake.location).get())
+        tvs.saw(d)
+        let srv = try files()
+        let states = States()
+        tvs.onState = { _, m in states.add(m.dictionary.jsonObject) }
+        XCTAssertEqual(run(tvs, d.id, srv, ["cmd": "cast", "items": try album(3)])["kind"] as? String, "photo")
+        states.until("the first") { $0["photo_index"] as? Int == 0 && $0["photos"] as? Int == 3 }
+        fake.with { $0.failPlays = 1 }
+        XCTAssertNotNil(run(tvs, d.id, srv, ["cmd": "media_cmd", "media": ["do": "next"]])["error"])
+        XCTAssertTrue(fake.with { $0.uri.contains("photo2") })
+        // Two polls of the TV (DLNA.picturePoll) while it holds the picture it would not play.
+        Thread.sleep(forTimeInterval: DLNA.picturePoll * 2 + 0.5)
+        XCTAssertNil(run(tvs, d.id, srv, ["cmd": "media_cmd", "media": ["do": "next"]])["error"])
+        states.until("the second, the album still on") { $0["photo_index"] as? Int == 1 }
+        // Another sender's link is still the end.
+        fake.with { $0.uri = "http://192.0.2.7/other.mp4" }
+        XCTAssertEqual(states.until("replaced", timeout: DLNA.picturePoll * 3) { $0["state"] as? String == "stopped" }["reason"]
+                       as? String, "replaced")
+    }
+
     /// The parity runner's `dlna/album`: three photos with `interval` 2 go one after another by themselves.
     func testASlideshowTurnsByItselfAndPauses() throws {
         let fake = FakeRenderer(dur: 600)
@@ -154,6 +179,26 @@ final class TVAlbumTests: XCTestCase {
         XCTAssertNil(run(tvs, d.id, srv, ["cmd": "stop_cast"])["error"])
         XCTAssertEqual(states.until("stopped")["reason"] as? String, "sender")
         XCTAssertNil(fake.with { $0.app })
+    }
+
+    /// Another phone's media loaded into the album's app session ends the album (replaced); the album's own pictures'
+    /// statuses do not.
+    func testAnotherSendersMediaInTheAppEndsAChromecastAlbum() throws {
+        let fake = try FakeCast(dur: 600)
+        let d = CastDNS.device(address: "127.0.0.1", port: fake.port,
+                               txt: ["id": "1c4f3a2b9d8e7f60a1b2c3d4e5f60718", "md": "Chromecast", "fn": "Living room TV",
+                                     "ca": "4101"])!
+        let tvs = TVs()
+        tvs.saw(d)
+        let srv = try files()
+        let states = States()
+        tvs.onState = { _, m in states.add(m.dictionary.jsonObject) }
+        XCTAssertEqual(run(tvs, d.id, srv, ["cmd": "cast", "items": try album(2)])["kind"] as? String, "photo")
+        states.until("the first") { $0["photo_index"] as? Int == 0 && $0["photos"] as? Int == 2 }
+        XCTAssertNil(run(tvs, d.id, srv, ["cmd": "media_cmd", "media": ["do": "next"]])["error"])
+        states.until("the second") { $0["photo_index"] as? Int == 1 }
+        fake.loadFromAnother("http://192.0.2.7/other.mp4")
+        XCTAssertEqual(states.until("replaced") { $0["state"] as? String == "stopped" }["reason"] as? String, "replaced")
     }
 
     /// A picture the TV takes long to load holds nothing up: a stop meanwhile ends the show at once, and the turn

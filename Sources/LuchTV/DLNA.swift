@@ -177,7 +177,7 @@ public enum DLNA {
                     switch DLNA.poll(av) {
                     case .success(let seen):
                         failures = 0
-                        if !seen.uri.isEmpty, !sameLink(seen.uri, album.shown.url) { return "replaced" }
+                        if !seen.uri.isEmpty, !album.holds(seen.uri) { return "replaced" }
                     case .failure(let e):
                         failures += 1
                         if failures >= 3 {
