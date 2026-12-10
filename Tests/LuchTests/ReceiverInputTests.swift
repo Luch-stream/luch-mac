@@ -248,7 +248,7 @@ final class ReceiverInputTests: XCTestCase {
     /// ⌘ as Ctrl: on for a sender that is not a Mac, off for a Mac; the person's choice kept per sender id; keys
     /// held under the old meaning let go when it changes.
     func testCommandGoesAsControlToAnythingButAMac() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "luch-test-\(UUID().uuidString)"))
+        let defaults = scratchDefaults()
         func session(_ app: String, id: String) -> (ReceiverInput, Sent) {
             let i = ReceiverInput(clock: { 0 }, defaults: defaults)
             let sent = Sent()

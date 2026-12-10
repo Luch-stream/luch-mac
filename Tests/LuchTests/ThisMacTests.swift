@@ -181,16 +181,10 @@ final class FakeSpeaker: GroupSpeaker {
 
 final class ThisMacGroupTests: XCTestCase {
     private var store: SyncStore!
-    private var suiteName = ""
 
     override func setUp() {
         signal(SIGPIPE, SIG_IGN)
-        suiteName = "luch.tests.thismac.\(UUID().uuidString)"
-        store = SyncStore(defaults: UserDefaults(suiteName: suiteName)!)
-    }
-
-    override func tearDown() {
-        UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
+        store = SyncStore(defaults: scratchDefaults())
     }
 
     private func options() -> MirrorOptions {

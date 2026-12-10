@@ -4,16 +4,10 @@
 import XCTest
 
 final class PreferencesTests: XCTestCase {
-    private var suite = ""
     private var defaults: UserDefaults!
 
     override func setUp() {
-        suite = "luch.tests.preferences.\(UUID().uuidString)"
-        defaults = UserDefaults(suiteName: suite)!
-    }
-
-    override func tearDown() {
-        defaults.removePersistentDomain(forName: suite)
+        defaults = scratchDefaults()
     }
 
     func testTheSoundFrameIsOneOfFiveTenTwentyAndAnythingElseIsTwenty() {

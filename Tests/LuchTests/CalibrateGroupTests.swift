@@ -76,15 +76,7 @@ final class CalibrateGroupTests: XCTestCase {
     override func setUp() {
         signal(SIGPIPE, SIG_IGN)
         // A store of its own each time: a domain removed and opened again may still hold the last run's values.
-        let suite = "luch.tests.calibrate.\(UUID().uuidString)"
-        suiteName = suite
-        store = SyncStore(defaults: UserDefaults(suiteName: suite)!)
-    }
-
-    private var suiteName = ""
-
-    override func tearDown() {
-        UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
+        store = SyncStore(defaults: scratchDefaults())
     }
 
     private func options() -> MirrorOptions {

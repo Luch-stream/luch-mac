@@ -51,10 +51,7 @@ final class SoundChoiceTests: XCTestCase {
     }
 
     func testTheChoiceIsKeptPerReceiverWithADefault() throws {
-        let suite = "luch.test.soundFormat.\(UUID())"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let store = SyncStore(defaults: defaults)
+        let store = SyncStore(defaults: scratchDefaults())
         XCTAssertEqual(store.defaultSoundFormat, .auto)
         XCTAssertNil(store.soundFormat("tv"))
         store.defaultSoundFormat = .pcm

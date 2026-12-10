@@ -129,8 +129,7 @@ final class SyncTests: XCTestCase {
     }
 
     func testCorrectionsAreKeptPerRoute() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "luch.tests.sync"))
-        defaults.removePersistentDomain(forName: "luch.tests.sync")
+        let defaults = scratchDefaults()
         let store = SyncStore(defaults: defaults)
         XCTAssertEqual(store.route("tv"), "unknown")
         XCTAssertEqual(store.currentOffset("tv"), 0)
@@ -142,7 +141,6 @@ final class SyncTests: XCTestCase {
         XCTAssertEqual(store.audioMode("tv"), .auto)
         store.setAudioMode(.sync, for: "tv")
         XCTAssertEqual(store.audioMode("tv"), .sync)
-        defaults.removePersistentDomain(forName: "luch.tests.sync")
     }
 
     // luchctl/src/main.rs's group_arguments.

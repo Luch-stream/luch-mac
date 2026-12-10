@@ -187,9 +187,7 @@ final class GroupTests: XCTestCase {
 
     override func setUp() {
         signal(SIGPIPE, SIG_IGN)
-        let d = UserDefaults(suiteName: "luch.tests.group")!
-        d.removePersistentDomain(forName: "luch.tests.group")
-        store = SyncStore(defaults: d)
+        store = SyncStore(defaults: scratchDefaults())
     }
 
     private func options() -> MirrorOptions {
