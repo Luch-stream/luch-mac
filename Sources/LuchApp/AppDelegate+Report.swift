@@ -98,7 +98,7 @@ extension AppDelegate {
     }
 
     /// Opens the port; a failure, then or later, takes `ask=` out of the announcement and tries again as
-    /// `AskPortRetry` says: later each time, and not at all after five failures in a row.
+    /// `AskPortRetry` says: later each time, every half hour after five failures in a row.
     private func openAskPort(after delay: Double) {
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay) { [weak self] in
             let port: AskPort?
@@ -130,7 +130,7 @@ extension AppDelegate {
         askPort = nil
         askPortUp = nil
         discovery.setAsk(nil)
-        guard let wait = askRetry.failed(upFor: upFor) else { return log("ask: the ask port stays closed") }
+        let wait = askRetry.failed(upFor: upFor)
         log("ask: the ask port opens again in \(Int(wait)) s")
         openAskPort(after: wait)
     }

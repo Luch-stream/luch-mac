@@ -129,7 +129,22 @@ public final class Discovery {
     /// Where the announcement goes: every interface (0), or this Mac alone (a test's kDNSServiceInterfaceIndexLocalOnly).
     private let announceOn: UInt32
 
-    public init(announceOn: UInt32 = 0) { self.announceOn = announceOn }
+    public init(announceOn: UInt32 = 0) {
+        self.announceOn = announceOn
+        queue.setSpecific(key: Self.onQueue, value: true)
+    }
+
+    private static let onQueue = DispatchSpecificKey<Bool>()
+
+    /// Every reference goes with it, on `queue`, where their results come: none comes for a Discovery that is gone.
+    deinit {
+        let free = { [self] in
+            for ref in [browserRef, registerRef].compactMap({ $0 }) + Array(resolveRefs.values) {
+                DNSServiceRefDeallocate(ref)
+            }
+        }
+        if DispatchQueue.getSpecific(key: Self.onQueue) == true { free() } else { queue.sync(execute: free) }
+    }
 
     public func start() {
         guard !started else { return }
@@ -183,7 +198,10 @@ public final class Discovery {
     private var announcedTXT: [String] = []
 
     /// The TXT announced now, once what was asked before this is done (a test reads it).
-    var currentTXT: [String] { queue.sync { announcedTXT } }
+    var currentTXT: [String] {
+        dispatchPrecondition(condition: .notOnQueue(queue))
+        return queue.sync { announcedTXT }
+    }
 
     static func txtRecord(_ entries: [String]) -> [UInt8] {
         var txt: [UInt8] = []
