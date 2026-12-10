@@ -2,7 +2,7 @@
 import CryptoKit
 import Foundation
 import XCTest
-import LuchWays
+@testable import LuchWays
 @testable import LuchApp
 
 /// Which symbolic icon the Mac draws for the tray's states, a device's kind and a row, as every other platform does it:
@@ -37,6 +37,7 @@ final class IconsTests: XCTestCase {
             let want: String
         }
         let ids: [String: [String]]
+        let words: [String: [String]]
         let tray: [Tray]
         let kind: [Kind]
         let row: [RowCase]
@@ -63,11 +64,19 @@ final class IconsTests: XCTestCase {
         }
     }
 
+    func testTheWordsAreTheSpecs() throws {
+        let w = try spec().words
+        XCTAssertEqual(Icons.words.map(\.0), w["order"])
+        for (kind, list) in Icons.words { XCTAssertEqual(list, w[kind], kind) }
+        XCTAssertEqual(Icons.wholeWords, Set(w["whole_words"]!))
+    }
+
     func testTheIconAtTheStartOfARow() throws {
         for c in try spec().row {
             let r = c.row
             XCTAssertEqual(Icons.row(way: r.way.flatMap(Way.init(rawValue:)), showing: r.showing ?? false,
-                                     paused: r.paused ?? false, asleep: r.asleep ?? false, group: r.group ?? false),
+                                     paused: r.paused ?? false, asleep: r.asleep ?? false, group: r.group ?? false,
+                                     name: r.name ?? "", model: r.model ?? "", screen: r.screen),
                            c.want, c.id)
         }
     }
