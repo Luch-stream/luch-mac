@@ -94,19 +94,19 @@ extension AppDelegate {
     func startAskPort() {
         guard ReportSender.configured() != nil else { return log("ask: this build sends no reports: no ask port") }
         ReportNotices.shared.onJoinReport = { [weak self] report, tv in self?.askForReport(joining: (report, tv)) }
-        openAskPort(after: 0, tries: 0)
+        openAskPort(after: 0)
     }
 
-    /// Opens the port; a failure, then or later, takes `ask=` out of the announcement and tries again in 30 s, three
-    /// times in a row at most.
-    private func openAskPort(after delay: Double, tries: Int) {
+    /// Opens the port; a failure, then or later, takes `ask=` out of the announcement and tries again as
+    /// `AskPortRetry` says: later each time, and not at all after five failures in a row.
+    private func openAskPort(after delay: Double) {
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay) { [weak self] in
             let port: AskPort?
             do {
                 port = try AskPort(identity: SenderCertificate.shared().identity, onReportStarted: { r in
                     ReportNotices.shared.tellReportStarted(tv: r.name, report: r.report)
                 }, onFailed: { [weak self] in
-                    DispatchQueue.main.async { self?.askPortGone(tries: 0) }
+                    DispatchQueue.main.async { self?.askPortGone(opened: true) }
                 })
             } catch {
                 log("ask: no ask port: \(error.localizedDescription)")
@@ -116,18 +116,23 @@ extension AppDelegate {
                 guard let self else { return }
                 // A port that failed before this is not announced: its onFailed, run or queued, reopens it.
                 if let port, port.failed { return port.stop() }
+                guard let port else { return self.askPortGone(opened: false) }
                 self.askPort = port
-                if let port { return self.discovery.setAsk(port.port) }
-                self.askPortGone(tries: tries + 1)
+                self.askPortUp = Date()
+                self.discovery.setAsk(port.port)
             }
         }
     }
 
-    private func askPortGone(tries: Int) {
+    /// `opened`: the port had opened (its onFailed); else it did not open at all.
+    private func askPortGone(opened: Bool) {
+        let upFor = opened ? askPortUp.map { Date().timeIntervalSince($0) } ?? 0 : nil
         askPort = nil
+        askPortUp = nil
         discovery.setAsk(nil)
-        guard tries < 3 else { return log("ask: the ask port stays closed") }
-        openAskPort(after: 30, tries: tries)
+        guard let wait = askRetry.failed(upFor: upFor) else { return log("ask: the ask port stays closed") }
+        log("ask: the ask port opens again in \(Int(wait)) s")
+        openAskPort(after: wait)
     }
 
     // MARK: - the form

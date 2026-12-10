@@ -19,6 +19,47 @@ final class AskPortTests: XCTestCase {
         XCTAssertEqual(Discovery.senderTXT(name: "Mac", id: "m-1", ask: nil), ["v=\(Proto.version)", "id=m-1", "name=Mac"])
     }
 
+    // MARK: - reopening a port that failed
+
+    /// A port that opens and fails at once is not reopened every 30 s forever: later each time, five times at most.
+    func testAPortThatKeepsFailingIsReopenedLessOftenThenNoMore() {
+        var retry = AskPortRetry()
+        XCTAssertEqual(retry.failed(upFor: 0), 30)
+        XCTAssertEqual(retry.failed(upFor: 1), 60)
+        XCTAssertEqual(retry.failed(upFor: nil), 120)
+        XCTAssertEqual(retry.failed(upFor: 0), 240)
+        XCTAssertEqual(retry.failed(upFor: 0), 480)
+        XCTAssertNil(retry.failed(upFor: 0))
+        XCTAssertNil(retry.failed(upFor: nil))
+    }
+
+    /// A port that was up for a while before it failed (the network changed) starts the count again.
+    func testAPortUpForTenMinutesStartsTheCountAgain() {
+        var retry = AskPortRetry()
+        _ = retry.failed(upFor: nil)
+        _ = retry.failed(upFor: 5)
+        XCTAssertEqual(retry.failed(upFor: AskPortRetry.stableSeconds), 30)
+        XCTAssertEqual(retry.failures, 1)
+    }
+
+    // MARK: - the announcement
+
+    /// The registration and its TXT changes are made on Discovery's queue, in the order asked: a change asked right
+    /// after publish, from another thread, is the one announced. (Announced on this Mac alone.)
+    func testAnAskPortSetRightAfterPublishIsAnnounced() {
+        let d = Discovery(announceOn: UInt32(bitPattern: -1))  // kDNSServiceInterfaceIndexLocalOnly
+        d.publish(name: "Luch test \(UUID().uuidString.prefix(6))", id: "test-1")
+        let done = expectation(description: "set")
+        DispatchQueue.global().async {
+            d.setAsk(47804)
+            done.fulfill()
+        }
+        wait(for: [done], timeout: 2)
+        XCTAssertTrue(d.currentTXT.contains("ask=47804"), "\(d.currentTXT)")
+        d.setAsk(nil)
+        XCTAssertFalse(d.currentTXT.contains { $0.hasPrefix("ask=") })
+    }
+
     func testTheRule() {
         XCTAssertTrue(ReportStartedGate.decide(paired: true, seen: false, earlier: []))
         XCTAssertFalse(ReportStartedGate.decide(paired: false, seen: false, earlier: []))

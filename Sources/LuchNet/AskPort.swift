@@ -41,6 +41,29 @@ public final class ReportStartedGate: @unchecked Sendable {
     }
 }
 
+/// When a failed ask port is opened again: 30 s after its first failure, then twice as long each time, five tries in
+/// a row at most, then it stays closed. A port that was up for 10 minutes before it failed starts the count again
+/// (the network changed under it); one that opens and fails at once keeps counting, so it is not reopened forever.
+public struct AskPortRetry: Sendable, Equatable {
+    public static let maxTries = 5
+    public static let firstDelay: TimeInterval = 30
+    public static let stableSeconds: TimeInterval = 600
+
+    /// Failures in a row.
+    public private(set) var failures = 0
+
+    public init() {}
+
+    /// The port failed to open (`upFor` nil) or failed after `upFor` seconds up: the wait before the next try, or
+    /// nil: it stays closed.
+    public mutating func failed(upFor: TimeInterval?) -> TimeInterval? {
+        if let upFor, upFor >= Self.stableSeconds { failures = 0 }
+        failures += 1
+        guard failures <= Self.maxTries else { return nil }
+        return Self.firstDelay * Double(1 << (failures - 1))
+    }
+}
+
 /// `@unchecked Sendable`: the listener's callbacks run on `queue`; the counts are touched under `lock`.
 public final class AskPort: @unchecked Sendable {
     /// luchd's port, else any free one.
