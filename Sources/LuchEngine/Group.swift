@@ -956,7 +956,7 @@ public final class GroupSession: @unchecked Sendable {
         var rtt = 0.0
         if let ctl = live.first?.control { rtt = await ctl.rttMs }
         func r1(_ x: Double) -> Double { (x * 10).rounded() / 10 }
-        var sender = SenderStatsPayload(fps: Int(df), host_ms: r1(hostMs), mbps: r1(Double(db) * 8 / 1e6), rtt_ms: r1(rtt))
+        var sender = SenderStatsPayload(fps: Double(df), host_ms: r1(hostMs), mbps: r1(Double(db) * 8 / 1e6), rtt_ms: r1(rtt))
         if let plan {
             sender.encoder = plan.codec == .hevc ? "hevc_videotoolbox" : "h264_videotoolbox"
             sender.res = "\(plan.width)x\(plan.height)"

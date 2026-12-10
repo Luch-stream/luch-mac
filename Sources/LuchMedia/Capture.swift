@@ -43,6 +43,14 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
     }
 
     public private(set) var shown: Shown?
+    /// The display captured (nil for a window): whether it sleeps says screen_off (CaptureShows).
+    public private(set) var displayID: CGDirectDisplayID?
+
+    /// Runs `work` on the queue frames are delivered on: what feeds the encoder from elsewhere (a nudge) goes in line
+    /// with them, never at the same time.
+    public func perform(_ work: @escaping () -> Void) {
+        queue.async(execute: work)
+    }
 
     /// `windowID`: that window alone, fitted into the frame with bars. `displayID`: that display (a virtual screen),
     /// waited for as it comes up: the first time for a TV, macOS asks whether to extend the desktop onto it or mirror
@@ -96,6 +104,7 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
 
         let config = Self.configuration(width: width, height: height, fps: fps, audio: audio, color: color)
         let bounds = CGDisplayBounds(display.displayID)
+        self.displayID = display.displayID
         shown = .area(bounds, letterboxed: fit == .letterbox)
         switch fit {
         case .crop:
@@ -176,7 +185,9 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
         config.width = width
         config.height = height
         config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(fps))
-        config.queueDepth = 2
+        // 3, not 2: the last frame is kept while mirroring (Engine: given again to a new encoder on a still screen, and
+        // as a nudge), which would leave one surface to the capture.
+        config.queueDepth = 3
         config.showsCursor = true
         config.capturesAudio = audio
         if audio {

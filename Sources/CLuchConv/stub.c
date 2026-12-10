@@ -27,3 +27,5 @@ int luch_conv_piece(LuchConv *c, double end, const uint8_t **data, size_t *len, 
 void luch_conv_close(LuchConv *c) {}
 void luch_conv_threads(int n) {}
 int luch_conv_has_encoder(const char *name) { return 0; }
+int luch_conv_encoder_opens(const char *name, const char *device, int bits) { return 0; }
+void luch_conv_tonemap_px(int trc, double peak_nits, uint16_t px[3]) {}

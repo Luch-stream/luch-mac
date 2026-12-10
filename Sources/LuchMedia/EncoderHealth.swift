@@ -59,6 +59,12 @@ public struct EncoderHealth {
                            : "encode failed \(failures) times in a row, last \(status)\(what)")
     }
 
+    /// Broken from outside, for `why` (FirstFrame: no first frame however it was nudged); nil when it already is.
+    public mutating func breakNow(_ why: String) -> String? {
+        guard broken == nil else { return nil }
+        return breaks(why)
+    }
+
     private mutating func breaks(_ why: String) -> String {
         broken = why
         return why
@@ -71,6 +77,73 @@ public struct EncoderHealth {
         kVTVideoEncoderMalfunctionErr: "the encoder malfunctioned",
         kVTVideoEncoderNotAvailableNowErr: "the encoder is not available now",
     ]
+}
+
+/// An encoder that never made a first frame (PROTOCOL.md 4, "When sound comes and no picture"; luch-android's
+/// EncoderStall): a car's TV got the sound and never a picture. With the screen on and the shared window shown,
+/// nothing out for `first` is answered with a nudge (a key frame asked for and the last captured frame given again,
+/// which draws one), again after each `probe` with nothing, and when `nudges` brought nothing it is broken: the ladder's
+/// next rung goes. The wait starts at the first frame given to this encoder (nothing given, a still screen after a step
+/// down, is no fault of it); with nothing drawn (the display asleep, the screen locked, the window hidden) it starts
+/// over. Once a frame came out, a stall is EncoderHealth's. Checked often (about every 0.1 s), it breaks at about
+/// `first + nudges * probe` = 9 s. Times in seconds from the caller.
+public struct FirstFrame {
+    public enum Verdict: Equatable, Sendable { case fine, nudge, broken }
+
+    public static let first: TimeInterval = 3
+    public static let probe: TimeInterval = 2
+    public static let nudges = 3
+
+    /// Whether a frame came out.
+    public private(set) var seen = false
+    /// Whether a frame was given to it yet.
+    public private(set) var given = false
+    private var quietSince: TimeInterval
+    private var nudgedAt: TimeInterval?
+    private var nudged = 0
+
+    /// A new encoder at work: its first frame is waited for from `t`.
+    public init(at t: TimeInterval) {
+        quietSince = t
+    }
+
+    /// A frame was given to the encoder at `t`: the first starts the wait.
+    public mutating func fed(at t: TimeInterval) {
+        guard !given else { return }
+        given = true
+        quietSince = t
+    }
+
+    /// A frame came out (a real one: parameter sets alone are none).
+    public mutating func frame() {
+        seen = true
+    }
+
+    /// No first frame yet at `t`; `drawn`: the screen is on and the shared window shown.
+    public mutating func check(at t: TimeInterval, drawn: Bool) -> Verdict {
+        if seen || !given { return .fine }
+        if !drawn {
+            quietSince = t
+            nudgedAt = nil
+            nudged = 0
+            return .fine
+        }
+        if let at = nudgedAt {
+            if t - at <= Self.probe { return .fine }
+            if nudged >= Self.nudges { return .broken }
+        } else if t - quietSince <= Self.first {
+            return .fine
+        }
+        nudgedAt = t
+        nudged += 1
+        return .nudge
+    }
+
+    /// Why it is broken, for the ladder's line.
+    public static var brokenWords: String {
+        String(format: "no first frame in %.0f s with the screen on, %d redraws asked for brought none",
+               first + Double(nudges) * probe, nudges)
+    }
 }
 
 /// A test switch (`LUCH_ENCODER`), for trying the ladder without a GPU that fails: `fail-after:N` breaks every encoder

@@ -563,6 +563,14 @@ public enum Converter {
         }
     }
 
+    /// conv.c's tone map of one 16-bit BT.2020 RGB pixel (`trc` 16: PQ, 18: HLG) to 16-bit BT.709 SDR, for tests and
+    /// the parity runner's driver (spec/convert.json's `tonemap`).
+    public static func tonemap(trc: Int32, peak: Double, _ px: [UInt16]) -> [UInt16] {
+        var p = px
+        luch_conv_tonemap_px(trc, peak, &p)
+        return p
+    }
+
     static func put<T>(_ field: inout T, _ s: String) {
         withUnsafeMutableBytes(of: &field) { raw in
             let n = min(raw.count - 1, s.utf8.count)

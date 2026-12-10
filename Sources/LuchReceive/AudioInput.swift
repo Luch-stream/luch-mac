@@ -29,6 +29,9 @@ public final class AudioInput: @unchecked Sendable {
     private let peer: HostAddress?
     private let lock = NSLock()
     private var closed = false
+    /// Called for each sound packet from the sender, before it is put together or opened (the session counts them).
+    /// Set once, before the first read.
+    public var onPacket: (@Sendable () -> Void)?
     /// Frames being put together, by number: the header of a shard (the seal's associated data) and the shards.
     private var partial: [UInt32: (header: [UInt8], shards: [UInt16: [UInt8]])] = [:]
 
@@ -104,6 +107,7 @@ public final class AudioInput: @unchecked Sendable {
     /// One datagram; the frame it completes, if it does.
     func take(_ datagram: [UInt8], count n: Int) -> AudioFrame? {
         guard n > Proto.headerSize, datagram[0] == MediaKind.audio.rawValue else { return nil }
+        onPacket?()
         let shard = datagram.be16(2)
         let shards = Int(datagram.be16(4))
         let seq = datagram.be32(8)
@@ -178,7 +182,7 @@ enum MediaSource {
     /// socket says an IPv4 sender as a mapped IPv6 address: HostAddress reads it as the IPv4 one, so it matches.
     static func receive(
         _ fd: Int32, _ buffer: inout [UInt8], from peer: HostAddress?, source: inout sockaddr_storage,
-        flags: Int32 = 0
+        flags: Int32 = 0, dropped: (() -> Void)? = nil
     ) -> Int {
         while true {
             var from = sockaddr_storage()
@@ -191,7 +195,10 @@ enum MediaSource {
                 }
             }
             if n <= 0 { return n }
-            if let peer, HostAddress(storage: from).map({ $0.sameHost(peer) }) != true { continue }
+            if let peer, HostAddress(storage: from).map({ $0.sameHost(peer) }) != true {
+                dropped?()
+                continue
+            }
             source = from
             return n
         }
