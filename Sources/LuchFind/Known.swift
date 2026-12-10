@@ -100,20 +100,19 @@ public final class KnownReceivers {
         all[id] = r
     }
 
-    /// The known receivers that are off, for the menu, by name: not one that is on under another row (a TV on at the
-    /// same address, a Cast, AirPlay or DLNA way to it, the Luch app under a new id or its dev build; a TV whose
-    /// address changed, by its name), and one row per TV known under several ids (the one seen last). Loopback
-    /// (emulators through adb) tells nothing apart by address.
+    /// The known receivers that are off, for the menu, by name: not one that is on under another row (a row at the
+    /// same address: a Cast, AirPlay or DLNA way to it, the Luch app under a new id or its dev build), and one row per
+    /// TV known under several ids (the one seen last). Not by name: two projectors keep their maker's name, and the
+    /// one that is off must still be woken. Loopback (emulators through adb) tells nothing apart by address.
     public static func asleep(_ all: [String: [String: Any]], online: [(id: String, name: String, address: String)])
         -> [(id: String, info: [String: Any])] {
         let ids = Set(online.map(\.id))
-        let names = Set(online.map(\.name).filter { !$0.isEmpty })
         let addresses = Set(online.map(\.address).filter(tellsApart))
         var one: [String: (id: String, info: [String: Any])] = [:]
         for (id, r) in all where !ids.contains(id) {
             let name = r["name"] as? String ?? id
             let address = r["address"] as? String ?? ""
-            if names.contains(name) || (tellsApart(address) && addresses.contains(address)) { continue }
+            if tellsApart(address) && addresses.contains(address) { continue }
             let key = tellsApart(address) ? name + "\u{0}" + address : "id\u{0}" + id
             let seen = { (r: [String: Any]) in (r["seen"] as? Int) ?? 0 }
             if let had = one[key], (seen(had.info), had.id) > (seen(r), id) { continue }

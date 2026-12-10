@@ -74,7 +74,8 @@ final class KnownTests: XCTestCase {
     }
 
     /// The menu's "· off" rows: a TV on the network under another row (its Cast, AirPlay or DLNA way, the Luch app
-    /// under a new id, the dev build) is that row, not a second one; a TV known under several old ids is one row.
+    /// under a new id, the dev build) is that row, not a second one; a TV known under several old ids is one row. A name
+    /// alone hides nothing: another projector of the same name may be the one that is off.
     func testATvFoundAnotherWayIsNotAlsoListedOff() {
         var all: [String: [String: Any]] = [:]
         KnownReceivers.merge(&all, id: "luch-old", name: "Horizon", model: "XR14A", address: "192.168.5.82", mac: nil, now: 1)
@@ -87,12 +88,12 @@ final class KnownTests: XCTestCase {
         KnownReceivers.merge(&all, id: "on", name: "Kitchen", model: "X", address: "192.168.5.9", mac: nil, now: 8)
         let online: [(id: String, name: String, address: String)] = [
             ("cast:horizon", "Horizon", "192.168.5.82"), // Found by Cast, the Luch app not running.
-            ("airplay:bed", "Bedroom", "192.168.5.41"), // Its address changed, its name did not.
+            ("airplay:bed", "Bedroom", "192.168.5.41"), // The same name at another address: maybe another TV.
             ("emu-a", "Emulator A", "127.0.0.1"),
             ("on", "Kitchen", "192.168.5.9"),
         ]
         let off = KnownReceivers.asleep(all, online: online)
-        XCTAssertEqual(off.map(\.id), ["emu-b", "mogo-2"],
+        XCTAssertEqual(off.map(\.id), ["moved", "emu-b", "mogo-2"],
                        "one row per TV that is off, the latest id; loopback tells nothing apart")
         XCTAssertEqual(KnownReceivers.asleep(all, online: []).map(\.id),
                        ["moved", "emu-a", "emu-b", "luch-old", "luch-dev", "on", "mogo-2"])
