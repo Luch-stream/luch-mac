@@ -88,25 +88,29 @@ extension AppDelegate {
         }
     }
 
-    /// The ask port (PROTOCOL.md 4n), where a paired TV says it started a report (6d), opened off the main thread;
-    /// the announcement says it (`ask=`, `asks=report`) once it is up. Only in a build that sends reports: without a
-    /// report address there is nothing to join a TV's report with, so no port and nothing announced.
+    /// The ask port (PROTOCOL.md 4n), where a paired TV asks for this screen (AppDelegate+ScreenAsk.swift) or says
+    /// it started a report (6d), opened off the main thread; the announcement says it (`ask=`) once it is up. A build
+    /// without a report address has nothing to join a TV's report with: a report_started is only logged there.
     func startAskPort() {
-        guard ReportSender.configured() != nil else { return log("ask: this build sends no reports: no ask port") }
         ReportNotices.shared.onJoinReport = { [weak self] report, tv in self?.askForReport(joining: (report, tv)) }
-        openAskPort(after: 0, tries: 0)
+        openAskPort(after: 0)
     }
 
-    /// Opens the port; a failure, then or later, takes `ask=` out of the announcement and tries again in 30 s, three
-    /// times in a row at most.
-    private func openAskPort(after delay: Double, tries: Int) {
+    /// Opens the port; a failure, then or later, takes `ask=` out of the announcement and tries again as
+    /// `AskPortRetry` says: later each time, every half hour after five failures in a row.
+    private func openAskPort(after delay: Double) {
+        let screen = ScreenAskHost(self)
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay) { [weak self] in
             let port: AskPort?
             do {
-                port = try AskPort(identity: SenderCertificate.shared().identity, onReportStarted: { r in
+                port = try AskPort(identity: SenderCertificate.shared().identity, screen: screen,
+                                   me: senderIdentity().name, onReportStarted: { r in
+                    guard ReportSender.configured() != nil else {
+                        return log("ask: \(r.name) is reporting a problem; this build sends no reports")
+                    }
                     ReportNotices.shared.tellReportStarted(tv: r.name, report: r.report)
                 }, onFailed: { [weak self] in
-                    DispatchQueue.main.async { self?.askPortGone(tries: 0) }
+                    DispatchQueue.main.async { self?.askPortGone(opened: true) }
                 })
             } catch {
                 log("ask: no ask port: \(error.localizedDescription)")
@@ -116,18 +120,23 @@ extension AppDelegate {
                 guard let self else { return }
                 // A port that failed before this is not announced: its onFailed, run or queued, reopens it.
                 if let port, port.failed { return port.stop() }
+                guard let port else { return self.askPortGone(opened: false) }
                 self.askPort = port
-                if let port { return self.discovery.setAsk(port.port) }
-                self.askPortGone(tries: tries + 1)
+                self.askPortUp = Date()
+                self.discovery.setAsk(port.port, screen: true)
             }
         }
     }
 
-    private func askPortGone(tries: Int) {
+    /// `opened`: the port had opened (its onFailed); else it did not open at all.
+    private func askPortGone(opened: Bool) {
+        let upFor = opened ? askPortUp.map { Date().timeIntervalSince($0) } ?? 0 : nil
         askPort = nil
+        askPortUp = nil
         discovery.setAsk(nil)
-        guard tries < 3 else { return log("ask: the ask port stays closed") }
-        openAskPort(after: 30, tries: tries)
+        let wait = askRetry.failed(upFor: upFor)
+        log("ask: the ask port opens again in \(Int(wait)) s")
+        openAskPort(after: wait)
     }
 
     // MARK: - the form

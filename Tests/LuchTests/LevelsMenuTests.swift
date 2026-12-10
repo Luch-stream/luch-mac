@@ -209,3 +209,50 @@ final class LevelsMenuTests: XCTestCase {
         XCTAssertEqual(item.attributedTitle?.string, "Living room TV   🔊 35% · 🔋 80%")
     }
 }
+
+/// The Volume submenu is filled again each time it opens: levels asked for as the menu opened come after it was built.
+@MainActor
+final class VolumeSubmenuTests: XCTestCase {
+    func testTheSubmenuIsFilledEachTimeItOpens() {
+        var level: Int? = nil
+        let parent = NSMenuItem(title: "Volume", action: nil, keyEquivalent: "")
+        let menu = NSMenu()
+        let filler = MenuFiller { [weak parent] menu in
+            menu.removeAllItems()
+            parent?.title = LevelsBoard.volumeTitle(level: level, muted: false)
+            menu.addItem(withTitle: "\(level ?? -1)", action: nil, keyEquivalent: "")
+        }
+        menu.delegate = filler
+        parent.representedObject = filler
+        parent.submenu = menu
+        XCTAssertEqual(parent.title, "Volume")
+
+        level = 35  // the TV answered after the menu was built
+        menu.delegate?.menuNeedsUpdate?(menu)
+        XCTAssertEqual(parent.title, "Volume · 35%")
+        XCTAssertEqual(menu.items.map(\.title), ["35"])
+        level = 40
+        menu.delegate?.menuNeedsUpdate?(menu)
+        XCTAssertEqual(menu.items.map(\.title), ["40"], "filled again, not added to")
+    }
+
+    func testTheFillerLivesAsLongAsItsItem() {
+        let parent = NSMenuItem(title: "Volume", action: nil, keyEquivalent: "")
+        let menu = NSMenu()
+        weak var held: MenuFiller?
+        autoreleasepool {
+            let filler = MenuFiller { _ in }
+            menu.delegate = filler
+            parent.representedObject = filler
+            held = filler
+        }
+        XCTAssertNotNil(held)
+        XCTAssertNotNil(menu.delegate)
+    }
+
+    func testTheTitleSaysTheLevelMutedOrNothing() {
+        XCTAssertEqual(LevelsBoard.volumeTitle(level: nil, muted: false), "Volume")
+        XCTAssertEqual(LevelsBoard.volumeTitle(level: 35, muted: false), "Volume · 35%")
+        XCTAssertEqual(LevelsBoard.volumeTitle(level: 35, muted: true), "Volume · muted")
+    }
+}

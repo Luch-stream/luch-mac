@@ -19,6 +19,59 @@ final class AskPortTests: XCTestCase {
         XCTAssertEqual(Discovery.senderTXT(name: "Mac", id: "m-1", ask: nil), ["v=\(Proto.version)", "id=m-1", "name=Mac"])
     }
 
+    // MARK: - reopening a port that failed
+
+    /// A port that opens and fails at once is not reopened every 30 s forever: later each time, then every half hour.
+    func testAPortThatKeepsFailingIsReopenedLessOftenThenNoMore() {
+        var retry = AskPortRetry()
+        XCTAssertEqual(retry.failed(upFor: 0), 30)
+        XCTAssertEqual(retry.failed(upFor: 1), 60)
+        XCTAssertEqual(retry.failed(upFor: nil), 120)
+        XCTAssertEqual(retry.failed(upFor: 0), 240)
+        XCTAssertEqual(retry.failed(upFor: 0), 480)
+        // Not given up for good: every half hour from then on.
+        XCTAssertEqual(retry.failed(upFor: 0), 1800)
+        XCTAssertEqual(retry.failed(upFor: nil), 1800)
+    }
+
+    /// A port that was up for a while before it failed (the network changed) starts the count again.
+    func testAPortUpForTenMinutesStartsTheCountAgain() {
+        var retry = AskPortRetry()
+        _ = retry.failed(upFor: nil)
+        _ = retry.failed(upFor: 5)
+        XCTAssertEqual(retry.failed(upFor: AskPortRetry.stableSeconds), 30)
+        XCTAssertEqual(retry.failures, 1)
+    }
+
+    // MARK: - the announcement
+
+    /// The registration and its TXT changes are made on Discovery's queue, in the order asked: a change asked right
+    /// after publish, from another thread, is the one announced. (Announced on this Mac alone.)
+    func testAnAskPortSetRightAfterPublishIsAnnounced() {
+        let d = Discovery(announceOn: UInt32(bitPattern: -1))  // kDNSServiceInterfaceIndexLocalOnly
+        d.publish(name: "Luch test \(UUID().uuidString.prefix(6))", id: "test-1")
+        let done = expectation(description: "set")
+        DispatchQueue.global().async {
+            d.setAsk(47804)
+            done.fulfill()
+        }
+        wait(for: [done], timeout: 2)
+        XCTAssertTrue(d.currentTXT.contains("ask=47804"), "\(d.currentTXT)")
+        d.setAsk(nil)
+        XCTAssertFalse(d.currentTXT.contains { $0.hasPrefix("ask=") })
+    }
+
+    /// A Discovery let go takes its registration with it: a reply that comes later finds nothing (no freed object).
+    func testADiscoveryLetGoTakesItsRegistrationWithIt() {
+        for n in 0..<20 {
+            let d = Discovery(announceOn: UInt32(bitPattern: -1))
+            d.publish(name: "Luch test \(n) \(UUID().uuidString.prefix(6))", id: "test-\(n)")
+            d.setAsk(UInt16(47804 + n))
+            if n % 2 == 0 { XCTAssertFalse(d.currentTXT.isEmpty) }
+        }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+    }
+
     func testTheRule() {
         XCTAssertTrue(ReportStartedGate.decide(paired: true, seen: false, earlier: []))
         XCTAssertFalse(ReportStartedGate.decide(paired: false, seen: false, earlier: []))

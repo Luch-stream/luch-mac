@@ -1,9 +1,9 @@
-// The Mac's ask port (PROTOCOL.md 4n): a TLS port, said as `ask=<port>` with `asks=report` (1a: it takes only
-// report_started, so a TV lists this Mac for no screen request) in its `_luchsrc._tcp`, where a paired TV
+// The Mac's ask port (PROTOCOL.md 4n): a TLS port, said as `ask=<port>` in its `_luchsrc._tcp`, where a paired TV
 // says something to this Mac. Both sides show the certificate they paired with; the TV's must be the one pinned under
 // the id its line names. Taken: `report_started` (6d: the TV's person is making a problem report there; answered
-// with nothing, the app offers to add to it). A `screen_request` (4n) is answered `no`: this Mac does not show its
-// screen on a TV's request yet (an older TV that does not read `asks` may still ask). Any other first line is
+// with nothing, the app offers to add to it) and `screen_request` (4n: the TV asks for this Mac's screen; answered by
+// ScreenAsk's rule, the person asked through the `ScreenHost` when the rule says so, a yes started by it). Without a
+// screen host a request is `no`, `unavailable`, and the TXT says `asks=report`. Any other first line is
 // `error unknown`.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
@@ -41,6 +41,43 @@ public final class ReportStartedGate: @unchecked Sendable {
     }
 }
 
+/// When a failed ask port is opened again: 30 s after its first failure, then twice as long each time, then every
+/// half hour once it failed five times in a row. A port that was up for 10 minutes before it failed starts the count
+/// again (the network changed under it); one that opens and fails at once keeps counting, so it is not reopened every
+/// 30 s forever, nor given up for good.
+public struct AskPortRetry: Sendable, Equatable {
+    public static let maxTries = 5
+    public static let firstDelay: TimeInterval = 30
+    public static let laterDelay: TimeInterval = 1800
+    public static let stableSeconds: TimeInterval = 600
+
+    /// Failures in a row.
+    public private(set) var failures = 0
+
+    public init() {}
+
+    /// The port failed to open (`upFor` nil) or failed after `upFor` seconds up: the wait before the next try.
+    public mutating func failed(upFor: TimeInterval?) -> TimeInterval {
+        if let upFor, upFor >= Self.stableSeconds { failures = 0 }
+        failures += 1
+        guard failures <= Self.maxTries else { return Self.laterDelay }
+        return Self.firstDelay * Double(1 << (failures - 1))
+    }
+}
+
+/// What the ask port needs from the app for a TV's request for the screen (PROTOCOL.md 4n). Called on the port's queue.
+public protocol ScreenHost: AnyObject, Sendable {
+    /// This Mac already shows its screen on the TV `tv` (its receiver id).
+    func showing(_ tv: String) -> Bool
+    /// Asks the person whether `name` may show this screen (`always`: with Allow always). `answer` is called once, from
+    /// any thread; the closure returned takes the question away (the TV went, or nobody answered in time) and is
+    /// called at most once, never after `answer`.
+    func ask(tv: String, name: String, always: Bool,
+             answer: @escaping @Sendable (ScreenAsk.Person) -> Void) -> @Sendable () -> Void
+    /// Starts showing this screen on the TV, as Mirror does, and says so while it shows.
+    func start(tv: String, name: String)
+}
+
 /// `@unchecked Sendable`: the listener's callbacks run on `queue`; the counts are touched under `lock`.
 public final class AskPort: @unchecked Sendable {
     /// luchd's port, else any free one.
@@ -67,6 +104,15 @@ public final class AskPort: @unchecked Sendable {
     private let gate: ReportStartedGate
     /// On the port's queue.
     private let onReportStarted: @Sendable (ReportStarted) -> Void
+    /// A TV's request for the screen (4n); nil: answered `unavailable`.
+    private let screen: ScreenHost?
+    /// This Mac's name, in the words a TV shows with a refusal.
+    private let me: String
+    /// How long the person is asked.
+    private let askFor: TimeInterval
+    /// Every TV's questions and Denies, and whether a question is up (one at a time for all TVs; under `lock`).
+    private let history = ScreenAskHistory()
+    private var asking = false
     private let onFailed: @Sendable () -> Void
     /// The log (a test reads it).
     private let say: @Sendable (String) -> Void
@@ -83,11 +129,15 @@ public final class AskPort: @unchecked Sendable {
     /// seconds: not for the main thread. `onFailed`: the listener failed after it was up (the port is gone).
     public init(identity: SecIdentity, pins: URL = supportDirectory(), preferred: UInt16 = AskPort.defaultPort,
                 gate: ReportStartedGate = ReportStartedGate(),
+                screen: ScreenHost? = nil, me: String = "this Mac", askFor: TimeInterval = ScreenAsk.askSeconds,
                 onReportStarted: @escaping @Sendable (ReportStarted) -> Void,
                 onFailed: @escaping @Sendable () -> Void = {},
                 say: @escaping @Sendable (String) -> Void = { log($0) }) throws {
         self.pins = pins
         self.gate = gate
+        self.screen = screen
+        self.me = me
+        self.askFor = askFor
         self.onReportStarted = onReportStarted
         self.onFailed = onFailed
         self.say = say
@@ -119,12 +169,14 @@ public final class AskPort: @unchecked Sendable {
         owner.port = self
         // After it was up: a failure (the interface gone, the port taken away) is told once.
         let failed = self.failedBox
-        let onState: @Sendable (NWListener.State) -> Void = { state in
+        // `say` and `onFailed` are held here, not reached through the port: a port let go meanwhile (its opener saw it
+        // failed and stopped it) still tells its failure, so it is opened again.
+        let onState: @Sendable (NWListener.State) -> Void = { [say, onFailed] state in
             guard case let .failed(e) = state, !failed.value else { return }
             failed.value = true
-            owner.port?.say("ask: the port failed: \(e)")
+            say("ask: the port failed: \(e)")
             owner.port?.listener.cancel()
-            owner.port?.onFailed()
+            onFailed()
         }
         listener.stateUpdateHandler = onState
         // A failure between ready and this handler went to start's handler: look at the state once more.
@@ -188,13 +240,16 @@ public final class AskPort: @unchecked Sendable {
             if open[from] == 0 { open[from] = nil }
             lock.unlock()
         }
-        queue.asyncAfter(deadline: .now() + Self.deadline) { end() }
+        // The handshake and the request within the deadline; a question then waits for the person on its own clock.
+        let inTime = Box(false)
+        queue.asyncAfter(deadline: .now() + Self.deadline) { if !inTime.value { end() } }
         conn.stateUpdateHandler = { [weak self] state in
             switch state {
             case .ready:
                 guard let self, let peer = Self.peerFingerprint(conn) else { return end() }
                 readLine(conn, Data()) { line in
-                    guard let line else { return end() }
+                    guard let line, !ended.value else { return end() }
+                    inTime.value = true
                     self.handle(line, peer: peer, conn: conn, end: end)
                 }
             case .failed, .cancelled:
@@ -280,21 +335,138 @@ public final class AskPort: @unchecked Sendable {
             onReportStarted(ReportStarted(id: id, name: shown,
                                           report: report, app: p.app ?? ""))
         case "screen_request":
-            // 4n: a certificate not pinned under the request's id is not_paired, shown nothing and kept nothing.
-            let answer: [String: Any] = pinned
-                ? ["t": "screen_answer", "answer": "no", "reason": "unavailable",
-                   "detail": "Luch for Mac does not show its screen on a TV's request yet"]
-                : ["t": "screen_answer", "answer": "no", "reason": "not_paired"]
-            send(answer, conn, then: end)
+            screenRequest(line, id: id, pinned: pinned, peer: peer, conn: conn, end: end)
         default:
             send(["t": "error", "code": "unknown", "for": t], conn, then: end)
         }
     }
 
-    private func send(_ m: [String: Any], _ conn: NWConnection, then: @escaping @Sendable () -> Void) {
+    /// Wall-clock seconds: the limits' windows go on while the Mac sleeps.
+    private func now() -> Int { Int(Date().timeIntervalSince1970) }
+
+    /// A TV's screen_request (4n): answered by ScreenAsk's rule; a question goes to the person through the host and
+    /// waits for them, the TV going or the minute, whichever comes first.
+    private func screenRequest(_ line: Data, id: String, pinned: Bool, peer: Fingerprint, conn: NWConnection,
+                               end: @escaping @Sendable () -> Void) {
+        guard let screen else {
+            // This Mac takes no requests for its screen; a stranger still learns only that it is not paired.
+            let answer: [String: Any] = pinned
+                ? ["t": "screen_answer", "answer": "no", "reason": "unavailable",
+                   "detail": "Luch for Mac does not show its screen on a TV's request here"]
+                : ["t": "screen_answer", "answer": "no", "reason": "not_paired"]
+            return send(answer, conn, then: end)
+        }
+        // A certificate not pinned under the request's id: not_paired, nobody asked, nothing kept.
+        guard pinned else {
+            return send(ScreenAsk.answerLine(.no(reason: "not_paired", retryS: nil), detail: nil), conn, then: end)
+        }
+        let said = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any]
+        let pinnedName = (Pins.all(dir: pins)[id]?["name"] as? String).map(Self.cleanName) ?? ""
+        let saidName = Self.cleanName(said?["name"] as? String ?? "")
+        let name = !pinnedName.isEmpty ? pinnedName : !saidName.isEmpty ? saidName : "TV"
+        let (setting, always) = ScreenAskSettings.get(id, dir: pins)
+        let showing = screen.showing(id)
+        let key = hex(peer)
+        lock.lock()
+        let (asked, denied) = history.ages(key, now: now())
+        let decision = ScreenAsk.decide(ScreenAsk.Facts(paired: true, setting: setting, always: always,
+                                                        showing: showing, askingOther: asking, asked: asked,
+                                                        denied: denied))
+        if case .ask = decision {
+            asking = true
+            history.asked(key, now: now())
+        }
+        lock.unlock()
+        say("ask: \(Self.logged(id)) asks for this screen: \(Self.said(decision))")
+        guard case let .ask(offer) = decision else {
+            return send(ScreenAsk.answerLine(decision, detail: detail(decision, tv: name)), conn) { [weak self] in
+                end()
+                if decision == .yes(remembered: true) { self?.screen?.start(tv: id, name: name) }
+            }
+        }
+        // One end for the question, whichever comes first: the person, the TV going, the minute.
+        let settled = Box(false)
+        let takeAway = Box<(@Sendable () -> Void)?>(nil)
+        let release: @Sendable () -> Void = { [weak self] in
+            guard let self else { return }
+            lock.lock()
+            asking = false
+            lock.unlock()
+        }
+        let finish: @Sendable (ScreenAsk.Person?) -> Void = { [weak self] person in
+            guard let self, !settled.value else { return }
+            settled.value = true
+            release()
+            guard let person else {
+                // Withdrawn: the question goes away, nothing is answered.
+                takeAway.value?()
+                say("ask: \(Self.logged(id)) withdrew its request")
+                return end()
+            }
+            if person == .timeout { takeAway.value?() }
+            // Paired again with another key, or forgotten, while the question was up: what was answered was asked
+            // for a pairing that is gone; nothing is kept or shown.
+            guard Pins.fingerprint(id, dir: pins) == peer else {
+                say("ask: \(Self.logged(id)) is no longer paired as it asked")
+                return send(ScreenAsk.answerLine(.no(reason: "not_paired", retryS: nil), detail: nil), conn,
+                            then: end)
+            }
+            let after = ScreenAsk.answered(setting: setting, always: always, person: person)
+            if after.always != always || after.setting != setting {
+                try? ScreenAskSettings.set(id, after.setting, always: after.always, dir: pins)
+            }
+            if after.strike { history.denied(key, now: now()) }
+            say("ask: \(Self.logged(id)): \(person.rawValue)")
+            send(ScreenAsk.answerLine(after.decision, detail: detail(after.decision, tv: name)), conn) { [weak self] in
+                end()
+                if case .yes = after.decision { self?.screen?.start(tv: id, name: name) }
+            }
+        }
+        // The minute runs from the request, whatever becomes of the line.
+        queue.asyncAfter(deadline: .now() + askFor) { finish(.timeout) }
+        send(ScreenAsk.answerLine(decision, detail: nil), conn, final: false) { [weak self] in
+            guard let self else { return }
+            queue.async {
+                guard !settled.value else { return }
+                takeAway.value = screen.ask(tv: id, name: name, always: offer) { [weak self] person in
+                    self?.queue.async { finish(person) }
+                }
+            }
+            // The TV saying anything more, or going, withdraws the request.
+            conn.receive(minimumIncompleteLength: 1, maximumLength: 1024) { [weak self] _, _, _, _ in
+                self?.queue.async { finish(nil) }
+            }
+        }
+    }
+
+    static func said(_ d: ScreenAsk.Decision) -> String {
+        switch d {
+        case .yes: return "yes"
+        case let .no(reason, _): return "no (\(reason))"
+        case .ask: return "asking"
+        }
+    }
+
+    /// Words for the TV's person with a refusal.
+    private func detail(_ d: ScreenAsk.Decision, tv: String) -> String? {
+        guard case let .no(reason, _) = d else { return nil }
+        switch reason {
+        case "not_paired": return "\(tv) is not paired with \(me): show something on it from \(me) once, then ask again"
+        case "never": return "\(me) is set to never show its screen on \(tv)"
+        case "denied": return "Denied on \(me)"
+        case "busy": return "\(me) is answering another request"
+        case "timeout": return "Nobody answered on \(me)"
+        case "dismissed": return "The question was closed on \(me)"
+        default: return nil
+        }
+    }
+
+    private func send(_ m: [String: Any], _ conn: NWConnection, final: Bool = true,
+                      then: @escaping @Sendable () -> Void) {
         var d = (try? JSONSerialization.data(withJSONObject: m, options: [.sortedKeys])) ?? Data()
         d.append(0x0A)
-        conn.send(content: d, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in
+        conn.send(content: d, contentContext: final ? .finalMessage : .defaultMessage, isComplete: true,
+                  completion: .contentProcessed { _ in
             then()
         })
     }

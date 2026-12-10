@@ -49,8 +49,8 @@ extension AppDelegate {
         log("app: the TV is \(wasApplied ? "cool again, back to the chosen settings" : "hot, \(heat.action.label)")")
         state = wasApplied ? "\(receiver.name) is cool again: back to your settings"
             : "\(receiver.name) is hot: \(heat.action.label.lowercased())"
-        if let window = engine.options.window { startMirror(receiver, extend: false, window: window) }
-        else { startMirror(receiver) }
+        if let window = engine.options.window { startMirror(receiver, extend: false, window: window, asked: askedBy) }
+        else { startMirror(receiver, asked: askedBy) }
     }
 
     /// The person stopped or chose again: the next session starts from their settings.

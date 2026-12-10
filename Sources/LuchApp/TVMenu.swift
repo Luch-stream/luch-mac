@@ -53,6 +53,7 @@ extension AppDelegate {
             m.addItem(self.tvVolumeItem(r, level: v?.level.map { Int($0.rounded()) }, muted: v?.muted ?? false))
         }
         guard offer.files else {
+            if let move = moveItem(r) { m.addItem(.separator()); m.addItem(move) }
             speakerVolume()
             return m
         }
@@ -70,6 +71,7 @@ extension AppDelegate {
             })
         }
         guard let s = caster.tvs.session(r.id) else {
+            if let move = moveItem(r) { m.addItem(.separator()); m.addItem(move) }
             speakerVolume()
             return m
         }
@@ -107,6 +109,8 @@ extension AppDelegate {
             m.addItem(speed)
         }
         m.addItem(.run("Stop Showing", symbol: "xmark.circle") { [weak self] in self?.send(["cmd": "stop_cast"], to: r) })
+        // Last among the show's controls (PROTOCOL.md 4p).
+        if let move = moveItem(r) { m.addItem(move) }
 
         // The volume of such a TV is reached through what plays on it.
         m.addItem(.separator())
@@ -118,7 +122,7 @@ extension AppDelegate {
     func tvVolumeItem(_ r: Receiver, level: Int?, muted: Bool) -> NSMenuItem {
         let parent = NSMenuItem(title: "Volume", action: nil, keyEquivalent: "")
         parent.image = NSImage(systemSymbolName: "speaker.wave.2", accessibilityDescription: nil)
-        if let level { parent.title = muted ? "Volume · muted" : "Volume · \(level)%" }
+        parent.title = LevelsBoard.volumeTitle(level: level, muted: muted)
         let menu = NSMenu()
         let row = NSView(frame: NSRect(x: 0, y: 0, width: 220, height: 26))
         let slider = NSSlider(value: Double(level ?? 0), minValue: 0, maxValue: 100, target: nil, action: nil)
