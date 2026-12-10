@@ -103,6 +103,8 @@ public final class FileServer {
     /// `contentFeatures.dlna.org` for what plays (DLNA 7.4.1.3.17): byte seeks work (OP=01), streaming transfer, DLNA
     /// 1.5. Many TVs will not play a link whose server does not say so when asked.
     public static let dlnaStream = "DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000"
+    /// The same for a playlist converted here (PROTOCOL.md 4b): made as it is asked for, so no byte seeks; converted.
+    public static let dlnaMade = "DLNA.ORG_OP=00;DLNA.ORG_CI=1;DLNA.ORG_FLAGS=01700000000000000000000000000000"
     /// The same for a picture: interactive transfer, no seeking.
     public static let dlnaPhoto = "DLNA.ORG_OP=00;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=00D00000000000000000000000000000"
 
@@ -297,7 +299,11 @@ public final class FileServer {
     /// The headers an answer for `e` adds: the entry's own, DLNA's when asked, CORS for a page.
     private static func extraHeaders(_ e: Entry, _ req: Request) -> [(String, String)] {
         var h = e.headers
-        if req.dlnaFeatures { h.append(("contentFeatures.dlna.org", e.mime.hasPrefix("image/") ? dlnaPhoto : dlnaStream)) }
+        if req.dlnaFeatures {
+            let made: Bool
+            if case .made = e.item { made = true } else { made = false }
+            h.append(("contentFeatures.dlna.org", e.mime.hasPrefix("image/") ? dlnaPhoto : made ? dlnaMade : dlnaStream))
+        }
         if let m = req.transferMode { h.append(("transferMode.dlna.org", m)) }
         if req.origin {
             h.append(("Access-Control-Allow-Origin", "*"))

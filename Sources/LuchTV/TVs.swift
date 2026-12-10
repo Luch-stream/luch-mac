@@ -363,6 +363,8 @@ public final class TVs {
         // A local file the TV cannot play as it is goes converted, planned from what such a TV plays (PROTOCOL.md 4b,
         // "Cast, AirPlay and DLNA TVs").
         var converted: String?
+        // As it is, for a DLNA TV that refuses the converted playlist.
+        let orig = msg
         if case var .media(media) = msg, o.sources.isEmpty, let path = CastSession.localMedia(items),
            let convert = CastSession.convert, let welcome = Self.welcome(d),
            let src = convert(path, welcome, nil, server, d.address, me, { true }) {
@@ -377,6 +379,8 @@ public final class TVs {
         var m = try Media(message: msg)
         if kind == "photo" { m.interval = interval }
         m.fmp4 = converted != nil
+        // A DLNA TV is told the playlist under the name its sink gave HLS (x-mpegurl or Apple's).
+        if converted != nil, d.kind == .dlna, let name = DLNA.hlsName(d.sink) { m.mime = name }
         switch d.kind {
         case .dlna: DLNA.prepare(server, m)
         case .cast: CastV2.prepare(server, &m)
@@ -387,7 +391,12 @@ public final class TVs {
         } catch {
             // Not taken: its conversion goes too.
             if let converted { CastSession.unconvert?(server, d.address, converted) }
-            throw error
+            // A DLNA TV that refuses the converted playlist gets the file as it is, once (PROTOCOL.md 4b).
+            guard converted != nil, d.kind == .dlna else { throw error }
+            log("tv: \(d.name) refused the converted playlist (\(error)): the file as it is")
+            let m = try Media(message: orig)
+            DLNA.prepare(server, m)
+            return try start(row: row, device: d, m, kind: kind, files: server, wake: wake)
         }
     }
 

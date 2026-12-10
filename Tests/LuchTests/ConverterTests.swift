@@ -205,6 +205,10 @@ final class ConverterTests: XCTestCase {
         XCTAssertEqual(back.probe.a.first?.codec, Convert.aac)
         XCTAssertEqual(back.probe.v?.codec, avc)
         XCTAssertTrue(pieces.allSatisfy { !$0.isEmpty })
+        // A Cast TV's master playlist names what the pieces hold, as luchd's does.
+        let master = try job.master().get()
+        XCTAssertTrue(master.contains("CODECS=\"avc1.64000C,mp4a.40.2\",RESOLUTION=320x180\nindex.m3u8\n"), master)
+        XCTAssertEqual(job.answer("master.m3u8", head: false).status, 200)
         job.stop()
     }
 
@@ -435,5 +439,27 @@ final class TVConvertTests: XCTestCase {
         let media = CastV2.load(m, session: "s")["media"] as? [String: Any]
         XCTAssertEqual(media?["hlsSegmentFormat"] as? String, "fmp4")
         XCTAssertEqual(media?["hlsVideoSegmentFormat"] as? String, "fmp4")
+        XCTAssertEqual(media?["contentId"] as? String, "http://192.168.1.20:47810/t/master.m3u8",
+                       "by its master playlist, with its codecs")
+    }
+
+    /// A converted playlist goes to a DLNA TV under its sink's own name for HLS, without byte seeks (PROTOCOL.md 4b).
+    func testADlnaTvIsToldTheConvertedPlaylistItsOwnWay() {
+        XCTAssertEqual(DLNA.hlsName(["http-get:*:video/mp4:*", "http-get:*:application/x-mpegURL:*"]),
+                       "application/x-mpegurl")
+        XCTAssertNil(DLNA.hlsName(["rtsp-rtp-udp:*:application/x-mpegurl:*"]))
+        var m = Media()
+        m.url = "http://192.168.1.20:47810/t/index.m3u8"
+        m.mime = "application/x-mpegurl"
+        m.ours = true
+        m.fmp4 = true
+        XCTAssertTrue(DLNA.didl(m).contains("application/x-mpegurl:\(FileServer.dlnaMade)"))
+    }
+
+    /// AVI, FLV, WMV and MPEG program streams are offered as video (PROTOCOL.md 4b).
+    func testOddContainersAreVideo() {
+        XCTAssertEqual(["a.avi", "a.flv", "a.wmv", "a.asf", "a.mpg", "a.vob"].map(Cast.mime),
+                       ["video/x-msvideo", "video/x-flv", "video/x-ms-asf", "video/x-ms-asf", "video/mpeg",
+                        "video/mpeg"])
     }
 }

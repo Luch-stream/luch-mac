@@ -88,6 +88,11 @@ public enum Cast {
         case "mkv": return "video/x-matroska"
         case "webm": return "video/webm"
         case "ts", "m2ts": return "video/mp2t"
+        // Containers few TVs list: offered as video all the same, the plan converts them (PROTOCOL.md 4b).
+        case "avi": return "video/x-msvideo"
+        case "flv": return "video/x-flv"
+        case "wmv", "asf": return "video/x-ms-asf"
+        case "mpg", "mpeg", "vob": return "video/mpeg"
         case "m3u8": return "application/vnd.apple.mpegurl"
         case "mpd": return "application/dash+xml"
         case "mp3": return "audio/mpeg"

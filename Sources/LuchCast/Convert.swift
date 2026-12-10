@@ -341,6 +341,141 @@ public enum Convert {
         s.split(omittingEmptySubsequences: true) { !($0.isASCII && ($0.isLetter || $0.isNumber)) }.contains { $0 == w }
     }
 
+    /// The RFC 6381 names of the tracks in an fMP4 init piece, in its order (`avc1.64001F`, `hvc1.2.4.L153.B0`,
+    /// `av01.0.08M.10`, `mp4a.40.2`, `ac-3`, `ec-3`, `opus`, `flac`, `alac`): a master playlist's CODECS, which a Cast
+    /// receiver reads (PROTOCOL.md 4b). A track of another kind, or a box that does not parse, is left out.
+    /// luch-proto's convert::init_codecs.
+    public static func initCodecs(_ initPiece: Data) -> [String] {
+        var out: [String] = []
+        walk([UInt8](initPiece), &out)
+        return out
+    }
+
+    /// The boxes in `d`, as (type, body).
+    private static func boxes(_ d: ArraySlice<UInt8>) -> [(String, ArraySlice<UInt8>)] {
+        var out: [(String, ArraySlice<UInt8>)] = []
+        var i = d.startIndex
+        while i + 8 <= d.endIndex {
+            var size = Int(d[i]) << 24 | Int(d[i + 1]) << 16 | Int(d[i + 2]) << 8 | Int(d[i + 3])
+            let kind = String(decoding: d[(i + 4)..<(i + 8)], as: UTF8.self)
+            var head = 8
+            if size == 0 {
+                size = d.endIndex - i
+            } else if size == 1 {
+                guard i + 16 <= d.endIndex else { break }
+                size = d[(i + 8)..<(i + 16)].reduce(0) { $0 << 8 | Int($1) }
+                head = 16
+            }
+            guard size >= head, i + size <= d.endIndex else { break }
+            out.append((kind, d[(i + head)..<(i + size)]))
+            i += size
+        }
+        return out
+    }
+
+    private static func walk(_ d: [UInt8], _ out: inout [String]) { walk(d[...], &out) }
+
+    private static func walk(_ d: ArraySlice<UInt8>, _ out: inout [String]) {
+        for (kind, body) in boxes(d) {
+            switch kind {
+            case "moov", "trak", "mdia", "minf", "stbl": walk(body, &out)
+            // Its version and flags, its count, then the sample entries.
+            case "stsd" where body.count > 8:
+                for (entry, e) in boxes(body.dropFirst(8)) {
+                    if let c = entryCodec(entry, e) { out.append(c) }
+                }
+            default: break
+            }
+        }
+    }
+
+    /// A sample entry's name, from its configuration box where the name carries the profile and level.
+    private static func entryCodec(_ kind: String, _ e: ArraySlice<UInt8>) -> String? {
+        // A visual sample entry's fields take 78 bytes before its boxes; a sound one's 28.
+        func child(_ skip: Int, _ want: String) -> [UInt8]? {
+            guard e.count >= skip else { return nil }
+            return boxes(e.dropFirst(skip)).first { $0.0 == want }.map { [UInt8]($0.1) }
+        }
+        func hex2(_ b: UInt8) -> String { String(format: "%02X", b) }
+        switch kind {
+        case "avc1", "avc3":
+            guard let c = child(78, "avcC"), c.count > 3 else { return nil }
+            return "\(kind).\(hex2(c[1]))\(hex2(c[2]))\(hex2(c[3]))"
+        case "hvc1", "hev1":
+            guard let c = child(78, "hvcC"), c.count > 12 else { return nil }
+            let b1 = c[1]
+            let space = ["", "A", "B", "C"][Int(b1 >> 6)]
+            let flags = UInt32(c[2]) << 24 | UInt32(c[3]) << 16 | UInt32(c[4]) << 8 | UInt32(c[5])
+            var compat: UInt32 = 0
+            for bit in 0..<32 where flags & (1 << UInt32(bit)) != 0 { compat |= 1 << UInt32(31 - bit) }
+            let tier = b1 & 0x20 != 0 ? "H" : "L"
+            var s = "\(kind).\(space)\(b1 & 0x1f).\(String(compat, radix: 16, uppercase: true)).\(tier)\(c[12])"
+            var cons = Array(c[6..<12])
+            while cons.last == 0 { cons.removeLast() }
+            for b in cons { s += "." + String(b, radix: 16, uppercase: true) }
+            return s
+        case "av01":
+            guard let c = child(78, "av1C"), c.count > 2 else { return nil }
+            let (b1, b2) = (c[1], c[2])
+            let depth = b2 & 0x40 != 0 ? (b2 & 0x20 != 0 ? 12 : 10) : 8
+            let tier = b2 & 0x80 != 0 ? "H" : "M"
+            return String(format: "av01.%d.%02d%@.%02d", Int(b1 >> 5), Int(b1 & 0x1f), tier, depth)
+        case "mp4a":
+            // Version and flags, then the descriptors: the decoder config (4) has the object type, its specific info
+            // (5) the audio object type in its first 5 bits.
+            guard let esds = child(28, "esds"), esds.count > 4, let (oti, aot) = esdsTypes(esds[4...]) else { return nil }
+            let o = String(oti, radix: 16, uppercase: true)
+            return aot.map { "mp4a.\(o).\($0)" } ?? "mp4a.\(o)"
+        case "ac-3", "ec-3", "Opus", "fLaC", "alac":
+            return kind.lowercased()
+        default:
+            return nil
+        }
+    }
+
+    /// The object type and the audio object type in an ES descriptor's decoder config.
+    private static func esdsTypes(_ d: ArraySlice<UInt8>) -> (UInt8, UInt8?)? {
+        // A descriptor: its tag, its length in up to 4 bytes of 7 bits, its body.
+        func desc(_ d: ArraySlice<UInt8>) -> (UInt8, ArraySlice<UInt8>)? {
+            guard let tag = d.first else { return nil }
+            var len = 0
+            var i = d.startIndex + 1
+            while true {
+                guard i < d.endIndex else { return nil }
+                let b = d[i]
+                len = len << 7 | Int(b & 0x7f)
+                i += 1
+                if b & 0x80 == 0 || i - d.startIndex > 4 { break }
+            }
+            guard i + len <= d.endIndex else { return nil }
+            return (tag, d[i..<(i + len)])
+        }
+        guard let (tag, es) = desc(d), tag == 3, es.count > 2 else { return nil }
+        // ES_ID, then its flags and what they say follows.
+        let flags = es[es.startIndex + 2]
+        var i = es.startIndex + 3
+        if flags & 0x80 != 0 { i += 2 }
+        if flags & 0x40 != 0 {
+            guard i < es.endIndex else { return nil }
+            i += 1 + Int(es[i])
+        }
+        if flags & 0x20 != 0 { i += 2 }
+        guard i < es.endIndex, let (t, dc) = desc(es[i...]), t == 4, let oti = dc.first else { return nil }
+        // The object type, stream type, buffer size, max and average rates: 13 bytes, then the specific info.
+        var aot: UInt8?
+        if dc.count > 13, let (t5, dsi) = desc(dc.dropFirst(13)), t5 == 5, let b = dsi.first { aot = b >> 3 }
+        return (oti, aot)
+    }
+
+    /// A master playlist of one variant, `media` (the media playlist's name, relative), with its CODECS, its
+    /// BANDWIDTH in bits a second and its RESOLUTION when it has a picture. luch-proto's convert::master_playlist.
+    public static func masterPlaylist(media: String, codecs: [String], bandwidth: Int, size: (Int, Int)?) -> String {
+        var inf = "BANDWIDTH=\(bandwidth)"
+        if !codecs.isEmpty { inf += ",CODECS=\"\(codecs.joined(separator: ","))\"" }
+        if let (w, h) = size { inf += ",RESOLUTION=\(w)x\(h)" }
+        return "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-STREAM-INF:\(inf)\n\(media)\n"
+    }
+
     /// What a Google Cast, AirPlay or DLNA TV plays, as a Luch receiver's welcome would say it (PROTOCOL.md 4b, "Cast,
     /// AirPlay and DLNA TVs"), for `plan`: `way` is "cast", "airplay" or "dlna", `model` the model it announces, `sink`
     /// a DLNA renderer's GetProtocolInfo sink. Only what such a TV surely does not play is converted: a model not

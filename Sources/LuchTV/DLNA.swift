@@ -53,7 +53,9 @@ public enum DLNA {
         let mime = m.mimeOrDefault
         let cls = m.photo ? "object.item.imageItem.photo"
             : mime.hasPrefix("audio/") ? "object.item.audioItem.musicTrack" : "object.item.videoItem"
-        let features = m.photo ? FileServer.dlnaPhoto : m.ours ? FileServer.dlnaStream : "*"
+        // A playlist converted here (PROTOCOL.md 4b): no byte seeks in it.
+        let features = m.photo ? FileServer.dlnaPhoto : m.fmp4 ? FileServer.dlnaMade
+            : m.ours ? FileServer.dlnaStream : "*"
         let e = XML.escape
         var item = "<dc:title>\(e(m.title.isEmpty ? "Luch" : m.title))</dc:title><upnp:class>\(cls)</upnp:class>"
             + "<res protocolInfo=\"http-get:*:\(e(mime)):\(features)\">\(e(m.url))</res>"
@@ -86,6 +88,16 @@ public enum DLNA {
         if s.mime.contains("vtt") { return "vtt" }
         if s.url.lowercased().hasSuffix(".ass") { return "ass" }
         return "srt"
+    }
+
+    /// How a DLNA sink names HLS among its `http-get` entries: Apple's name or one of the x-mpegurl ones, in its
+    /// own spelling folded to lower case. luchd's tv::dlna::hls_name.
+    public static func hlsName(_ sink: [String]) -> String? {
+        sink.lazy.compactMap { e -> String? in
+            let f = e.split(separator: ":", omittingEmptySubsequences: false)
+            guard f.count > 2, f[0] == "http-get" else { return nil }
+            return f[2].lowercased()
+        }.first { $0.hasSuffix("mpegurl") }
     }
 
     /// What the file server has to add for a DLNA TV: Samsung asks the video's response for `CaptionInfo.sec`, the

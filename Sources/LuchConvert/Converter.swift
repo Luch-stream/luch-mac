@@ -225,9 +225,34 @@ public enum Converter {
         private let made: Made
         public var starts: [Double] { made.starts }
 
+        /// Its peak rate in bits a second and its picture's size, as a master playlist says them.
+        let bandwidth: Int
+        let size: (Int, Int)?
+
         init(path: String, probed: Probed, plan: Convert.Plan, track: Int, tools: Tools) throws {
             self.plan = plan
+            bandwidth = Job.bandwidth(path: path, probed: probed, plan: plan)
+            size = plan.video.map { ($0.w, $0.h) } ?? probed.probe.v.map { ($0.w, $0.h) }
             made = try Made(path: path, probed: probed, plan: plan, track: track, tools: tools)
+        }
+
+        /// What it is re-encoded at, else the file's own mean rate with room for its peaks (half as much again).
+        /// luchd's conv::bandwidth.
+        static func bandwidth(path: String, probed: Probed, plan: Convert.Plan) -> Int {
+            let sound = max(plan.sound?.kbps ?? 192, 96) * 1000
+            if let v = plan.video { return v.kbps * 1000 + sound }
+            let bytes = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int) ?? 0
+            let dur = probed.probe.dur
+            return dur > 0 && bytes > 0 ? Int(Double(bytes) * 8 / dur * 1.5) : 8_000_000
+        }
+
+        /// The master playlist naming `index.m3u8` with its codecs (read from the init piece, made first if need be),
+        /// its rate and size: what a Cast TV is given (PROTOCOL.md 4b).
+        public func master(wait: TimeInterval = Converter.wait) -> Result<String, CastError> {
+            piece(nil, wait: wait).map {
+                Convert.masterPlaylist(media: "index.m3u8", codecs: Convert.initCodecs($0), bandwidth: bandwidth,
+                                       size: size)
+            }
         }
 
         deinit { made.stop() }
@@ -241,6 +266,15 @@ public enum Converter {
         /// The answer to a request for `path` under the playlist's token.
         func answer(_ path: String, head: Bool) -> (status: Int, mime: String, body: Data) {
             if path == "index.m3u8" { return (200, hlsMime, Data(playlist.utf8)) }
+            if path == "master.m3u8" {
+                if head { return (200, hlsMime, Data()) }
+                switch master() {
+                case .success(let m): return (200, hlsMime, Data(m.utf8))
+                case .failure(let e):
+                    NSLog("[luch] conversion: %@: %@", path, "\(e)")
+                    return (503, "", Data())
+                }
+            }
             let isInit = path == "init.mp4"
             let n = path.hasSuffix(".m4s") ? Int(path.dropLast(4)) : nil
             if !isInit && !(n.map { starts.indices.contains($0) } ?? false) { return (404, "", Data()) }
