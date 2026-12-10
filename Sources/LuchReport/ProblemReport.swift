@@ -255,6 +255,10 @@ public enum ProblemReport {
         let session = lastSession(macLog)
         s += "Last session (from luch-mac.log)\n"
         s += session.isEmpty ? "  none in the log\n" : session.map { "  \($0)\n" }.joined()
+        let received = lastReceived(macLog)
+        if !received.isEmpty {
+            s += "\nLast session shown here (Receive on This Mac)\n" + received.map { "  \($0)\n" }.joined()
+        }
         s += "\nReceivers\n"
         if parts.isEmpty { s += "  none on\n" }
         for (i, p) in parts.enumerated() {
@@ -289,6 +293,21 @@ public enum ProblemReport {
                 let s = String(l)
                 return s.range(of: key).map { String(s[s.index($0.lowerBound, offsetBy: 2)...]) } ?? s
             }
+        }
+    }
+
+    /// The last session this Mac's own receiver showed: its start, the missing picture said (PROTOCOL.md 4, "When
+    /// sound comes and no picture"), when the picture came and its end; only the lines from that start on, so an
+    /// earlier session's words are not taken for this one's.
+    static func lastReceived(_ log: String) -> [String] {
+        let lines = log.split(separator: "\n").map(String.init)
+        guard let from = lines.lastIndex(where: { $0.contains("] viewer: start ") }) else { return [] }
+        let keys = ["] viewer: start ", "] viewer: no picture ", "] viewer: video from ", "] viewer: mirror ended"]
+        return lines[from...].compactMap { l in
+            for key in keys {
+                if let r = l.range(of: key) { return String(l[l.index(r.lowerBound, offsetBy: 2)...]) }
+            }
+            return nil
         }
     }
 

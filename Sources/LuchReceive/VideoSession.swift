@@ -69,8 +69,19 @@ public final class VideoSession: @unchecked Sendable {
     private var droppedCount = 0
     private var decodeMsSum: Double = 0
     private var decodeSamples = 0
+    /// Datagrams that reached the video socket (any kind) and sound packets taken, for the end's line.
     private var datagrams = 0
+    private var soundPackets = 0
     private var completed = 0
+
+    /// The session's start, ms of uptime: the judge of a missing picture counts from it.
+    public let startedAt = uptimeMs()
+    /// Sound and no picture (PROTOCOL.md 4, "When sound comes and no picture"): whether to say so, and why.
+    public let noPicture: NoPicture
+    /// False for a sound-only session: no picture is to come, nothing is said of it.
+    public var judgesPicture = true
+    /// The sender's latest `sender_stats` (its fps and capture as it sent them), for the log's line.
+    private var latestStats: (fps: Any?, capture: Any?)?
 
     public init(
         width: Int, height: Int, fps: Int, codec: AnnexB.Codec, sink: VideoSink, seal: MediaSeal? = nil,
@@ -84,6 +95,7 @@ public final class VideoSession: @unchecked Sendable {
         self.fps = fps
         self.codec = codec
         self.sink = sink
+        self.noPicture = NoPicture(start: startedAt)
         let video = try VideoSession.openSocket()
         // DSCP EF and the voice service type (Wi-Fi's voice queue) for what goes back on it: the receiver's input.
         NetClass.mark(video.fd, dscp: 46)
@@ -169,7 +181,41 @@ public final class VideoSession: @unchecked Sendable {
     /// The session's sound, for its sink: the socket, from the sender only, opened with the session's key. Handed
     /// over once; the sink's `AudioInput` then closes it.
     public func audioInput() -> AudioInput? {
-        takeAudioFD().map { AudioInput(fd: $0, seal: seal, peer: peerText) }
+        takeAudioFD().map {
+            let input = AudioInput(fd: $0, seal: seal, peer: peerText)
+            input.onPacket = { [weak self] in self?.heardSound() }
+            return input
+        }
+    }
+
+    /// A sound packet came: counted, and the first one tells the judge.
+    private func heardSound() {
+        let first = lock.withLock {
+            soundPackets += 1
+            return soundPackets == 1
+        }
+        if first { noPicture.audio(uptimeMs()) }
+    }
+
+    /// The sender's `sender_stats`: its fps and capture go to the judge.
+    public func senderStats(_ message: [String: Any]) {
+        let fps = message["fps"] as? NSNumber
+        lock.withLock { latestStats = (message["fps"], message["capture"]) }
+        noPicture.senderStats(fps: fps?.doubleValue, capture: message["capture"] as? String)
+    }
+
+    /// The video datagrams and sound packets so far.
+    public var counts: (datagrams: Int, sound: Int) { lock.withLock { (datagrams, soundPackets) } }
+
+    /// The frames that came whole and went to the decoder.
+    public var framesTotal: Int { lock.withLock { completed } }
+
+    /// The log's line for a verdict of the judge (PROTOCOL.md 4), as luch-android writes it.
+    public func noPictureLine(_ why: NoPicture.Why, now: Int64) -> String {
+        let (c, stats) = lock.withLock { ((datagrams, soundPackets), latestStats) }
+        return NoPicture.line(
+            why, seconds: (now - startedAt) / 1000, sound: c.1, datagrams: c.0,
+            stats: stats.map { (NoPicture.wireText($0.fps), $0.capture.map(NoPicture.wireText)) })
     }
 
     private func takeAudioFD() -> Int32? {
@@ -241,8 +287,29 @@ public final class VideoSession: @unchecked Sendable {
                 if !running { break }
                 continue
             }
+            if lock.withLock({ () -> Bool in
+                datagrams += 1
+                return datagrams == 1
+            }) {
+                firstVideo(from)
+            }
             handle(datagram, count: n)
         }
+    }
+
+    /// The first video datagram: the log says how long after the start, and late when no picture was said.
+    private func firstVideo(_ from: sockaddr_in) {
+        let now = uptimeMs()
+        let late = noPicture.video(now)
+        var a = from.sin_addr
+        var text = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+        inet_ntop(AF_INET, &a, &text, socklen_t(INET_ADDRSTRLEN))
+        let address = String(decoding: text.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        log(
+            "viewer: "
+                + NoPicture.videoLine(
+                    address: address, port: Int(UInt16(bigEndian: from.sin_port)),
+                    ms: now - startedAt, late: late != nil))
     }
 
     private func handle(_ bytes: [UInt8], count: Int) {
@@ -362,12 +429,17 @@ public final class VideoSession: @unchecked Sendable {
             return
         }
         decoder.decode(sampleBuffer, format: format)
-        completed += 1
         needKeyframe = false
         lock.lock()
+        completed += 1
         framesIn += 1
         lock.unlock()
     }
+}
+
+/// Milliseconds of uptime: the clock of a session's start and of the judge of a missing picture.
+public func uptimeMs() -> Int64 {
+    Int64(DispatchTime.now().uptimeNanoseconds / 1_000_000)
 }
 
 extension Array where Element == UInt8 {

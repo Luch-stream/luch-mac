@@ -70,6 +70,12 @@ extension AppDelegate {
             showing.indentationLevel = 1
             showing.toolTip = receiving.statsLine
             items.append(showing)
+            // Sound and no picture (PROTOCOL.md 4): what the window says, here too.
+            if !receiving.noPictureText.isEmpty {
+                let why = NSMenuItem.label(receiving.noPictureText)
+                why.indentationLevel = 1
+                items.append(why)
+            }
             let stop = NSMenuItem.run("Stop Showing \(sender)", symbol: "stop.circle") { [weak self] in
                 self?.receiving.endSession()
             }
@@ -147,6 +153,7 @@ extension AppDelegate {
         var out: [String: Any] = ["ok": true, "receiving": receiving.isOn, "name": receiving.name]
         if let sender = receiving.sender { out["showing"] = sender }
         if !receiving.statsLine.isEmpty { out["stats"] = receiving.statsLine }
+        if !receiving.noPictureText.isEmpty { out["no_picture"] = receiving.noPictureText }
         return out
     }
 }

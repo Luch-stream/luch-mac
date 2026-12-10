@@ -437,6 +437,48 @@ final class ReceiverPairingTests: XCTestCase {
         XCTAssertEqual(e["for"] as? String, "photo", "nothing said about sender_stats first")
     }
 
+    /// PROTOCOL.md 4, "When sound comes and no picture": the sender's stats and no video datagram for 5 s are said,
+    /// with the reason (here its fps 0), once; the first video datagram takes the words down; a new start clears them.
+    func testSoundAndNoPictureIsSaidThenGoesWhenThePictureComes() throws {
+        let r = try openReceiver()
+        defer { r.stop() }
+        let said = Slot<[String]>([])
+        r.onNoPicture = { why, sender in said.value.append(why.map { "\($0.wire) \(sender)" } ?? "-") }
+        let c = try sender(r, id: "computer-a", name: "Laptop")
+        defer { c.closeChannel("test") }
+        c.send(start)
+        let ready = try XCTUnwrap(offMain { c.waitForAny(["ready", "error"], timeout: 5) })
+        let videoPort = try XCTUnwrap((ready["video_port"] as? NSNumber)?.uint16Value)
+        XCTAssertEqual(said.value, ["-"], "the start takes down an earlier session's words")
+        let began = Date()
+        while Date().timeIntervalSince(began) < 6.5, !said.value.contains("not_made Laptop") {
+            c.send(["t": "sender_stats", "fps": 0, "mbps": 0])
+            _ = offMain { c.waitForAny(["never"], timeout: 0.5) }
+        }
+        XCTAssertEqual(said.value, ["-", "not_made Laptop"], "said once, after 5 s")
+        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(began), 4.5)
+
+        let udp = socket(AF_INET, SOCK_DGRAM, 0)
+        defer { close(udp) }
+        var to = sockaddr_in()
+        to.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        to.sin_family = sa_family_t(AF_INET)
+        to.sin_addr.s_addr = inet_addr("127.0.0.1")
+        to.sin_port = videoPort.bigEndian
+        let d = [UInt8](repeating: 0, count: 40)
+        withUnsafePointer(to: &to) { p in
+            p.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                _ = sendto(udp, d, d.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        let came = Date()
+        while Date().timeIntervalSince(came) < 2.5, said.value.last != "-" {
+            c.send(["t": "sender_stats", "fps": 0])
+            _ = offMain { c.waitForAny(["never"], timeout: 0.3) }
+        }
+        XCTAssertEqual(said.value, ["-", "not_made Laptop", "-"], "the picture came: the words go")
+    }
+
     /// PROTOCOL.md 4: media is taken only from the address of the control connection.
     func testMediaFromAnotherAddressIsDropped() throws {
         let udp = socket(AF_INET, SOCK_DGRAM, 0)

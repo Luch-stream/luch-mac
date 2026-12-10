@@ -107,4 +107,37 @@ public final class NoPicture: @unchecked Sendable {
 
     /// The verdict last returned by `changed`, nil for none: for a problem report.
     public var told: Why? { locked { lastTold } }
+
+    // MARK: - the log's lines (PROTOCOL.md 4), as luch-android writes them
+
+    /// `no picture 5 s after the start: <why>; sound packets N, video datagrams M, sender says fps F[, capture C]`, or
+    /// `, no sender_stats` when the sender sent none. `stats`: its latest fps and capture as it sent them.
+    public static func line(_ why: Why, seconds: Int64, sound: Int, datagrams: Int,
+                            stats: (fps: String, capture: String?)?) -> String {
+        var s = "no picture \(seconds) s after the start: \(why.wire); sound packets \(sound), video datagrams \(datagrams)"
+        if let stats {
+            s += ", sender says fps \(stats.fps)" + (stats.capture.map { ", capture \($0)" } ?? "")
+        } else {
+            s += ", no sender_stats"
+        }
+        return s
+    }
+
+    /// `video from <addr>:<port>, <ms> ms after the start[: the picture came late, after the TV said it had none]`.
+    public static func videoLine(address: String, port: Int, ms: Int64, late: Bool) -> String {
+        "video from \(address):\(port), \(ms) ms after the start"
+            + (late ? ": the picture came late, after the TV said it had none" : "")
+    }
+
+    /// A JSON value from a message as the log shows it: a whole number without its point, absent as null.
+    public static func wireText(_ v: Any?) -> String {
+        switch v {
+        case nil, is NSNull: return "null"
+        case let n as NSNumber:
+            let d = n.doubleValue
+            return d == d.rounded() && abs(d) < 1e15 ? String(Int64(d)) : "\(d)"
+        case let s as String: return s
+        default: return "\(v!)"
+        }
+    }
 }

@@ -29,6 +29,9 @@ public final class AudioInput: @unchecked Sendable {
     private let peer: in_addr_t
     private let lock = NSLock()
     private var closed = false
+    /// Called for each sound packet from the sender, before it is put together or opened (the session counts them).
+    /// Set once, before the first read.
+    public var onPacket: (@Sendable () -> Void)?
     /// Frames being put together, by number: the header of a shard (the seal's associated data) and the shards.
     private var partial: [UInt32: (header: [UInt8], shards: [UInt16: [UInt8]])] = [:]
 
@@ -110,6 +113,7 @@ public final class AudioInput: @unchecked Sendable {
     /// One datagram; the frame it completes, if it does.
     func take(_ datagram: [UInt8], count n: Int) -> AudioFrame? {
         guard n > Proto.headerSize, datagram[0] == MediaKind.audio.rawValue else { return nil }
+        onPacket?()
         let shard = datagram.be16(2)
         let shards = Int(datagram.be16(4))
         let seq = datagram.be32(8)
