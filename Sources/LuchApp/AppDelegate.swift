@@ -267,11 +267,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
     let receiving = MacReceiver()
     /// Updating the app by itself (Updates.swift).
     let updates = AppUpdates()
-    /// Where a paired TV says it started a problem report (PROTOCOL.md 4n, 6d; AppDelegate+Report.swift).
+    /// Where a paired TV asks for this screen or says it started a problem report (PROTOCOL.md 4n, 6d;
+    /// AppDelegate+Report.swift, AppDelegate+ScreenAsk.swift).
     var askPort: AskPort?
     /// When the ask port was announced, and how its failures are retried. On the main thread.
     var askPortUp: Date?
     var askRetry = AskPortRetry()
+    /// The TV showing this screen because it asked (4n), while it does.
+    var askedBy: (id: String, name: String)?
+    /// The questions up, by key (AppDelegate+ScreenAsk.swift).
+    var screenQuestions: [String: ScreenQuestion] = [:]
 
     /// Whether this Mac shows or plays something anywhere, or shows another sender's screen: an update waits for it.
     /// On the main thread.
@@ -494,6 +499,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                 statsItem = stats
                 menu.addItem(stats)
             }
+            askedStatusItems().forEach(menu.addItem)
             menu.addItem(.run("Stop Mirroring", symbol: "stop.circle") { [weak self] in self?.stopMirror() })
         }
         addTVMirrorStatus(to: menu)
@@ -1124,6 +1130,7 @@ extension AppDelegate {
         m.addItem(.run("Turn Off the TV", symbol: "power") { [weak self] in self?.send(["cmd": "sleep"], to: r) })
         m.addItem(.separator())
         pairPrompt.menuItems(for: r) { [weak self] in self?.send(["cmd": "connect"], to: r) }.forEach(m.addItem)
+        if let ask = screenAskItem(r) { m.addItem(ask) }
         return m
     }
 
