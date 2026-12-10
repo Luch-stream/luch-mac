@@ -284,7 +284,7 @@ final class ConverterTests: XCTestCase {
         defer { server.stop() }
         let welcome = JSONValue.values(tv())
         let src = try XCTUnwrap(Converter.convert(path: media("clip-dts.mkv"), welcome: welcome, failed: nil,
-                                                  server: server, client: "127.0.0.1", me: "127.0.0.1") { true })
+                                                  server: server, client: "127.0.0.1", me: "127.0.0.1") { true }).src
         XCTAssertFalse(try get(src.url!).isEmpty)
         XCTAssertNil(Converter.convert(path: media("clip-dts.mkv"), welcome: welcome, failed: nil, server: server,
                                        client: "127.0.0.1", me: "127.0.0.1") { false })
@@ -360,13 +360,59 @@ final class ConverterTests: XCTestCase {
         XCTAssertTrue(both[0].hasPrefix("WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:900000,LOCAL:00:00:00.000\n\n"), both[0])
         XCTAssertTrue(both[0].contains("\nHello <i>world</i> &amp; friends\n"), both[0])
         XCTAssertTrue(both[1].contains("\nПривет, мир\nвторая строка\n"), both[1])
-        XCTAssertThrowsError(try Converter.vtts(media("clip-subs.mkv"), index: [4]), "PGS is pictures")
+        XCTAssertThrowsError(try Converter.vtts(media("clip-subs.mkv"), index: [0]), "the picture is none")
         let mp4 = try Converter.vtts(media("clip-subs.mp4"), index: [2])
         XCTAssertTrue(String(decoding: mp4[0], as: UTF8.self).contains("\nHello world &amp; friends\n"))
         let odd = String(decoding: try Converter.vtts(media("clip-subs-odd.mkv"), index: [0])[0], as: UTF8.self)
         XCTAssertTrue(odd.hasSuffix("00:00:01.000 --> 00:00:02.000\na &lt; b and c &gt; d x y\n\u{FFFD}\n\n"), odd)
         var stop: Int32 = 1
         XCTAssertThrowsError(try Converter.vtts(media("clip-subs.mkv"), index: [2], stop: &stop), "stopped")
+    }
+
+    /// A picture subtitle track comes out as a Matroska file of it alone, in the same pass as the text ones: its marks
+    /// as the film's, with an index (Cues) (luchd's a_picture_track_comes_out_as_matroska).
+    func testAPictureTrackComesOutAsMatroska() throws {
+        try XCTSkipUnless(Converter.available, "a build without FFmpeg converts nothing")
+        let both = try Converter.vtts(media("clip-subs.mkv"), index: [2, 4])
+        XCTAssertEqual(both[0], try Converter.vtts(media("clip-subs.mkv"), index: [2])[0])
+        let mks = both[1]
+        XCTAssertEqual(Array(mks.prefix(4)), [0x1a, 0x45, 0xdf, 0xa3], "EBML")
+        XCTAssertNotNil(mks.range(of: Data([0x1c, 0x53, 0xbb, 0x6b])), "Cues")
+        let file = NSTemporaryDirectory() + "luch-pics-\(getpid()).mks"
+        try mks.write(to: URL(fileURLWithPath: file))
+        defer { try? FileManager.default.removeItem(atPath: file) }
+        let p = try Converter.probe(file).probe
+        XCTAssertEqual(p.s, [Convert.SubTrack(codec: "application/pgs", lang: "eng", title: "Signs", isDefault: true,
+                                              forced: true)])
+        XCTAssertNil(p.v)
+        let film = try Converter.probe(media("clip-subs.mkv")).probe.dur
+        XCTAssertTrue(p.dur > 1 && p.dur <= film + 0.5, "\(p.dur) of \(film)")
+    }
+
+    /// To a receiver that shows picture subtitles (sub_types), each picture track goes beside the conversion as
+    /// p<k>.mks, named in media's subs with its marks; nothing burnt in (luchd's
+    /// picture_tracks_are_served_beside_the_film).
+    func testPictureTracksAreServedBesideTheFilm() throws {
+        try XCTSkipUnless(Converter.available, "a build without FFmpeg converts nothing")
+        let welcome = JSONValue.values(tv(["sub_types": ["application/pgs"]]))
+        guard let (job, probed) = try Converter.prepare(path: media("clip-subs.mkv"), welcome: welcome) else {
+            return XCTFail("converted: its container")
+        }
+        defer { job.stop() }
+        XCTAssertEqual(job.plan.way, .remux, "\(job.plan.why)")
+        XCTAssertEqual(job.plan.subs, [0, 1])
+        XCTAssertEqual(job.plan.pics, [2])
+        XCTAssertNil(job.plan.burn)
+        XCTAssertEqual(job.entry, "subs.m3u8")
+        let got = job.answer("p2.mks", head: false)
+        XCTAssertEqual(got.status, 200)
+        XCTAssertEqual(got.mime, "video/x-matroska")
+        XCTAssertEqual(got.body, try Converter.vtts(media("clip-subs.mkv"), index: [4])[0])
+        XCTAssertEqual(job.answer("p2.mks", head: true).body, Data())
+        for p in ["p0.mks", "p3.mks", "p02.mks", "p2.mkv"] { XCTAssertEqual(job.answer(p, head: false).status, 404, p) }
+        XCTAssertEqual(Converter.picSubs(url: { "http://h/t/\($0)" }, probed: probed, plan: job.plan),
+                       [MediaSubtitle(id: "p2", url: "http://h/t/p2.mks", mime: "application/pgs", lang: "eng",
+                                      label: "Signs", default: true, forced: true)])
     }
 
     /// A converted film's text tracks are renditions of its master playlist (and of subs.m3u8, a Luch receiver's),

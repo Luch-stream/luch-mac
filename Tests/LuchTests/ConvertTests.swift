@@ -84,6 +84,41 @@ final class ConvertTests: XCTestCase {
         XCTAssertNil(Convert.plan(welcome: tv4k(), probe: p, encoders: enc).burn)
     }
 
+    /// A receiver whose welcome lists picture subtitle formats (sub_types) gets those tracks beside the film, nothing
+    /// burnt in; a format it does not list is burnt in when forced, as for a TV that lists none (luch-proto's
+    /// picture_tracks_go_beside_the_film_to_a_receiver_that_shows_them).
+    func testPictureTracksGoBesideTheFilmToAReceiverThatShowsThem() {
+        var p = probe("video/x-msvideo", avc, 1920, 1080, Convert.ac3)
+        p.s = [sub("application/x-subrip", "eng", true, false), sub("application/pgs", "eng", false, true),
+               sub("application/pgs", "rus", false, false), sub("application/x-ffmpeg-eia_608", "", false, false)]
+        var tv = tv4k()
+        tv["sub_types"] = .array(["application/pgs", "application/vobsub", "application/dvbsubs"].map(JSONValue.string))
+        let plan = Convert.plan(welcome: tv, probe: p, encoders: enc)
+        XCTAssertEqual(plan.way, .remux, "\(plan.why)")
+        XCTAssertNil(plan.video)
+        XCTAssertNil(plan.burn)
+        XCTAssertEqual(plan.subs, [0])
+        XCTAssertEqual(plan.pics, [1, 2])
+        XCTAssertFalse(plan.why.contains { $0.contains("burnt in") }, "\(plan.why)")
+        let burnt = Convert.plan(welcome: tv4k(), probe: p, encoders: enc)
+        XCTAssertEqual(burnt.way, .video)
+        XCTAssertEqual(burnt.burn, 1)
+        XCTAssertEqual(burnt.pics, [])
+        p.s[1].codec = "application/dvbsubs"
+        tv["sub_types"] = .array([.string("application/pgs")])
+        let mixed = Convert.plan(welcome: tv, probe: p, encoders: enc)
+        XCTAssertEqual(mixed.burn, 1)
+        XCTAssertEqual(mixed.pics, [2])
+        p.container = "video/x-matroska"
+        let direct = Convert.plan(welcome: tv, probe: p, encoders: enc)
+        XCTAssertEqual(direct.way, .direct)
+        XCTAssertEqual(direct.pics, [])
+        XCTAssertNil(direct.burn)
+        p.container = "video/x-msvideo"
+        p.v = nil
+        XCTAssertEqual(Convert.plan(welcome: tv, probe: p, encoders: enc).pics, [])
+    }
+
     func testPlaysAsItIs() {
         let p = Convert.plan(welcome: tv4k(), probe: probe("video/x-matroska", hevc, 3840, 2160, Convert.ac3),
                              encoders: enc)

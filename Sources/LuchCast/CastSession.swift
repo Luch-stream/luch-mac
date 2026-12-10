@@ -22,7 +22,10 @@ public final class CastSession: @unchecked Sendable {
     nonisolated(unsafe) public static var convert: (@Sendable (_ path: String, _ welcome: [String: JSONValue],
                                                                _ failed: String?, _ server: FileServer, _ client: String,
                                                                _ me: String, _ still: @escaping @Sendable () -> Bool)
-                                                               -> MediaSource?)?
+                                                               -> Converted?)?
+    /// A conversion as the receiver is sent it: its `src`, and the picture subtitle files beside it that go after the
+    /// media's own `subs` (PROTOCOL.md 4b).
+    public typealias Converted = (src: MediaSource, subs: [MediaSubtitle])
     /// Ends a conversion shared on a server for the receiver at an address: the one whose playlist is at `url`
     /// (only it: a newer one goes on), or with nil whichever it has. Set with `convert`.
     nonisolated(unsafe) public static var unconvert: (@Sendable (_ server: FileServer, _ client: String, _ url: String?)
@@ -477,9 +480,10 @@ public final class CastSession: @unchecked Sendable {
         let began = Date()
         // A link of a type the receiver plays goes as it is; a cannot_decode converts it then (Retry).
         let asIs = local == nil && Self.playsAsIs(m, welcome: welcomeJSON)
-        let src = asIs ? nil : convert(path, welcomeJSON, nil, server, receiver.address, ctl.localAddress) { [weak self] in
+        let made = asIs ? nil : convert(path, welcomeJSON, nil, server, receiver.address, ctl.localAddress) { [weak self] in
             self?.lock.withLock { self?.retries == number } ?? false
         }
+        let src = made?.src
         // Another cast or show came while this one was converted: it is not sent (nor ends the newer conversion).
         let current = lock.withLock { () -> Bool in
             guard retries == number else { return false }
@@ -495,6 +499,7 @@ public final class CastSession: @unchecked Sendable {
         if let src {
             m.src = [src]
             m.via = "sender"
+            Self.addSubs(&m, made?.subs ?? [])
             if options.moved { Convert.startedLater(&m, took: Date().timeIntervalSince(began)) }
             msg = .media(m)
         } else {
@@ -571,9 +576,10 @@ public final class CastSession: @unchecked Sendable {
             return r
         }) else { return nil }
         let failed = codec ?? refused?.format?.codec ?? ""
-        guard let src = convert(r.path, welcomeJSON, failed, r.server, receiver.address, ctl.localAddress, { [weak self] in
+        guard let made = convert(r.path, welcomeJSON, failed, r.server, receiver.address, ctl.localAddress, { [weak self] in
             self?.lock.withLock { self?.retry?.number == number } ?? false
         }) else { return nil }
+        let src = made.src
         // Still the last after sharing too; else this conversion alone ends and a newer cast's own goes on.
         guard let url = src.url, lock.withLock({ () -> Bool in
             guard retry?.number == number else { return false }
@@ -586,8 +592,14 @@ public final class CastSession: @unchecked Sendable {
         var m = r.media
         m.src = [src]
         m.via = "sender"
+        Self.addSubs(&m, made.subs)
         if let pos, pos > 0 { m.start = pos }
         return .media(m)
+    }
+
+    /// A conversion's picture subtitle files after the media's own `subs` (PROTOCOL.md 4b).
+    static func addSubs(_ m: inout MediaPayload, _ subs: [MediaSubtitle]) {
+        if !subs.isEmpty { m.subs = (m.subs ?? []) + subs }
     }
 
     /// This side's address as the receiver sees it: what links to this sender's file server carry.

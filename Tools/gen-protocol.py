@@ -128,7 +128,8 @@ EXTRA_FIELDS = {
 # Nested structures the protocol spells out. Each becomes a struct with the same dictionary/Codable shape.
 STRUCTS = {
     "MediaSource": [("url", "String"), ("mime", "String"), ("w", "Int"), ("h", "Int"), ("codec", "String")],
-    "MediaSubtitle": [("id", "String"), ("url", "String"), ("mime", "String"), ("lang", "String"), ("label", "String")],
+    "MediaSubtitle": [("id", "String"), ("url", "String"), ("mime", "String"), ("lang", "String"), ("label", "String"),
+                      ("default", "Bool"), ("forced", "Bool")],
     "MediaTrack": [("id", "String"), ("lang", "String"), ("label", "String")],
     "MediaTracks": [("audio", "[MediaTrack]"), ("sub", "[MediaTrack]")],
     "MediaSel": [("audio", "String"), ("sub", "String")],
@@ -553,12 +554,12 @@ def emit_structs(schema_structs):
         out.append(f"/// A nested structure of the protocol: `{name}`.")
         out.append(f"public struct {name}: Codable, Sendable, Equatable {{")
         for f, t in fields:
-            out.append(f"    public var {f}: {t}?")
+            out.append(f"    public var {nm(f)}: {t}?")
         out.append("    public var extra: [String: JSONValue] = [:]")
-        args = ", ".join(f"{f}: {t}? = nil" for f, t in fields)
+        args = ", ".join(f"{nm(f)}: {t}? = nil" for f, t in fields)
         out.append(f"    public init({args}) {{")
         for f, _ in fields:
-            out.append(f"        self.{f} = {f}")
+            out.append(f"        self.{f} = {nm(f)}")
         out.append("    }")
         known = ", ".join(f'"{f}"' for f, _ in fields)
         out.append(f"    private static let known: Set<String> = [{known}]")
@@ -566,22 +567,22 @@ def emit_structs(schema_structs):
         out.append("        var d = extra")
         for f, t in fields:
             if t == "String":
-                out.append(f'        if let v = {f} {{ d["{f}"] = .string(v) }}')
+                out.append(f'        if let v = self.{f} {{ d["{f}"] = .string(v) }}')
             elif t == "Int":
-                out.append(f'        if let v = {f} {{ d["{f}"] = .int(v) }}')
+                out.append(f'        if let v = self.{f} {{ d["{f}"] = .int(v) }}')
             elif t == "Bool":
-                out.append(f'        if let v = {f} {{ d["{f}"] = .bool(v) }}')
+                out.append(f'        if let v = self.{f} {{ d["{f}"] = .bool(v) }}')
             elif t == "Double":
-                out.append(f'        if let v = {f} {{ d["{f}"] = .double(v) }}')
+                out.append(f'        if let v = self.{f} {{ d["{f}"] = .double(v) }}')
             elif t.startswith("[") and t.endswith("]"):
                 inner = t[1:-1]
                 scalar = {"String": ".string", "Int": ".int", "Double": ".double"}.get(inner)
                 if scalar:
-                    out.append(f'        if let v = {f} {{ d["{f}"] = .array(v.map {{ {scalar}($0) }}) }}')
+                    out.append(f'        if let v = self.{f} {{ d["{f}"] = .array(v.map {{ {scalar}($0) }}) }}')
                 else:
-                    out.append(f'        if let v = {f} {{ d["{f}"] = .array(v.map {{ .object($0.dictionary) }}) }}')
+                    out.append(f'        if let v = self.{f} {{ d["{f}"] = .array(v.map {{ .object($0.dictionary) }}) }}')
             else:
-                out.append(f'        if let v = {f} {{ d["{f}"] = .object(v.dictionary) }}')
+                out.append(f'        if let v = self.{f} {{ d["{f}"] = .object(v.dictionary) }}')
         out.append("        return d")
         out.append("    }")
         out.append("    public init(from decoder: Decoder) throws {")

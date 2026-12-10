@@ -299,6 +299,20 @@ public enum Converter {
         return s
     }
 
+    /// The picture subtitle tracks sent beside a conversion, as media's `subs` names them (PROTOCOL.md 4b): `p<k>.mks`
+    /// at `url` of its name, the track's format, language and name as a rendition's, the one shown first `default`,
+    /// and the file's forced mark. luchd's conv::pic_subs.
+    public static func picSubs(url: (String) -> String, probed: Probed, plan: Convert.Plan) -> [MediaSubtitle] {
+        let shown = Convert.shownSub(probed.probe)
+        return plan.pics.compactMap { k in
+            guard probed.probe.s.indices.contains(k) else { return nil }
+            let s = probed.probe.s[k]
+            return MediaSubtitle(id: "p\(k)", url: url("p\(k).mks"), mime: s.codec, lang: s.lang,
+                                 label: Convert.subName(title: s.title, lang: s.lang, n: k + 1),
+                                 default: shown == k, forced: s.forced)
+        }
+    }
+
     // MARK: - serving
 
     nonisolated(unsafe) private static var jobs: [String: (job: Job, client: String)] = [:]
@@ -347,7 +361,7 @@ public enum Converter {
     /// Converts `path` for the receiver of `welcome` if it cannot play it as it is: the `src` to send (via the
     /// sender), or nil when the file goes as it is. The hook LuchApp gives CastSession.convert.
     public static func convert(path: String, welcome: [String: JSONValue], failed: String?, server: FileServer,
-                               client: String, me: String, still: @Sendable () -> Bool) -> MediaSource? {
+                               client: String, me: String, still: @Sendable () -> Bool) -> CastSession.Converted? {
         guard available else { return nil }
         do {
             guard let (job, probed) = try prepare(path: path, welcome: welcome, failed: failed) else { return nil }
@@ -360,7 +374,8 @@ public enum Converter {
             NSLog("[luch] %@: converted (%@: %@)", (path as NSString).lastPathComponent, job.plan.way.rawValue,
                   job.plan.why.joined(separator: ", "))
             // The master playlist when the film's subtitles go beside it (its renditions), else the media playlist.
-            return source(url: server.url(host: me, token: t, name: job.entry), probed: probed, plan: job.plan)
+            return (source(url: server.url(host: me, token: t, name: job.entry), probed: probed, plan: job.plan),
+                    picSubs(url: { server.url(host: me, token: t, name: $0) }, probed: probed, plan: job.plan))
         } catch {
             NSLog("[luch] %@: not converted: %@", path, "\(error)")
             return nil
@@ -395,6 +410,9 @@ public enum Converter {
             /// Those offered (the plan's `subs`), and the one shown first.
             let offered: [Int]
             let shown: Int?
+            /// The picture tracks sent beside (the plan's `pics`): each a Matroska file of it alone, read in the same
+            /// pass.
+            let pics: [Int]
             let dur: Double
             /// What the last read gave (one that failed is read again when next asked for), and whether one runs.
             private var made: Result<[Int: Data], CastError>?
@@ -402,8 +420,9 @@ public enum Converter {
             private let cond = NSCondition()
             /// Set when the conversion ends: the read stops.
             private let stop = UnsafeMutablePointer<Int32>.allocate(capacity: 1)
-            init(path: String, probed: Probed, offered: [Int], dur: Double) {
-                (self.path, subs, streams, self.offered) = (path, probed.probe.s, probed.subStreams, offered)
+            init(path: String, probed: Probed, offered: [Int], pics: [Int], dur: Double) {
+                (self.path, subs, streams, self.offered, self.pics) =
+                    (path, probed.probe.s, probed.subStreams, offered, pics)
                 shown = Convert.shownSub(probed.probe)
                 self.dur = dur
                 stop.initialize(to: 0)
@@ -422,7 +441,7 @@ public enum Converter {
                 reading = true
                 made = nil
                 cond.unlock()
-                let ks = offered
+                let ks = offered + pics
                 let index = ks.map { streams.indices.contains($0) ? streams[$0] : -1 }
                 Thread.detachNewThread { [self] in
                     let r = Result { try Converter.vtts(path, index: index, stop: stop) }
@@ -461,7 +480,22 @@ public enum Converter {
         /// The playlist a Luch receiver is sent: when the film offers subtitles, `subs.m3u8`, a master playlist of the
         /// media playlist (the sound chosen in it, as without them) and the subtitle renditions; else the media
         /// playlist.
-        public var entry: String { texts == nil ? "index.m3u8" : "subs.m3u8" }
+        public var entry: String { texts?.offered.isEmpty == false ? "subs.m3u8" : "index.m3u8" }
+
+        /// A picture subtitle track's Matroska file, `name` `p<k>.mks` (k its place among the file's subtitle
+        /// tracks), read when first asked for; nil when it has no such.
+        func picFile(_ name: String, head: Bool) -> (status: Int, mime: String, body: Data)? {
+            guard let t = texts, name.hasPrefix("p"), name.hasSuffix(".mks"),
+                  let k = Int(name.dropFirst().dropLast(4)), "p\(k).mks" == name, t.pics.contains(k) else { return nil }
+            let mime = "video/x-matroska"
+            if head { return (200, mime, Data()) }  // asking what it is makes nothing
+            switch t.vtt(k, wait: Converter.wait) {
+            case .success(let d): return (200, mime, d)
+            case .failure(let e):
+                NSLog("[luch] conversion: %@: %@", name, "\(e)")
+                return (503, "", Data())
+            }
+        }
 
         /// The subtitle renditions of the master playlist.
         var subAlts: [Convert.SubAlt] {
@@ -537,8 +571,8 @@ public enum Converter {
                 alts = nil
             }
             // The whole (not a part) offers the text subtitle tracks the plan does.
-            texts = welcome != nil && !plan.subs.isEmpty
-                ? Texts(path: path, probed: probed, offered: plan.subs, dur: probed.probe.dur) : nil
+            texts = welcome != nil && !(plan.subs.isEmpty && plan.pics.isEmpty)
+                ? Texts(path: path, probed: probed, offered: plan.subs, pics: plan.pics, dur: probed.probe.dur) : nil
             // Begun now: by the time the TV asks for them, a local film's are read.
             texts?.read()
         }
@@ -670,6 +704,7 @@ public enum Converter {
                 case .success(let j)?: return j.answer(String(path[path.index(after: slash)...]), head: head)
                 }
             }
+            if let f = picFile(path, head: head) { return f }
             if path == "index.m3u8" { return (200, hlsMime, Data(playlist.utf8)) }
             if path == "master.m3u8" || path == "subs.m3u8" {
                 if head { return (200, hlsMime, Data()) }

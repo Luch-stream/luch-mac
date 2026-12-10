@@ -371,7 +371,8 @@ public final class TVs {
         if case var .media(media) = msg, o.sources.isEmpty,
            let path = CastSession.localMedia(items) ?? CastSession.mediaLink(media, server: server),
            let convert = CastSession.convert, let welcome = Self.welcome(d),
-           let src = convert(path, welcome, nil, server, d.address, me, { true }) {
+           // A Cast, AirPlay or DLNA TV's welcome lists no picture subtitles: none go beside, a forced one is burnt in.
+           let src = convert(path, welcome, nil, server, d.address, me, { true })?.src {
             media.src = [src]
             media.via = "sender"
             if o.moved { Convert.startedLater(&media, took: Date().timeIntervalSince(began)) }

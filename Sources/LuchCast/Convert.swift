@@ -27,8 +27,8 @@ public enum Convert {
     /// renditions of WebVTT. luch-proto's convert::TEXT_SUBS.
     public static let textSubs: Set<String> = ["application/x-subrip", "text/x-ssa", "application/x-quicktime-tx3g",
                                                "text/vtt"]
-    /// Subtitle tracks of pictures (PGS, DVD's VobSub, DVB): the one shown first is burnt into the picture when the file
-    /// marks it forced.
+    /// Subtitle tracks of pictures (PGS, DVD's VobSub, DVB): sent beside the film to a receiver that shows them
+    /// (sub_types), else the one shown first is burnt into the picture when the file marks it forced.
     public static let imageSubs: Set<String> = ["application/pgs", "application/vobsub", "application/dvbsubs"]
 
     /// What is in a file, as the demuxer reads it.
@@ -155,16 +155,23 @@ public enum Convert {
         /// The text subtitle tracks offered beside a conversion (places in `Probe.s`); none for a file sent as it is.
         public var subs: [Int] = []
         /// The picture subtitle track burnt into the re-encoded picture (its place in `Probe.s`): the one shown first,
-        /// when it is of pictures and the file marks it forced (one marked default alone is left out).
+        /// when it is of pictures and the file marks it forced (one marked default alone is left out), and the
+        /// receiver does not show its format beside the film.
         public var burn: Int?
+        /// The picture subtitle tracks served beside a conversion, each a Matroska file of that track alone (places in
+        /// `Probe.s`): those of a format the receiver's welcome lists in `sub_types` (PROTOCOL.md 4b); none for a file
+        /// sent as it is. luch-proto's Plan::pics.
+        public var pics: [Int] = []
 
-        public init(way: Way, video: VideoOut?, sound: SoundOut?, why: [String], subs: [Int] = [], burn: Int? = nil) {
-            (self.way, self.video, self.sound, self.why, self.subs, self.burn) = (way, video, sound, why, subs, burn)
+        public init(way: Way, video: VideoOut?, sound: SoundOut?, why: [String], subs: [Int] = [], burn: Int? = nil,
+                    pics: [Int] = []) {
+            (self.way, self.video, self.sound, self.why, self.subs, self.burn, self.pics) =
+                (way, video, sound, why, subs, burn, pics)
         }
 
         /// As JSON, `video` and `sound` null where copied, `burn` null when none (the parity drivers' shape).
         public var dictionary: [String: Any] {
-            var d: [String: Any] = ["way": way.rawValue, "why": why, "subs": subs]
+            var d: [String: Any] = ["way": way.rawValue, "why": why, "subs": subs, "pics": pics]
             d["burn"] = burn.map { $0 as Any } ?? NSNull()
             d["video"] = video.map { ["codec": $0.codec, "w": $0.w, "h": $0.h, "fps": $0.fps, "bits": $0.bits,
                                       "tone_map": $0.tone_map, "kbps": $0.kbps] as [String: Any] } ?? NSNull()
@@ -205,17 +212,23 @@ public enum Convert {
         videoOK = videoOK && probe.v.map { mp4Video.contains($0.codec) } ?? true
         soundOK = soundOK && a.map { mp4Sound.contains($0.codec) } ?? true
         let sound = soundOK ? nil : a.map { soundOut(w, $0) }
-        // The subtitle track shown first, when it is of pictures and the file marks it forced, is burnt into the
+        // Picture subtitle tracks of a format the receiver shows (its welcome's sub_types) go beside the film as they
+        // are, nothing burnt in.
+        let beside = { (k: Int) in
+            probe.v != nil && imageSubs.contains(probe.s[k].codec) && lists(w["sub_types"], probe.s[k].codec)
+        }
+        let pics = probe.s.indices.filter(beside)
+        // Else the subtitle track shown first, when it is of pictures and the file marks it forced, is burnt into the
         // picture: re-encoded even where it could have been copied. One marked default alone is left out, the picture
         // untouched.
         let burn = shownSub(probe).flatMap {
-            probe.v != nil && probe.s[$0].forced && imageSubs.contains(probe.s[$0].codec) ? $0 : nil
+            probe.v != nil && probe.s[$0].forced && imageSubs.contains(probe.s[$0].codec) && !beside($0) ? $0 : nil
         }
         if let burn { why.append("subtitles \(probe.s[burn].codec) burnt in (the picture re-encoded)") }
         let video = videoOK && burn == nil ? nil : probe.v.map { videoOut(w, $0, encoders, avoid: failed) }
         let way: Way = video != nil ? .video : sound != nil ? .sound : .remux
         let subs = probe.s.indices.filter { textSubs.contains(probe.s[$0].codec) }
-        return Plan(way: way, video: video, sound: sound, why: why, subs: subs, burn: burn)
+        return Plan(way: way, video: video, sound: sound, why: why, subs: subs, burn: burn, pics: pics)
     }
 
     /// The subtitle track shown first (its place in `probe.s`): the first the file marks forced, else the first it
