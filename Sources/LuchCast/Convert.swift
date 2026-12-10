@@ -27,7 +27,8 @@ public enum Convert {
     /// renditions of WebVTT. luch-proto's convert::TEXT_SUBS.
     public static let textSubs: Set<String> = ["application/x-subrip", "text/x-ssa", "application/x-quicktime-tx3g",
                                                "text/vtt"]
-    /// Subtitle tracks of pictures (PGS, DVD's VobSub, DVB): the one shown first is burnt into the picture.
+    /// Subtitle tracks of pictures (PGS, DVD's VobSub, DVB): the one shown first is burnt into the picture when the file
+    /// marks it forced.
     public static let imageSubs: Set<String> = ["application/pgs", "application/vobsub", "application/dvbsubs"]
 
     /// What is in a file, as the demuxer reads it.
@@ -153,7 +154,8 @@ public enum Convert {
         public var why: [String]
         /// The text subtitle tracks offered beside a conversion (places in `Probe.s`); none for a file sent as it is.
         public var subs: [Int] = []
-        /// The picture subtitle track burnt into the re-encoded picture (its place in `Probe.s`).
+        /// The picture subtitle track burnt into the re-encoded picture (its place in `Probe.s`): the one shown first,
+        /// when it is of pictures and the file marks it forced (one marked default alone is left out).
         public var burn: Int?
 
         public init(way: Way, video: VideoOut?, sound: SoundOut?, why: [String], subs: [Int] = [], burn: Int? = nil) {
@@ -203,9 +205,12 @@ public enum Convert {
         videoOK = videoOK && probe.v.map { mp4Video.contains($0.codec) } ?? true
         soundOK = soundOK && a.map { mp4Sound.contains($0.codec) } ?? true
         let sound = soundOK ? nil : a.map { soundOut(w, $0) }
-        // The subtitle track shown first, when it is of pictures, is burnt into the picture: re-encoded even where it
-        // could have been copied.
-        let burn = shownSub(probe).flatMap { probe.v != nil && imageSubs.contains(probe.s[$0].codec) ? $0 : nil }
+        // The subtitle track shown first, when it is of pictures and the file marks it forced, is burnt into the
+        // picture: re-encoded even where it could have been copied. One marked default alone is left out, the picture
+        // untouched.
+        let burn = shownSub(probe).flatMap {
+            probe.v != nil && probe.s[$0].forced && imageSubs.contains(probe.s[$0].codec) ? $0 : nil
+        }
         if let burn { why.append("subtitles \(probe.s[burn].codec) burnt in (the picture re-encoded)") }
         let video = videoOK && burn == nil ? nil : probe.v.map { videoOut(w, $0, encoders, avoid: failed) }
         let way: Way = video != nil ? .video : sound != nil ? .sound : .remux

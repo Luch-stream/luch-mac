@@ -54,8 +54,8 @@ final class ConvertTests: XCTestCase {
         XCTAssertNil(direct.burn)
     }
 
-    /// The picture track shown first (forced before default) is burnt in, which re-encodes the picture and says so
-    /// (luchd's a_picture_track_shown_first_is_burnt_in).
+    /// The picture track shown first is burnt in when the file marks it forced (default alone is not enough), which
+    /// re-encodes the picture and says so (luchd's a_picture_track_shown_first_is_burnt_in).
     func testAPictureTrackShownFirstIsBurntIn() {
         var p = probe("video/x-msvideo", avc, 1920, 1080, Convert.ac3)
         p.s = [sub("application/x-subrip", "eng", true, false), sub("application/pgs", "eng", false, true)]
@@ -64,9 +64,19 @@ final class ConvertTests: XCTestCase {
         XCTAssertEqual(plan.burn, 1, "forced before default")
         XCTAssertTrue(plan.why.contains("subtitles application/pgs burnt in (the picture re-encoded)"), "\(plan.why)")
         XCTAssertEqual(plan.subs, [0], "the text track still offered")
-        p.s = [sub("application/vobsub", "", true, false)]
+        // Forced alone: a DVD's track burnt in too.
+        p.s = [sub("application/vobsub", "", false, true)]
         XCTAssertEqual(Convert.plan(welcome: tv4k(), probe: p, encoders: enc).burn, 0)
-        p.s[0].isDefault = false
+        // Default, not forced: shown first, yet only a forced track is burnt in; left out, the picture copied.
+        p.s = [sub("application/pgs", "eng", true, false), sub("application/x-subrip", "eng", false, false)]
+        XCTAssertEqual(Convert.shownSub(p), 0)
+        let kept = Convert.plan(welcome: tv4k(), probe: p, encoders: enc)
+        XCTAssertEqual(kept.way, .remux)
+        XCTAssertNil(kept.burn)
+        XCTAssertEqual(kept.subs, [1])
+        XCTAssertFalse(kept.why.contains { $0.contains("burnt in") }, "\(kept.why)")
+        // Not marked at all: left out, the picture copied.
+        p.s = [sub("application/vobsub", "", false, false)]
         let copied = Convert.plan(welcome: tv4k(), probe: p, encoders: enc)
         XCTAssertEqual(copied.way, .remux)
         XCTAssertNil(copied.burn)

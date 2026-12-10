@@ -354,6 +354,7 @@ final class ConverterTests: XCTestCase {
         XCTAssertEqual(probed.probe.s.map(\.lang), ["eng", "rus", "eng"])
         XCTAssertEqual(probed.probe.s.map(\.title), ["English", "", "Signs"])
         XCTAssertEqual(probed.probe.s.map(\.isDefault), [false, false, true])
+        XCTAssertEqual(probed.probe.s.map(\.forced), [false, false, true])
         XCTAssertEqual(probed.subStreams, [2, 3, 4])
         let both = try Converter.vtts(media("clip-subs.mkv"), index: [2, 3]).map { String(decoding: $0, as: UTF8.self) }
         XCTAssertTrue(both[0].hasPrefix("WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:900000,LOCAL:00:00:00.000\n\n"), both[0])
@@ -369,7 +370,7 @@ final class ConverterTests: XCTestCase {
     }
 
     /// A converted film's text tracks are renditions of its master playlist (and of subs.m3u8, a Luch receiver's),
-    /// each a playlist of one WebVTT piece; its picture track shown first is burnt in (VideoToolbox).
+    /// each a playlist of one WebVTT piece; its picture track shown first, marked forced, is burnt in (VideoToolbox).
     func testTextSubtitlesAreRenditionsOfTheMasterPlaylist() throws {
         try XCTSkipIf(Converter.Tools.here.hw.isEmpty, "no VideoToolbox encoder here")
         guard let (job, probed) = try Converter.prepare(path: media("clip-subs.mkv"), welcome: JSONValue.values(tv())) else {
