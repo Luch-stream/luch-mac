@@ -1480,5 +1480,8 @@ extension AppDelegate {
         }
         together.hooks.restart = { [weak self] _ in self?.restartIfStreaming() }
         together.hooks.changed = { [weak self] in self?.rebuildMenu() }
+        together.hooks.show = { [weak self] id, show in
+            if let show { self?.levels.setShow(id, show) } else { self?.levels.forgetShow(id) }
+        }
     }
 }
