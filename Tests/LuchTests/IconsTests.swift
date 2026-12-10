@@ -105,9 +105,15 @@ final class IconsTests: XCTestCase {
         let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent()
         let dir = repo.appendingPathComponent("Tools/icons")
-        let files = try FileManager.default.contentsOfDirectory(atPath: dir.path).sorted()
+        // The copies icons.copies lists, nothing else the folder may hold (a .DS_Store).
+        let listed = try String(contentsOf: repo.appendingPathComponent("icons.copies"), encoding: .utf8)
+            .split(separator: "\n").filter { !$0.hasPrefix("#") && !$0.hasPrefix("source ") }
+            .compactMap { $0.split(separator: " ").last.map(String.init) }
+            .filter { $0.hasPrefix("Tools/icons/") }
+            .map { String($0.dropFirst("Tools/icons/".count)) }
+        XCTAssertFalse(listed.isEmpty)
         var lines = ""
-        for f in files {
+        for f in listed.sorted() {
             let digest = SHA256.hash(data: try Data(contentsOf: dir.appendingPathComponent(f)))
             lines += f + " " + digest.map { String(format: "%02x", $0) }.joined() + "\n"
         }
@@ -116,24 +122,53 @@ final class IconsTests: XCTestCase {
         XCTAssertTrue(swift.contains("// inputs sha256 \(inputs)"), "run Tools/gen-ways.py")
     }
 
-    /// The menu bar's state from what Luch.app knows: its status line, a mirror, a show, a receiver, a paused video.
+    /// The menu bar's state from what Luch.app knows, as flags (never its status line's words).
     func testTheMenuBarReadsTheAppsState() {
-        func now(_ line: String, mirroring: Bool = false, showing: Bool = false, receiving: Bool = false,
-                 paused: Bool = false, screenRecording: Bool = false) -> String {
-            Icons.tray(AppDelegate.trayNow(line: line, mirroring: mirroring, showing: showing, receiving: receiving,
-                                           paused: paused, needsScreenRecording: screenRecording)).icon
+        func now(_ f: TrayFacts) -> String { Icons.tray(AppDelegate.trayNow(f)).icon }
+        XCTAssertEqual(now(TrayFacts()), "tray-idle")
+        XCTAssertEqual(now(TrayFacts(mirroring: true)), "tray-showing")
+        XCTAssertEqual(now(TrayFacts(tvShowing: true)), "tray-showing", "a file, a link or a TV mirror on a TV")
+        XCTAssertEqual(now(TrayFacts(systemMirroring: true)), "tray-showing", "macOS's own AirPlay mirror")
+        XCTAssertEqual(now(TrayFacts(receiving: true)), "tray-receiving")
+        XCTAssertEqual(now(TrayFacts(starting: true)), "tray-busy")
+        XCTAssertEqual(now(TrayFacts(mirroring: true, starting: true)), "tray-busy", "a switch while one shows")
+        XCTAssertEqual(now(TrayFacts(pairingPrompt: true)), "tray-attention")
+        XCTAssertEqual(now(TrayFacts(starting: true, allowPrompt: true)), "tray-attention", "Allow on the TV")
+        XCTAssertEqual(now(TrayFacts(screenQuestion: true)), "tray-attention", "a TV asks for the screen")
+        XCTAssertEqual(now(TrayFacts(failed: true)), "tray-attention", "a start that failed")
+        XCTAssertEqual(now(TrayFacts(needsScreenRecording: true)), "tray-attention")
+        XCTAssertEqual(now(TrayFacts(tvShowing: true, paused: true)), "tray-paused")
+    }
+
+    /// A row draws a state only while it shows: a start still connecting keeps the row's way icon.
+    func testARowShowsOnlyOnceItShows() {
+        func row(_ f: RowFacts) -> String {
+            let (showing, paused) = AppDelegate.rowShows(f)
+            return Icons.row(way: .cast, showing: showing, paused: paused)
         }
-        XCTAssertEqual(now("Idle"), "tray-idle")
-        XCTAssertEqual(now("Mirroring to TV · HEVC", mirroring: true), "tray-showing")
-        XCTAssertEqual(now("Idle", showing: true), "tray-showing", "a file or a link on a TV")
-        XCTAssertEqual(now("Idle", receiving: true), "tray-receiving")
-        XCTAssertEqual(now("Connecting to TV… the first time, choose Extend in the macOS dialog"), "tray-busy")
-        XCTAssertEqual(now("Switching TV to fast…", mirroring: true), "tray-busy")
-        XCTAssertEqual(now("Pairing with TV: type the code the TV shows"), "tray-attention")
-        XCTAssertEqual(now("Press Allow on TV: left, then OK on its remote"), "tray-attention")
-        XCTAssertEqual(now("TV: the TV did not answer"), "tray-attention", "a problem left in the status line")
-        XCTAssertEqual(now("Idle", screenRecording: true), "tray-attention")
-        XCTAssertEqual(now("Idle", showing: true, paused: true), "tray-paused")
-        XCTAssertEqual(now("Playing sound on TV", mirroring: true), "tray-showing")
+        XCTAssertEqual(row(RowFacts()), "way-cast")
+        XCTAssertEqual(row(RowFacts(mirror: true, mirrorStarting: true)), "way-cast", "connecting")
+        XCTAssertEqual(row(RowFacts(mirror: true)), "state-showing")
+        XCTAssertEqual(row(RowFacts(luchShowing: true)), "state-showing", "a file on a Luch TV")
+        XCTAssertEqual(row(RowFacts(luchShowing: true, luchState: "paused")), "state-paused")
+        XCTAssertEqual(row(RowFacts(media: true)), "way-cast", "a cast to a TV not yet heard from")
+        XCTAssertEqual(row(RowFacts(media: true, mediaState: "playing")), "state-showing")
+        XCTAssertEqual(row(RowFacts(media: true, mediaState: "paused")), "state-paused")
+        XCTAssertEqual(row(RowFacts(media: true, mediaState: "ended")), "way-cast")
+        XCTAssertEqual(row(RowFacts(tvMirror: true)), "way-cast", "a TV mirror connecting")
+        XCTAssertEqual(row(RowFacts(tvMirror: true, tvMirrorStarted: true)), "state-showing")
+    }
+
+    /// Paused on a TV without Luch is heard as a media_state: the menu is told when it changes, not at every tick.
+    func testTheMenuHearsAPauseFromTheTV() {
+        let caster = Caster()
+        var told = 0
+        caster.onChange = { told += 1 }
+        caster.heardForTest("cast:1", ["state": "playing", "pos": 1.0])
+        caster.heardForTest("cast:1", ["state": "playing", "pos": 2.0])
+        XCTAssertEqual(told, 1)
+        caster.heardForTest("cast:1", ["state": "paused", "pos": 2.0])
+        XCTAssertEqual(told, 2)
+        XCTAssertEqual(caster.lastState("cast:1")?.state["state"] as? String, "paused")
     }
 }

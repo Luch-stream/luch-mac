@@ -51,11 +51,19 @@ final class Caster {
 
     /// A media_state of `row`: kept as its last, and told to the moves under way.
     private func heardState(_ row: String, _ state: [String: Any]) {
-        let told = lock.withLock { () -> [(String, [String: Any]) -> Void] in
+        let (told, changed) = lock.withLock { () -> ([(String, [String: Any]) -> Void], Bool) in
+            let before = heard[row]?.state["state"] as? String
             heard[row] = (state, uptime())
-            return Array(listeners.values)
+            return (Array(listeners.values), before != state["state"] as? String)
         }
         told.forEach { $0(row, state) }
+        // Playing, paused, ended: the menu and its mark follow (not every position the TV tells).
+        if changed { onChange?() }
+    }
+
+    /// A media_state heard from `row`, as a TV says it (tests).
+    func heardForTest(_ row: String, _ state: [String: Any]) {
+        heardState(row, state)
     }
 
     /// What this Mac cast to `row` last; nil when nothing.

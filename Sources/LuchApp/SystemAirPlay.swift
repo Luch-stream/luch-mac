@@ -44,6 +44,16 @@ enum SystemAirPlay {
         return Route(context: context, discovery: discovery)
     }
 
+    /// Whether macOS mirrors this screen to an AirPlay device now: the system screen context has an output device.
+    static func mirroring() -> Bool {
+        guard let contextClass = NSClassFromString("AVOutputContext") as? NSObject.Type,
+              contextClass.responds(to: NSSelectorFromString("sharedSystemScreenContext")),
+              let context = contextClass.perform(NSSelectorFromString("sharedSystemScreenContext"))?
+                .takeUnretainedValue() as? NSObject,
+              context.responds(to: NSSelectorFromString("outputDevice")) else { return false }
+        return context.value(forKey: "outputDevice") != nil
+    }
+
     /// The `deviceid` as the system's output devices carry it: the hex digits, lowercase.
     static func key(_ deviceID: String) -> String { deviceID.lowercased().filter(\.isHexDigit) }
 

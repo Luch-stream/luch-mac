@@ -27,9 +27,15 @@ names = (
     + [f"kind-{k}" for k in more["kinds"]]
     + [f"state-{s}" for s in more["states"]]
 )
-# Each input's name and SHA-256, a line each in name order, hashed again.
+# Each copy icons.copies lists (nothing else the folder may hold), its name and SHA-256, a line each in name order,
+# hashed again.
+listed = sorted(
+    line.split()[-1][len("Tools/icons/"):]
+    for line in (src.parent.parent / "icons.copies").read_text().splitlines()
+    if line and not line.startswith(("#", "source ")) and line.split()[-1].startswith("Tools/icons/")
+)
 inputs = hashlib.sha256(
-    "".join(f"{f.name} {hashlib.sha256(f.read_bytes()).hexdigest()}\n" for f in sorted(src.iterdir())).encode()
+    "".join(f"{n} {hashlib.sha256((src / n).read_bytes()).hexdigest()}\n" for n in listed).encode()
 ).hexdigest()
 icons = []
 for n in names:
