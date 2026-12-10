@@ -4,21 +4,22 @@
 
 <h1 align="center">Luch for macOS</h1>
 
-<p align="center"><b>Project anything, anywhere.</b></p>
-
-<p align="center">Your Mac's screen, sound and files on a TV, a projector or another computer, as fast as game streaming.<br>From the menu bar.</p>
+<p align="center">
+  <b>Project anything, anywhere.</b><br>
+  Your Mac's screen, sound and files on a TV, a projector or another computer, as fast as game streaming. From the menu bar.
+</p>
 
 <p align="center">
   <a href="https://github.com/Luch-stream/luch-mac/releases/latest"><img src="https://img.shields.io/github/v/release/Luch-stream/luch-mac?style=flat-square&label=release" alt="Latest release"></a>
-  <a href="https://github.com/Luch-stream/luch-mac/releases"><img src="https://img.shields.io/github/downloads/Luch-stream/luch-mac/total?style=flat-square" alt="Downloads"></a>
+  <a href="https://github.com/Luch-stream/luch-mac/releases"><img src="https://img.shields.io/github/downloads/Luch-stream/luch-mac/total?style=flat-square&label=downloads" alt="Downloads"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square" alt="License: GPL-3.0"></a>
   <a href="https://github.com/Luch-stream/luch-mac/actions/workflows/macos.yml"><img src="https://img.shields.io/github/actions/workflow/status/Luch-stream/luch-mac/macos.yml?branch=main&style=flat-square&label=CI" alt="CI"></a>
 </p>
 
 <p align="center">
   <a href="https://github.com/Luch-stream/luch-android"><img src="https://img.shields.io/badge/Android-555?style=flat-square&logo=android&logoColor=white" alt="Android"></a>
-  <a href="https://github.com/Luch-stream/luch-win"><img src="https://img.shields.io/badge/Windows-555?style=flat-square&logo=windows&logoColor=white" alt="Windows"></a>
-  <img src="https://img.shields.io/badge/macOS-f39c3d?style=flat-square&logo=apple&logoColor=white" alt="macOS (this one)">
+  <a href="https://github.com/Luch-stream/luch-win"><img src="https://img.shields.io/badge/Windows-555?style=flat-square&logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPHBhdGggZmlsbD0iI2ZmZiIgZD0iTTEgMWgxMC41djEwLjVIMXpNMTIuNSAxSDIzdjEwLjVIMTIuNXpNMSAxMi41aDEwLjVWMjNIMXpNMTIuNSAxMi41SDIzVjIzSDEyLjV6Ii8%2BPC9zdmc%2B&logoColor=white" alt="Windows"></a>
+  <img src="https://img.shields.io/badge/macOS-FF9F43?style=flat-square&logo=apple&logoColor=white" alt="macOS (this repository)">
   <a href="https://github.com/Luch-stream/luch-linux"><img src="https://img.shields.io/badge/Linux-555?style=flat-square&logo=linux&logoColor=white" alt="Linux"></a>
   <a href="https://github.com/Luch-stream/luch-deck"><img src="https://img.shields.io/badge/Steam%20Deck-555?style=flat-square&logo=steamdeck&logoColor=white" alt="Steam Deck"></a>
   <a href="https://github.com/Luch-stream/luch-obs"><img src="https://img.shields.io/badge/OBS-555?style=flat-square&logo=obsstudio&logoColor=white" alt="OBS"></a>
@@ -112,7 +113,7 @@ More in [Install and update](docs/install.md).
 - Русский: [OVERVIEW.ru.md](docs/OVERVIEW.ru.md#установка)
 - All of it: [docs/](docs/README.md), and the [Luch docs portal](https://luch-stream.github.io/)
 
-## Contributing
+## Contributing & thanks
 
 Found a bug or have an idea? [Open an issue](https://github.com/Luch-stream/luch-mac/issues). Luch's menu has
 **Report a Problem…**, which fills one in for you.
