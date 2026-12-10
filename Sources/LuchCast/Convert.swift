@@ -468,6 +468,14 @@ public enum Convert {
     }
 
     /// A master playlist of one variant, `media` (the media playlist's name, relative), with its CODECS, its
+    /// A moved show's `start` (where the old TV was when it was asked) moved on by `took` seconds, the time its
+    /// conversion took to open: the old TV played on meanwhile. Not when it was paused, nor when it starts from the
+    /// beginning (luchd's started_later).
+    public static func startedLater(_ m: inout MediaPayload, took: Double) {
+        guard m.paused != true, let at = m.start, at > 0 else { return }
+        m.start = at + took * (m.rate ?? 1)
+    }
+
     /// BANDWIDTH in bits a second and its RESOLUTION when it has a picture. luch-proto's convert::master_playlist.
     public static func masterPlaylist(media: String, codecs: [String], bandwidth: Int, size: (Int, Int)?) -> String {
         var inf = "BANDWIDTH=\(bandwidth)"

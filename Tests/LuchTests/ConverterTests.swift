@@ -463,3 +463,21 @@ final class TVConvertTests: XCTestCase {
                         "video/mpeg"])
     }
 }
+
+final class StartedLaterTests: XCTestCase {
+    /// A moved show converted starts where the old TV is by then, not where it was asked: unless it was paused.
+    func testAMovedShowStartsLaterByItsConversion() {
+        var m = MediaPayload(start: 100)
+        Convert.startedLater(&m, took: 3)
+        XCTAssertEqual(m.start, 103)
+        m = MediaPayload(rate: 2, start: 100)
+        Convert.startedLater(&m, took: 3)
+        XCTAssertEqual(m.start, 106)
+        m = MediaPayload(paused: true, start: 100)
+        Convert.startedLater(&m, took: 3)
+        XCTAssertEqual(m.start, 100)
+        m = MediaPayload()
+        Convert.startedLater(&m, took: 3)
+        XCTAssertNil(m.start)
+    }
+}

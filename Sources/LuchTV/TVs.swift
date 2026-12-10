@@ -365,11 +365,15 @@ public final class TVs {
         var converted: String?
         // As it is, for a DLNA TV that refuses the converted playlist.
         let orig = msg
+        // What can fail cheaply fails before a conversion is begun.
+        _ = try Media(message: msg)
+        let began = Date()
         if case var .media(media) = msg, o.sources.isEmpty, let path = CastSession.localMedia(items),
            let convert = CastSession.convert, let welcome = Self.welcome(d),
            let src = convert(path, welcome, nil, server, d.address, me, { true }) {
             media.src = [src]
             media.via = "sender"
+            Convert.startedLater(&media, took: Date().timeIntervalSince(began))
             msg = .media(media)
             converted = src.url
         }
