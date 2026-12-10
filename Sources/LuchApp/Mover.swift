@@ -327,7 +327,9 @@ final class CastMove: MoveSteps, @unchecked Sendable {
             answer = send(request)
         }
         guard let error = answer["error"] as? String else { return .waits }
-        return .refused(Plain.problem(error) ?? error)
+        let why = Plain.problem(error) ?? error
+        // Sent but not answered in time: it may start there late, so it is the move's to stop.
+        return answer["sent"] as? Bool == true ? .failed(why) : .refused(why)
     }
 
     func stopNew() { _ = send(["cmd": "stop_cast", "id": to]) }

@@ -11,8 +11,8 @@ import XCTest
 @testable import LuchNet
 import LuchTV
 
-/// A Luch receiver on a plain port: answers a hello with its welcome and a media with media_ready (or `refuse`), keeps
-/// what it was sent, and says what the test tells it.
+/// A Luch receiver on a plain port: answers a hello with its welcome and a media with media_ready (or `refuse`, or
+/// nothing when `silent`), keeps what it was sent, and says what the test tells it.
 private final class FakeLuchTV: @unchecked Sendable {
     let id: String
     let name: String
@@ -23,7 +23,7 @@ private final class FakeLuchTV: @unchecked Sendable {
     private var got: [[String: Any]] = []
 
     init(id: String, name: String, modes: [String] = ["media", "mirror"], refuse: [String: Any]? = nil,
-         afterReady: [[String: Any]] = []) {
+         silent: Bool = false, afterReady: [[String: Any]] = []) {
         self.id = id
         self.name = name
         let listener = socket(AF_INET, SOCK_STREAM, 0)
@@ -54,6 +54,7 @@ private final class FakeLuchTV: @unchecked Sendable {
                     lock.withLock { got.append(m) }
                     switch m["t"] as? String {
                     case "hello": say(["t": "welcome", "v": 1, "name": name, "modes": modes])
+                    case "media" where silent: break
                     case "media":
                         say(refuse ?? ["t": "media_ready"])
                         if refuse == nil { afterReady.forEach(say) }
@@ -570,6 +571,44 @@ final class MoveTests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.2)
         XCTAssertTrue(old.heard("stop").isEmpty, "the old TV plays on")
         XCTAssertTrue(new.heard("stop").isEmpty, "the new TV never took it: what it shows is not stopped")
+    }
+
+    /// Review: a receiver that does not answer the media in time was sent it, and may still start it late: it is the
+    /// move's, so it is stopped (a refusal before it was sent is not).
+    func testAReceiverThatDoesNotAnswerTheMediaIsStopped() throws {
+        let ready = CastSession.mediaReadyWait
+        CastSession.mediaReadyWait = 0.5
+        defer { CastSession.mediaReadyWait = ready }
+        let old = FakeLuchTV(id: "living", name: "Living room TV")
+        let new = FakeLuchTV(id: "bedroom", name: "Bedroom TV", silent: true)
+        let caster = Caster()
+        let files = try casting(old, caster)
+        defer { files.stop() }
+        let out = Outcome()
+        _ = Mover.media(from: old.receiver, to: new.receiver, rows: [old.receiver, new.receiver], caster: caster,
+                        within: 20, pairing: { _, _ in }) { out.set($1, $0) }
+        wait("it gave up", within: 10) { out.value != nil }
+        XCTAssertEqual(out.value?.0, false)
+        let words = out.value?.1 ?? ""
+        XCTAssertTrue(words.hasPrefix("Could not move to Bedroom TV: "), words)
+        XCTAssertTrue(words.hasSuffix(" Still on Living room TV."), words)
+        wait("the new TV is stopped") { !new.heard("stop").isEmpty }
+        XCTAssertTrue(old.heard("stop").isEmpty, "the old TV plays on")
+    }
+
+    /// The Caster's answer says whether the request reached the TV: only a sent one is a start taken.
+    func testACastMoveTellsASentRequestFromARefusedOne() {
+        let move = { (answer: [String: Any]) in
+            CastMove(send: { _ in answer }, from: "a", to: "b", request: [:], pairing: { _, _ in }) { _, _ in }
+                .startNew()
+        }
+        XCTAssertEqual(move(["ok": true]), .waits)
+        guard case .failed = move(["error": "Bedroom TV did not answer", "sent": true]) else {
+            return XCTFail("a sent request is taken")
+        }
+        guard case .refused = move(["error": "Bedroom TV did not answer"]) else {
+            return XCTFail("one the TV said no to is not")
+        }
     }
 
     func testANewReceiverThatNeverPlaysRunsOutTheTime() throws {
