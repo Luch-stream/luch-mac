@@ -1,0 +1,64 @@
+{
+ "about": "Which symbolic icon every platform draws for the same thing (luch-linux assets/transports, icons.json: one drawing per id, copied into each app by its sync.py and checked by check-icons.py). Three tables, each run by every platform's own code (copied into its tests as icons_cases.json): `tray`, the tray or menu-bar mark from what is going on (the first of attention, busy, paused, showing, receiving; idle when none); `kind`, a device's kind from its row (`screen: false` a speaker, `group` a group, then by its name or model: a Steam Deck a console, a projector, a phone or tablet, a computer; else a TV for a receiver, a computer for a sender; words are matched case-blind, short ones (pc, mac, tv) as whole words); `row`, the icon at the start of a row of the device list (showing and paused: state-paused; showing: state-showing; off on the network: state-asleep; a group: kind-group; else the icon of the way the row would use, way-<way>). GNOME (extension.js, rows.js), luchd's tray (tray.rs), the KDE widget, the Mac (menu bar, TV rows), Windows (tray, menu), Android (notifications, quick-settings tiles, lists), the browser extension's toolbar and the Decky plugin all use these ids; where a platform has no such place it says so in `not_here`.",
+ "ids": {
+  "tray": ["tray-idle", "tray-showing", "tray-receiving", "tray-busy", "tray-attention", "tray-paused"],
+  "kind": ["kind-tv", "kind-projector", "kind-speaker", "kind-group", "kind-computer", "kind-phone", "kind-console"],
+  "state": ["state-showing", "state-paused", "state-asleep"]
+ },
+ "words": {
+  "console": ["steam deck", "deck", "steamdeck"],
+  "projector": ["projector", "проектор", "проєктор"],
+  "phone": ["phone", "телефон", "pixel", "iphone", "ipad", "galaxy", "tablet", "планшет"],
+  "computer": ["laptop", "macbook", "imac", "mac mini", "desktop", "linux", "windows", "thinkpad", "ноутбук", "компьютер", "pc", "mac"],
+  "whole_words": ["pc", "mac", "deck"]
+ },
+ "not_here": {
+  "luchd-tray": ["tray-receiving: luchd's tray is the sender's; luch-recv has no tray"],
+  "browser-extension": ["tray-receiving", "tray-paused: the extension only starts shows of the page's video"],
+  "decky": ["tray-busy", "tray-attention", "tray-paused", "tray-receiving: the Steam menu's icon is fixed; Decky draws it once"]
+ },
+ "tray": [
+  {"id": "nothing", "now": {}, "want": "tray-idle"},
+  {"id": "showing", "now": {"showing": true}, "want": "tray-showing"},
+  {"id": "receiving", "now": {"receiving": true}, "want": "tray-receiving"},
+  {"id": "showing-and-receiving", "now": {"showing": true, "receiving": true}, "want": "tray-showing"},
+  {"id": "starting", "now": {"busy": true}, "want": "tray-busy"},
+  {"id": "starting-a-second-while-showing", "now": {"showing": true, "busy": true}, "want": "tray-busy"},
+  {"id": "paused", "now": {"showing": true, "paused": true}, "want": "tray-paused"},
+  {"id": "pairing-code-while-idle", "now": {"attention": true}, "want": "tray-attention"},
+  {"id": "failure-while-showing", "now": {"showing": true, "attention": true}, "want": "tray-attention"},
+  {"id": "everything", "now": {"showing": true, "receiving": true, "busy": true, "paused": true, "attention": true}, "want": "tray-attention"}
+ ],
+ "kind": [
+  {"id": "plain-tv", "row": {"name": "Living Room", "model": "BRAVIA 4K"}, "role": "receiver", "want": "kind-tv"},
+  {"id": "android-tv-is-no-phone", "row": {"name": "Android TV", "model": "SHIELD"}, "role": "receiver", "want": "kind-tv"},
+  {"id": "projector-by-model", "row": {"name": "Bedroom", "model": "Laser Projector MoGo 4"}, "role": "receiver", "want": "kind-projector"},
+  {"id": "projector-in-russian", "row": {"name": "Проектор", "model": ""}, "role": "receiver", "want": "kind-projector"},
+  {"id": "speaker-no-screen", "row": {"name": "Kitchen", "model": "HomePod", "screen": false}, "role": "receiver", "want": "kind-speaker"},
+  {"id": "speaker-wins-over-words", "row": {"name": "Projector speaker", "model": "", "screen": false}, "role": "receiver", "want": "kind-speaker"},
+  {"id": "group", "row": {"name": "Everywhere", "model": "", "group": true}, "role": "receiver", "want": "kind-group"},
+  {"id": "steam-deck", "row": {"name": "steamdeck", "model": ""}, "role": "sender", "want": "kind-console"},
+  {"id": "steam-deck-spaced", "row": {"name": "Anton's Steam Deck", "model": ""}, "role": "receiver", "want": "kind-console"},
+  {"id": "decker-is-no-deck", "row": {"name": "Decker TV", "model": ""}, "role": "receiver", "want": "kind-tv"},
+  {"id": "pixel-phone", "row": {"name": "Pixel 10 Pro XL", "model": ""}, "role": "sender", "want": "kind-phone"},
+  {"id": "ipad", "row": {"name": "iPad Pro", "model": ""}, "role": "receiver", "want": "kind-phone"},
+  {"id": "macbook", "row": {"name": "MacBook Air", "model": ""}, "role": "receiver", "want": "kind-computer"},
+  {"id": "mac-word", "row": {"name": "Anton's Mac", "model": ""}, "role": "receiver", "want": "kind-computer"},
+  {"id": "machine-is-no-mac", "row": {"name": "Machine room", "model": ""}, "role": "receiver", "want": "kind-tv"},
+  {"id": "pc-word", "row": {"name": "Gaming PC", "model": ""}, "role": "receiver", "want": "kind-computer"},
+  {"id": "upc-is-no-pc", "row": {"name": "UPC box", "model": ""}, "role": "receiver", "want": "kind-tv"},
+  {"id": "unknown-sender-is-a-computer", "row": {"name": "toxblh-arrow", "model": ""}, "role": "sender", "want": "kind-computer"},
+  {"id": "unknown-receiver-is-a-tv", "row": {"name": "toxblh-arrow", "model": ""}, "role": "receiver", "want": "kind-tv"},
+  {"id": "laptop-in-russian", "row": {"name": "Ноутбук Антона", "model": ""}, "role": "receiver", "want": "kind-computer"}
+ ],
+ "row": [
+  {"id": "idle-luch-tv", "row": {"way": "luch"}, "want": "way-luch"},
+  {"id": "idle-cast-tv", "row": {"way": "cast"}, "want": "way-cast"},
+  {"id": "idle-speaker-keeps-its-way", "row": {"way": "airplay", "screen": false}, "want": "way-airplay"},
+  {"id": "showing", "row": {"way": "luch", "showing": true}, "want": "state-showing"},
+  {"id": "paused", "row": {"way": "cast", "showing": true, "paused": true}, "want": "state-paused"},
+  {"id": "asleep", "row": {"way": "luch", "asleep": true}, "want": "state-asleep"},
+  {"id": "group-idle", "row": {"group": true}, "want": "kind-group"},
+  {"id": "group-showing", "row": {"group": true, "showing": true}, "want": "state-showing"}
+ ]
+}
