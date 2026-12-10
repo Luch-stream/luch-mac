@@ -65,7 +65,7 @@ struct MainView: View {
                 HomeView(viewer: viewer, pageIndex: .constant(0), onSettings: { tab = "settings" }, receiveOnly: true)
             }
             Tab("Настройки", systemImage: "gearshape", value: "settings") {
-                SettingsView(inTab: true)
+                SettingsView(inTab: true, tvs: model.tvs)
             }
         }
     }
@@ -121,7 +121,7 @@ struct MainView: View {
         case "receive":
             HomeView(viewer: viewer, pageIndex: .constant(0), onSettings: { sidebar = "settings" }, receiveOnly: true)
         case "settings":
-            SettingsView(inTab: true)
+            SettingsView(inTab: true, tvs: model.tvs)
         case let s where s.hasPrefix("album:"):
             GalleryGate(library: model.library) {
                 let id = String(s.dropFirst(6))

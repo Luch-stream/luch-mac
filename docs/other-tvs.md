@@ -16,15 +16,24 @@ is reached (LuchWays); "Other ways…" picks another one by hand.
 | DLNA | SSDP | never | a live MPEG-TS "video" plays seconds late |
 
 `Mirror Screen` on a row takes the first of Luch, Cast, Miracast, AirPlay that the TV has (`pickMirror`, luchd's
-`tv::RANKING`), or the way picked under "Other ways…" when it can show the screen. Media keeps its own order (Luch,
-Cast, DLNA, AirPlay: `pickMedia`), passing by a way that does not play what is cast (Miracast, an AirPlay speaker, an
-old-way AirPlay TV for photos); a Miracast sink plays no files from here, so its row offers the screen only. DLNA stays
-ahead of AirPlay because it tells what plays and when it ends, and an old-way AirPlay TV (below) tells nothing; luch-win
-ranks AirPlay ahead of DLNA today and is to follow this order. What a row offers (Show File…, a link, photos; its badges
-and line) comes from what its device's ways do (`TVOffer`, `Entry.can`), not their kinds: an old-way AirPlay projector
-offers videos and links (its file panel takes no pictures), photos only when another of its ways shows them, and a
-photo cast goes to that way even with AirPlay picked by hand. `luchctl mirror <tv>`
-goes the same way (`--system` for macOS's own AirPlay mirroring).
+`tv::RANKING`), or the way picked under "Other ways…" when it can show the screen. Media keeps its own order, the one
+luchd and luch-win have (`pickMedia`, `Entry.mediaRank`): Luch, Cast, AirPlay paired the HomeKit way, DLNA, and an
+old-way AirPlay TV last (luchd's `media_last`), passing by a way that does not play what is cast (Miracast, an AirPlay
+speaker); a Miracast sink plays no files from here, so its row offers the screen only. A paired AirPlay TV goes ahead
+of DLNA because its play queue tells what plays and when it ends; the old way's `/play` tells nothing, DLNA does. What
+a row offers (Show File…, a link, photos and PDFs; its badges and line) comes from what its device's ways do
+(`TVOffer`, `Entry.can`), not their kinds. `luchctl mirror <tv>` goes the same way (`--system` for macOS's own AirPlay
+mirroring).
+
+**Albums, slideshows and PDFs** (`Album.swift`, `PDFPages.swift`, as luchd's and luch-win's `album.rs`): several
+photos go to every way that shows pictures, one at a time: DLNA and Google Cast by each picture's link (DLNA: one
+`SetAVTransportURI` and `Play` each; Cast: one LOAD each in the same app session), AirPlay as stills (paired: I_PCM;
+the old way: VideoToolbox, below). They turn on `media_cmd` `next`, `prev`, `photo_index` (`index`) and `luchctl
+page`, and every state says `photos` and `photo_index`. `interval` (at least 2 s) makes a slideshow that turns by
+itself, the last to the first; `pause`, `play` and `toggle` hold it, a turn by hand starts the wait again. A PDF goes
+as pictures of its pages: drawn by PDFKit 1920 px wide as JPEGs, the page shown now and the next one made as they come,
+served like any photo; the cast answers `doc`. The TV's menu has Previous/Next (Page or Photo) and the slideshow's
+pause.
 
 ## AirPlay: ours first, the system's second
 
@@ -53,7 +62,15 @@ Ported from luchd's `airplay/` (tvpipe's sender spec, the "HAP profile"), so the
   links by AirPlay 1's `POST /play` (a binary plist) on its `_airplay._tcp` port (7000), unpaired, then `/rate`,
   `/scrub`, `/stop` (luch-win 4697b0f, shown live on a MoGo 4, 2026-12-06). Its `/playback-info` says only
   `readyToPlay` 0, so the state and position are what was asked (pause, seek, play) and its end is not seen: the row
-  plays until stopped. No photos there: they would need FairPlay's mirroring.
+  plays until stopped.
+- **Photos to the old way** (`FairPlay.swift`, `AirPlayRawPairing.swift`, `AirPlayStills.swift`; luch-win's
+  `fairplay.rs`, `still.rs`): on the RTSP of its `_raop._tcp` port (XGIMI's 7001, noted by `AirPlayDNS.raopBrowser`),
+  the raw pairing where `ft` has bit 27, FairPlay SAP's `fp-setup` (m1-m4), our key wrapped in `ekey` with `eiv` and
+  `et` 32 at the session's root; a mirroring session with the RTSP and events plain, no sound, the frames under one
+  AES-128-CTR keystream. Each picture is one IDR made by VideoToolbox (no SEI, an SPS without reordering; I_PCM is more
+  than XGIMI's decoder takes), as two IDRs whose `idr_pic_id`s take turns, three in a row, again on a keyframe ask and
+  every 10 s. A TV that also has Google Cast is woken through it first (its screensaver ends a picture at once) and,
+  when it still ends one within 4 s, woken and shown it again once.
 
 The menu of an AirPlay row: **Mirror with Luch (AirPlay)** (the default for a TV that pairs the HomeKit way), **Mirror
 with macOS…** (AVFoundation's `AVOutputContext.sharedSystemScreenContext`, found at run time; Displays settings when it
@@ -68,8 +85,9 @@ slot is the Mac's own; luchd's `group.rs` is the reference).
 Rows: `_airplay._tcp` with the screen bit (7) or HomeKit-paired sound (9), not an AirPort, and not this Mac's own
 AirPlay Receiver. A HomePod announces the screen bit; its model (`AudioAccessory`) makes it a speaker. An
 announcement without `deviceid` (XGIMI's, AirPlay 1 receiver apps) goes by its address (`airplay:at-<address>`, luch-win
-c698674), so it joins the TV's Cast and DLNA ways in one row; the system's mirroring finds it by its name. The Mac does
-not follow `_raop._tcp`, so such a row is not renamed by its MAC as on Windows and Linux.
+c698674), so it joins the TV's Cast and DLNA ways in one row; the system's mirroring finds it by its name. `_raop._tcp`
+is followed only for the old way's RTSP port and feature bits (no rows of its own), so such a row is not renamed by its
+MAC as on Windows and Linux.
 
 ## Speakers: Cast, Cast groups, DLNA
 

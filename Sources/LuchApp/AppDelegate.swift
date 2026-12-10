@@ -229,6 +229,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         // Other TVs (DLNA, Chromecast, AirPlay screens) are real ones: not for a test instance.
         if !Home.isolated {
             caster.tvs.browse(AirPlayDNS.browser())
+            // The old way's RTSP port (XGIMI's), for photos as stills: no rows of its own.
+            caster.tvs.browse(AirPlayDNS.raopBrowser())
             caster.tvs.browse(MiceDNS.browser())
             caster.tvs.start()
         }

@@ -46,6 +46,8 @@ final class FakeTV {
     var pingsFromSender = 0
     /// A status to push to the sender now (the TV's remote, the end of the video).
     var push: [String: Any]?
+    /// The next LOADs taken and never answered (a TV still fetching a large picture).
+    var loadsUnanswered = 0
 
     init(dur: Double) {
         self.dur = dur
@@ -138,6 +140,17 @@ final class FakeCast: @unchecked Sendable {
             t.app = nil
             t.mirror = nil
             t.push = t.receiverStatus(0)
+        }
+    }
+
+    /// Another phone loads its own media into our app session (the Default Media Receiver is shared).
+    func loadFromAnother(_ url: String) {
+        with { t in
+            t.mediaSession += 1
+            t.content = url
+            t.state = "PLAYING"
+            t.idleReason = nil
+            t.push = t.mediaStatus(0)
         }
     }
 
@@ -269,6 +282,11 @@ final class FakeCast: @unchecked Sendable {
 
     private func media(_ type: String, _ id: Int, _ v: [String: Any]) -> [String: Any]? {
         if type == "LOAD" {
+            let silent = with { t in
+                defer { t.loadsUnanswered = max(0, t.loadsUnanswered - 1) }
+                return t.loadsUnanswered > 0
+            }
+            if silent { return nil }
             let media = v["media"] as? [String: Any] ?? [:]
             guard let url = media["contentId"] as? String else { return nil }
             let delay = with { $0.loadDelay }

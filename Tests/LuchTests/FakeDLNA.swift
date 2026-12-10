@@ -59,6 +59,8 @@ struct Fetch {
 
 final class FakeAV {
     var state = "NO_MEDIA_PRESENT"
+    /// The next Plays refused with 701 (a TV busy a moment), the link already taken.
+    var failPlays = 0
     var uri = ""
     var meta = ""
     var pos = 0.0
@@ -300,6 +302,10 @@ final class FakeRenderer {
             let t = now()
             switch action {
             case "Play":
+                if a.failPlays > 0 {
+                    a.failPlays -= 1
+                    return .failure(UPnPFault((701, "Transition not available")))
+                }
                 if a.state == "NO_MEDIA_PRESENT" { return .failure(UPnPFault((701, "Transition not available"))) }
                 if args["Speed"] != "1" { return .failure(UPnPFault((717, "Play speed not supported"))) }
                 if a.state == "PAUSED_PLAYBACK" {

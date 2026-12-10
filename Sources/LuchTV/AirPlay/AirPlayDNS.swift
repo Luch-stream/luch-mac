@@ -59,16 +59,24 @@ public struct AirPlayInfo: Equatable, Sendable {
             || oldWayVideo
     }
 
-    /// The old way, keyed by FairPlay (XGIMI's projectors, an Apple TV 3): its videos and links go by AirPlay 1's
-    /// `POST /play` on its `_airplay._tcp` port, unpaired (luch-win 4697b0f, shown live on a MoGo 4). Its photos are
-    /// not taken: they would need FairPlay's mirroring, which only macOS has.
-    public var oldWayVideo: Bool { fairPlayOnly && has(AirPlayDNS.fairPlay) && has(AirPlayDNS.videoV1) }
+    /// The old way, keyed by FairPlay SAP (XGIMI's projectors, an Apple TV 3): its photos are mirrored as stills
+    /// keyed by FairPlay (AirPlayStill.showOldWay, luch-win's still.rs), on the RTSP of its `_raop._tcp` port.
+    public var oldWay: Bool { fairPlayOnly && has(AirPlayDNS.fairPlay) }
+
+    /// The old way's videos and links go by AirPlay 1's `POST /play` on its `_airplay._tcp` port, unpaired (luch-win
+    /// 4697b0f, shown live on a MoGo 4).
+    public var oldWayVideo: Bool { oldWay && has(AirPlayDNS.videoV1) }
 
     /// What it does here, as `TVKind.can` words.
     public var can: [String] {
         var c: [String] = []
         if screen { c.append("mirror") }
-        if oldWayVideo { c.append("media") } else if media { c += ["media", "photo"] }
+        if oldWay {
+            if oldWayVideo { c.append("media") }
+            c.append("photo")
+        } else if media {
+            c += ["media", "photo"]
+        }
         if sound { c += ["audio", "volume"] }
         return c
     }
@@ -77,7 +85,7 @@ public struct AirPlayInfo: Equatable, Sendable {
 public enum AirPlayDNS {
     public static let type = "_airplay._tcp"
     /// Feature bits (TXT `features`, two 32-bit words), as OwnTone, pyatv, tvpipe and luchd name them.
-    static let videoV1 = 0, photo = 1, screenBit = 7, audio = 9, fairPlay = 14, thirdPartyBit = 26, coreUtilsPairing = 38
+    static let videoV1 = 0, photo = 1, screenBit = 7, audio = 9, fairPlay = 14, thirdPartyBit = 26, legacyPairing = 27, coreUtilsPairing = 38
     static let hevc = 42, systemPairing = 43, hkPairing = 46, transientPairing = 48, videoV2 = 49, thirdPartyTV = 51
 
     public static func has(_ f: UInt64, _ bit: Int) -> Bool { f >> UInt64(bit) & 1 == 1 }
@@ -145,6 +153,69 @@ public enum AirPlayDNS {
         var b = Array(SHA256.hash(data: Data(senderID.utf8)).prefix(6))
         b[0] = (b[0] | 0x02) & 0xfe
         return b.map { String(format: "%02X", $0) }.joined(separator: ":")
+    }
+
+    // MARK: - the old way's RTSP port
+
+    public static let raopType = "_raop._tcp"
+
+    /// What `_raop._tcp` announced at an address: the old way's RTSP is on its port (a projector's `_airplay._tcp`
+    /// port is AirPlay 1's web server; XGIMI's RAOP one is 7001), and some feature bits only its `ft` says (27, the
+    /// raw pairing). It adds no row of its own: the `_airplay._tcp` announcement at the address is the device.
+    public struct RAOP: Equatable, Sendable {
+        public var port: UInt16
+        public var features: UInt64
+        /// `et`: the encryption types it takes (3 FairPlay, 5 FairPlay SAPv2.5).
+        public var et: [Int]
+        public var password: Bool
+    }
+
+    /// By address, and the address each announcing instance was last heard at.
+    static let raops = Locked<(at: [String: RAOP], instances: [String: String])>(([:], [:]))
+
+    /// Notes a `_raop._tcp` announcement (its instance is "<MAC>@<name>"); a test notes its fake's. An instance heard
+    /// at a new address is no longer at the old one, which another device may take.
+    public static func noteRAOP(address: String, port: UInt16, txt: [String: String], instance: String? = nil) {
+        let r = RAOP(port: port, features: features(txt["ft"] ?? "0"),
+                     et: (txt["et"] ?? "").split(separator: ",").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) },
+                     password: txt["pw"] == "true" || txt["pw"] == "1")
+        raops.withLock { c in
+            if let instance {
+                if let old = c.instances[instance], old != address { c.at[old] = nil }
+                c.instances[instance] = address
+            }
+            c.at[address] = r
+        }
+    }
+
+    /// Forgets what was heard at `address` (a test's fake gone).
+    public static func forgetRAOP(address: String) {
+        raops.withLock { c in
+            c.at[address] = nil
+            c.instances = c.instances.filter { $0.value != address }
+        }
+    }
+
+    /// The `_raop._tcp` announcement heard at `address`, if any.
+    public static func raop(at address: String) -> RAOP? { raops.withLock { $0.at[address] } }
+
+    /// The browser that notes `_raop._tcp` announcements (no rows of its own).
+    public static func raopBrowser() -> ServiceBrowser {
+        ServiceBrowser(type: raopType) { address, port, txt, instance in
+            noteRAOP(address: address, port: port, txt: txt, instance: instance)
+            return nil
+        }
+    }
+
+    /// The old way's target: the RTSP of its `_raop._tcp` port when heard (else its own port, as an Apple TV 3 has
+    /// one for both), the feature bits of both announcements.
+    static func oldWayTarget(_ d: Device, info: AirPlayInfo) -> AirPlayTarget {
+        var t = AirPlayTarget(d, info: info, senderID: "luch", ourName: "Luch")
+        if let r = raop(at: d.address) {
+            t.port = r.port
+            t.features |= r.features
+        }
+        return t
     }
 
     /// What a device that mirrors only the old way is told.

@@ -120,6 +120,22 @@ final class AirPlayScreenTests: XCTestCase {
         XCTAssertNil(fresh.pack([0, 0, 1, 0x41, 1]), "nothing to show before parameter sets")
     }
 
+    /// Encoders may put SEI before the slices. XGIMI's receiver (APS) takes a picture whose first unit is not the
+    /// IDR's as no key frame, and its decoder shows nothing until a later one: SEI is left out, so the IDR comes first
+    /// (luch-win b47add2).
+    func testSEIIsLeftOutSoAnIDRComesFirst() throws {
+        let sps: [UInt8] = [0x67, 0x4d, 0x00, 0x28, 0xac]
+        let pps: [UInt8] = [0x68, 0xeb, 0xc3]
+        var au: [UInt8] = [0, 0, 0, 1, 0x09, 0xf0, 0, 0, 0, 1] + sps + [0, 0, 1] + pps
+        au += [0, 0, 1, 0x06, 0x05, 0x01, 0xaa, 0x80]
+        au += [0, 0, 1, 0x06, 0x01, 0x01, 0xbb, 0x80]
+        au += [0, 0, 1, 0x65, 0x88, 0x84]
+        var packer = AirPlayScreen.Packer(codec: .h264, size: (1920, 1080))
+        let p = try XCTUnwrap(packer.pack(au))
+        XCTAssertTrue(p.idr)
+        XCTAssertEqual(p.unit, [0, 0, 0, 3, 0x65, 0x88, 0x84])
+    }
+
     func testHEVCGoesAsAnHvc1SampleEntry() throws {
         let vps: [UInt8] = [0x40, 0x01, 0x0c, 0x01]
         let sps: [UInt8] = [0x42, 0x01, 0x01, 0x01, 0x60, 0, 0, 0, 0x90, 0, 0, 0, 0, 0, 0x5d, 0xa0]

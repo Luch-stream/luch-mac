@@ -118,6 +118,80 @@ public enum DLNA {
         return s
     }
 
+    /// Every how often a renderer showing pictures is asked whether it is still there and still ours.
+    static let picturePoll = 2.0
+
+    /// One picture: its link, then Play. A TV that takes no new link while it shows one is stopped first.
+    static func show(_ av: Soap, _ m: Media) throws {
+        let set = { av.call("SetAVTransportURI", [("InstanceID", "0"), ("CurrentURI", m.url), ("CurrentURIMetaData", didl(m))]) }
+        if case .failure = set() {
+            _ = av.call("Stop", [("InstanceID", "0")])
+            _ = try set().get()
+        }
+        _ = try av.call("Play", [("InstanceID", "0"), ("Speed", "1")]).get()
+    }
+
+    /// Shows the pictures of `m` (an album, a PDF's pages, a slideshow) one at a time, as luch-win's dlna.rs
+    /// `show_photos`; returns once the TV shows the first. The session ends when the TV is gone or shows something
+    /// else; a TV says STOPPED or PLAYING of a picture as it likes (many stop once it is on the screen), so neither ends
+    /// it.
+    static func showAlbum(_ d: Device, _ m: Media, onState: StateSink?) throws -> TVSession {
+        guard case let .dlna(avURL, avType, rendering) = d.control else { throw TVError("not a DLNA renderer") }
+        let av = Soap(url: avURL, type: avType)
+        let rc = rendering.map { Soap(url: $0.url, type: $0.type) }
+        let album = Album(m)
+        try album.ready(album.index)
+        _ = av.call("Stop", [("InstanceID", "0")])
+        try show(av, album.shown)
+        let s = TVSession(device: d, onState: onState)
+        s.tell.asked()
+        album.say(s.tell)
+        let player = Player(av: av, rc: rc, session: s, media: m)
+        Thread.detachNewThread {
+            var failures = 0
+            var nextPoll = now() + picturePoll
+            let tell = s.tell
+            let why: String = {
+                while true {
+                    album.tick(tell: tell) { try show(av, $0) }
+                    let until = min(nextPoll, album.deadline ?? nextPoll)
+                    if let (a, reply) = s.asks.take(until: until) {
+                        switch a {
+                        case .leave:
+                            reply.send(.success(nil))
+                            return "replaced"
+                        case .stop:
+                            reply.send(av.call("Stop", [("InstanceID", "0")]).map { _ in nil })
+                            return "sender"
+                        case .cmd(let c):
+                            tell.asked()
+                            reply.send(album.answer(c, tell: tell) { try show(av, $0) }
+                                ?? .failure(TVError("pictures turn with next, prev and photo_index")))
+                        case .volume(let v):
+                            reply.send(rc.map { player.volume($0, v) } ?? .failure(TVError("the TV keeps its volume to itself")))
+                        }
+                        continue
+                    }
+                    guard now() >= nextPoll else { continue }
+                    nextPoll = now() + picturePoll
+                    switch DLNA.poll(av) {
+                    case .success(let seen):
+                        failures = 0
+                        if !seen.uri.isEmpty, !album.holds(seen.uri) { return "replaced" }
+                    case .failure(let e):
+                        failures += 1
+                        if failures >= 3 {
+                            log("dlna: \(e.message)")
+                            return "gone"
+                        }
+                    }
+                }
+            }()
+            s.finish(why)
+        }
+        return s
+    }
+
     /// Sets (or reads) the volume of renderer `d` over RenderingControl, nothing playing for us: a speaker playing
     /// this Mac's sound.
     public static func setVolume(_ d: Device, _ v: VolumePayload) throws -> VolumePayload {

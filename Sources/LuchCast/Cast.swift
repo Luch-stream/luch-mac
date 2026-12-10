@@ -80,7 +80,7 @@ public enum Cast {
         return String(name[name.index(after: dot)...]).lowercased()
     }
 
-    static func isURL(_ s: String) -> Bool { s.hasPrefix("http://") || s.hasPrefix("https://") }
+    public static func isURL(_ s: String) -> Bool { s.hasPrefix("http://") || s.hasPrefix("https://") }
 
     public static func mime(_ s: String) -> String {
         switch ext(s) {
@@ -183,7 +183,7 @@ public enum Cast {
     }
     #endif
 
-    static func fileURL(_ s: String) throws -> URL {
+    public static func fileURL(_ s: String) throws -> URL {
         let raw = s.hasPrefix("file://") ? (URL(string: s)?.path ?? s) : s
         let u = URL(fileURLWithPath: (raw as NSString).expandingTildeInPath).standardizedFileURL
         var dir: ObjCBool = false

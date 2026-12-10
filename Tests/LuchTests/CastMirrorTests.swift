@@ -211,7 +211,7 @@ final class CastMirrorTests: XCTestCase {
         guard case .airplay(let info) = d.control else { return XCTFail("not an AirPlay control") }
         XCTAssertEqual(info.deviceID, "")
         XCTAssertTrue(info.fairPlayOnly)
-        XCTAssertEqual(d.can, ["mirror", "media"], "no photos: those would need FairPlay's mirroring")
+        XCTAssertEqual(d.can, ["mirror", "media", "photo"], "photos as stills, keyed by FairPlay")
         let ap = Entry(d)
         let cast = Entry(kind: .cast, id: "cast:p", name: "Projector", model: "", address: "192.0.2.82", port: 8009)
         let dlna = Entry(kind: .dlna, id: "dlna:p", name: "Projector", model: "", address: "192.0.2.82", port: 1400)
@@ -219,7 +219,7 @@ final class CastMirrorTests: XCTestCase {
                          port: 7250)
         XCTAssertEqual(group([ap, cast, dlna]).map { $0.map(\.kind) }, [[.cast, .dlna, .airplay]])
         XCTAssertEqual(pickMedia(group([ap, cast, dlna]), id: d.id, forced: nil)?.kind, .cast)
-        XCTAssertEqual(pickMedia(group([ap, dlna]), id: d.id, forced: nil)?.kind, .dlna)
+        XCTAssertEqual(pickMedia(group([ap, dlna]), id: d.id, forced: nil)?.kind, .dlna, "the old way after DLNA")
         // Miracast shows the screen only: a link goes to the AirPlay way past it.
         XCTAssertEqual(pickMedia(group([ap, mice]), id: d.id, forced: nil)?.kind, .airplay)
         XCTAssertEqual(pickMedia(group([ap, cast]), id: "cast:p", forced: .airplay)?.kind, .airplay)
@@ -254,8 +254,9 @@ final class CastMirrorTests: XCTestCase {
         guard case .airplay(let oldInfo)? = old?.control else { return XCTFail("not an AirPlay control") }
         XCTAssertTrue(oldInfo.fairPlayOnly)
         XCTAssertEqual(AirPlayDNS.noScreen(oldInfo), AirPlayDNS.fairPlayWords)
-        // Its videos and links go by AirPlay 1's `/play`, unpaired (its `features` have bits 0 and 14).
-        XCTAssertEqual(old?.can, ["mirror", "media"])
+        // Its videos and links go by AirPlay 1's `/play`, unpaired (its `features` have bits 0 and 14); its photos as
+        // stills mirrored the old way, keyed by FairPlay.
+        XCTAssertEqual(old?.can, ["mirror", "media", "photo"])
         // Without FairPlay's bit or AirPlay 1's video bit, still only mirrored by macOS.
         let older = AirPlayDNS.device(address: "192.168.1.33", port: 7000,
                                       txt: ["deviceid": "AA:BB:CC:DD:EE:02", "features": "0x5A7FBFF6", "model": "AppleTV3,2"],

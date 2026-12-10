@@ -6,6 +6,7 @@ import Foundation
 import LuchCast
 import LuchNet
 import LuchProto
+import LuchScreenSend
 import Observation
 import UIKit
 
@@ -19,6 +20,9 @@ final class TVs {
         /// "allow" (the TV asks its person first), "code" (type the code it shows), "failed".
         var step: String
         var reason: String?
+        /// The broadcast extension's pairing (its own certificate, PROTOCOL.md 3a): the code goes to it over the
+        /// loopback line, not to this app's Connector.
+        var viaBroadcast = false
     }
 
     private(set) var list: [Receiver] = []
@@ -29,13 +33,23 @@ final class TVs {
     /// pairing still goes on, the TV is told at once and takes its code down.
     var pairing: Pairing? {
         didSet {
-            if let old = oldValue, pairing?.id != old.id {
+            guard let old = oldValue, pairing?.id != old.id || pairing?.viaBroadcast != old.viaBroadcast else { return }
+            if !old.viaBroadcast {
                 Task { await Connector.shared.cancelPairing(old.id) }
+            } else if !settlingBroadcast, ["allow", "code"].contains(old.step) {
+                // The person closed the card while the TV still asks: the extension gives up and ends the broadcast.
+                configServer.send(.cancelPairing)
             }
         }
     }
+    /// The extension itself moved its pairing on (paired, failed): closing the card then gives nothing up.
+    private var settlingBroadcast = false
     /// The last thing that went wrong, in words, for a banner.
     var problem: String?
+    /// What the broadcast extension last said it is doing, or how the broadcast ended; empty before any.
+    private(set) var broadcastStatus = ""
+    /// The extension ended with words (not stopped on the phone): `broadcastStatus` is an error.
+    private(set) var broadcastFailed = false
 
     /// Every message of the open session, on the main actor.
     var onMessage: ((Message) -> Void)?
@@ -47,6 +61,19 @@ final class TVs {
     var chosen: Receiver? { list.first { $0.id == chosenID } }
 
     init() {
+        configServer.onPairing = { [weak self] id, name, step, reason in
+            self?.broadcastPairing(id: id, name: name, step: step, reason: reason)
+        }
+        configServer.onStatus = { [weak self] text in
+            self?.broadcastStatus = text
+            self?.broadcastFailed = false
+        }
+        configServer.onEnded = { [weak self] words in
+            self?.broadcastStatus = words ?? "Трансляция остановлена"
+            self?.broadcastFailed = words != nil
+        }
+        configServer.forgetAll = Self.forgetBroadcastPins
+        configServer.onForgetSent = { Self.forgetBroadcastPins = false }
         Connector.shared.onPairChanged = { [weak self] id, state in
             let step = state["step"] as? String ?? ""
             let name = state["name"] as? String ?? id
@@ -57,13 +84,16 @@ final class TVs {
 
     func start() {
         if let fake = GalleryDebug.fakeTV {
-            // Screenshots and tests on the simulator: one receiver on loopback, nothing announced or looked for.
+            // Screenshots and tests on the simulator: one receiver on loopback, nothing announced or looked for; the
+            // broadcast extension mirrors to it (its debug build on the simulator lets loopback through).
             list = [fake]
             chosenID = chosenID ?? fake.id
+            configServer.target = chosen.map(BroadcastLink.Target.init)
+            startConfigServer()
             return
         }
         guard poll == nil else { return }
-        configServer.start()
+        startConfigServer()
         discovery.onUpdate = nil
         discovery.start()
         // Discovery calls back on its own threads; the list is read here a few times a second instead.
@@ -75,11 +105,37 @@ final class TVs {
         }
     }
 
+    private func startConfigServer() {
+        if !configServer.start() {
+            broadcastStatus = "Повтор экрана недоступен: порт \(BroadcastLink.port) занят другим приложением"
+            broadcastFailed = true
+        }
+    }
+
+    /// Settings → Forget TVs: the broadcast extension forgets its pins the next time it starts (it runs only while
+    /// it broadcasts). Kept until it was told.
+    static var forgetBroadcastPins: Bool {
+        get { UserDefaults.standard.bool(forKey: "broadcast.forgetPins") }
+        set { UserDefaults.standard.set(newValue, forKey: "broadcast.forgetPins") }
+    }
+
+    /// Forgets every TV this app paired with, and has the broadcast extension forget its own at its next start.
+    func forgetPairings() {
+        for p in Connector.shared.paired() {
+            if let id = p["id"] as? String { try? Connector.shared.forget(id) }
+        }
+        Self.forgetBroadcastPins = true
+        configServer.forgetAll = true
+    }
+
     private func refresh() {
         let mine = Set(netInterfaces().map(\.addr))
         // This device announces itself as a receiver too: it is not a TV to show things on.
         let found = discovery.all().filter { r in parseIPv4(r.address).map { !mine.contains($0) } ?? true }
         if found.map(\.id) != list.map(\.id) || found.map(\.address) != list.map(\.address) { list = found }
+        // The broadcast extension mirrors to the chosen TV, also the one remembered from the last launch (only
+        // choosing it again set this before, so a broadcast after a restart found no TV).
+        configServer.target = chosen.map(BroadcastLink.Target.init)
     }
 
     func choose(_ r: Receiver) {
@@ -87,9 +143,7 @@ final class TVs {
         chosenID = r.id
         UserDefaults.standard.set(r.id, forKey: "gallery.tv")
         // The broadcast extension mirrors to the same TV.
-        let target = SendTarget(id: r.id, name: r.name, host: r.address, port: r.port, model: r.model)
-        SendConfig.store(target)
-        configServer.target = target
+        configServer.target = BroadcastLink.Target(r)
         let old = session
         session = nil
         Task { await old?.close() }
@@ -116,6 +170,15 @@ final class TVs {
     /// The code typed for the TV that asked; the next `connect` gets in.
     func pair(code: String) async {
         guard let p = pairing else { return }
+        if p.viaBroadcast {
+            // The extension checks it with the TV and says how it went (paired closes the card). No extension on the
+            // line: the broadcast is over, and the code would go nowhere.
+            if !configServer.send(.code(code)) {
+                pairing?.step = "failed"
+                pairing?.reason = "Трансляция уже закончилась: код никуда не ушёл. Начните повтор экрана снова."
+            }
+            return
+        }
         do {
             try await Connector.shared.pair(p.id, code: code)
             pairing = nil
@@ -129,6 +192,24 @@ final class TVs {
         let old = session
         session = nil
         Task { await old?.close() }
+    }
+
+    /// The broadcast extension's pairing with the TV, as it reports it over the loopback line.
+    private func broadcastPairing(id: String, name: String, step: String, reason: String?) {
+        settlingBroadcast = true
+        defer { settlingBroadcast = false }
+        switch step {
+        case "allow", "code":
+            pairing = Pairing(id: id, name: name, step: step, reason: reason, viaBroadcast: true)
+        case "paired":
+            if pairing?.viaBroadcast == true { pairing = nil }
+        case "failed":
+            if pairing?.viaBroadcast == true {
+                pairing = Pairing(id: id, name: name, step: step, reason: reason, viaBroadcast: true)
+            }
+        default:
+            break
+        }
     }
 
     private func pairingChanged(id: String, name: String, step: String, reason: String?) {

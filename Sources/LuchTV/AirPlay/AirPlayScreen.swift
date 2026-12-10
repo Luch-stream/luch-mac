@@ -164,6 +164,27 @@ enum AirPlayScreen {
         }
     }
 
+    /// How a session's frames are keyed: from the pairing (ChaCha20-Poly1305), or the old way (one AES-CTR keystream
+    /// of FairPlay's key: the header says the plain length, nothing is added).
+    enum Sealer {
+        case pairing(FrameSeal)
+        case fairPlay(FairPlay.Ctr)
+
+        mutating func frame(idr: Bool, time: UInt64, _ plain: [UInt8]) -> [UInt8] {
+            switch self {
+            case .pairing(var s):
+                let out = s.frame(idr: idr, time: time, plain)
+                self = .pairing(s)
+                return out
+            case .fairPlay(var c):
+                var body = plain
+                c.apply(&body)
+                self = .fairPlay(c)
+                return frameHeader(sealedLength: plain.count, idr: idr, time: time) + body
+            }
+        }
+    }
+
     /// The NAL units of an Annex-B access unit, without their start codes.
     static func nalUnits(_ b: [UInt8]) -> [ArraySlice<UInt8>] {
         var starts: [Int] = []
@@ -267,7 +288,9 @@ enum AirPlayScreen {
                     switch first & 0x1f {
                     case 7: sps = Array(n); keep = false
                     case 8: pps = Array(n); keep = false
-                    case 9: keep = false
+                    // Access unit delimiters, and SEI: XGIMI's receiver takes a picture as a key frame only when its
+                    // first unit is the IDR's (luch-win b47add2).
+                    case 9, 6: keep = false
                     case let t: idr = idr || t == 5
                     }
                 case .hevc:

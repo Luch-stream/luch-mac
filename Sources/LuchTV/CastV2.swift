@@ -366,9 +366,28 @@ public enum CastV2 {
         }
     }
 
+    /// Wakes the TV: the Default Media Receiver launched and stopped again, so nothing of it stays on the screen. An
+    /// Android TV's screensaver goes with the launch (and ends AirPlay pictures at once while it shows: AirPlayStill),
+    /// as luch-win's castv2.rs `wake`.
+    public static func wake(_ d: Device) throws {
+        let l = try launch(d, app: defaultMediaReceiver)
+        if let id = l.ch.request(platform, nsReceiver, ["type": "STOP", "sessionId": l.appSession]) {
+            _ = try? l.ch.answer(id, within: 3)
+        }
+        l.ch.send(l.transport, nsConnection, ["type": "CLOSE"])
+        l.ch.send(platform, nsConnection, ["type": "CLOSE"])
+        l.ch.stream.close()
+        // An XGIMI takes the next AirPlay picture into no window while the Cast app is still closing.
+        Thread.sleep(forTimeInterval: 2)
+    }
+
     /// Launches the Default Media Receiver on `d` and loads `m`; returns once it plays or buffers.
+    /// Several pictures (an album, a PDF's pages, a slideshow) go one LOAD each in the same app session (Album).
     static func play(_ d: Device, _ m: Media, onState: StateSink?) throws -> TVSession {
-        try play(d, onState: onState) { load(m, session: $0) }
+        let album = Album.wanted(m) ? Album(m) : nil
+        try album?.ready(album!.index)
+        let first = album?.shown ?? m
+        return try play(d, onState: onState, album: album) { load(first, session: $0) }
     }
 
     /// Launches the Default Media Receiver on `d` and has it play the live stream `m` (a speaker group, a speaker
@@ -378,7 +397,7 @@ public enum CastV2 {
         try play(d, onState: onState, stopOnFail: true) { loadLive(m, session: $0) }
     }
 
-    static func play(_ d: Device, onState: StateSink?, stopOnFail: Bool = false,
+    static func play(_ d: Device, onState: StateSink?, stopOnFail: Bool = false, album: Album? = nil,
                      body: (String) -> [String: Any]) throws -> TVSession {
         let l = try launch(d, app: defaultMediaReceiver)
         let ch = l.ch
@@ -393,6 +412,8 @@ public enum CastV2 {
             }
             let s = TVSession(device: d, onState: onState)
             let p = Player(ch: ch, transport: l.transport, appSession: l.appSession, volume: l.volume, session: s)
+            p.album = album
+            if album != nil { s.tell.asked() }
             s.noteVolume(p.volumeNow)
             if let why = p.status(first) {
                 // Over before it began (a picture shown and done, an error): the session ends with this. A live
@@ -430,6 +451,11 @@ public enum CastV2 {
         var volume: [String: Any]
         var pending: [Int: Reply] = [:]
         let session: TVSession
+        /// The pictures it turns through; their states are the album's, a picture's end is no end.
+        var album: Album?
+        /// A picture's LOAD not answered yet: its request, the album's picture, the ask that turned to it (nil: the
+        /// slideshow) and until when it is waited for. Answered in the loop, so a stop or the TV meanwhile is heard.
+        var loading: (id: Int, n: Int, reply: Reply?, until: Double)?
 
         init(ch: Channel, transport: String, appSession: String, volume: [String: Any], session: TVSession) {
             self.ch = ch
@@ -442,6 +468,17 @@ public enum CastV2 {
         /// Tells a MEDIA_STATUS as a media_state; the reason when it ends the session.
         func status(_ v: [String: Any]) -> String? {
             let tell = session.tell
+            if let album {
+                if let s = (v["status"] as? [[String: Any]])?.first {
+                    // Another phone's media loaded into the app session: the album is over.
+                    if let url = (s["media"] as? [String: Any])?["contentId"] as? String, !url.isEmpty, !album.holds(url) {
+                        return "replaced"
+                    }
+                    if let id = (s["mediaSessionId"] as? NSNumber)?.intValue { mediaSession = id }
+                }
+                album.say(tell)
+                return nil
+            }
             guard let s = (v["status"] as? [[String: Any]])?.first else {
                 // Nothing loaded any more: stopped on the TV (or by another phone).
                 return mediaSession != nil ? "receiver" : nil
@@ -541,7 +578,17 @@ public enum CastV2 {
             var nextPing = now() + pingEvery
             let why: String = {
                 while true {
-                    guard let e = ch.next(until: nextPing) else {
+                    if let album, loading == nil, let n = album.dueTurn(), !turn(album, to: n, reply: nil) {
+                        return "gone"
+                    }
+                    let wake = loading?.until ?? album?.deadline ?? nextPing
+                    guard let e = ch.next(until: min(nextPing, wake)) else {
+                        if let l = loading, now() >= l.until {
+                            loading = nil
+                            if let album { missed(album, l.reply, "the Chromecast did not answer the picture's LOAD") }
+                            continue
+                        }
+                        if now() < nextPing { continue }
                         if now() - ch.lastIn > deadAfter { return "gone" }
                         if !ch.send(platform, nsHeartbeat, ["type": "PING"]) { return "gone" }
                         nextPing = now() + pingEvery
@@ -561,6 +608,22 @@ public enum CastV2 {
                             return "sender"
                         case .cmd(let c):
                             session.tell.asked()
+                            if let album, case .success(.to(let n))? = album.turn(c), n != album.index {
+                                if loading != nil {
+                                    reply.send(.failure(TVError("the Chromecast is still loading a picture, try again")))
+                                } else if !turn(album, to: n, reply: reply) {
+                                    return "gone"
+                                }
+                                continue
+                            }
+                            if let album, let r = album.answer(c, tell: session.tell, show: { _ in }) {
+                                reply.send(r)
+                                continue
+                            }
+                            if album != nil {
+                                reply.send(.failure(TVError("pictures turn with next, prev and photo_index")))
+                                continue
+                            }
                             req = mediaRequest(c).map { (transport, nsMedia, $0) }
                         case .volume(let v):
                             req = .success((platform, nsReceiver, volumeRequest(v)))
@@ -576,6 +639,10 @@ public enum CastV2 {
                         }
                     case .message(let m):
                         let v = m.body
+                        if let l = loading, (v["requestId"] as? NSNumber)?.intValue == l.id {
+                            if let reason = loaded(l, v) { return reason }
+                            continue
+                        }
                         let answer = (v["requestId"] as? NSNumber).map(\.intValue).flatMap { $0 != 0 ? pending.removeValue(forKey: $0) : nil }
                         let type = v["type"] as? String ?? ""
                         switch type {
@@ -596,9 +663,52 @@ public enum CastV2 {
                 }
             }()
             for (_, r) in pending { r.send(.failure(TVError("the Chromecast is no longer playing"))) }
+            loading?.reply?.send(.failure(TVError("the Chromecast is no longer playing")))
+            loading = nil
             for case .ask(_, let r) in ch.inbox.close() { r.send(.failure(TVError("the Chromecast is no longer playing"))) }
             ch.stream.close()
             session.finish(why)
+        }
+
+        /// Sends the LOAD of the album's picture `n` in our app session; its answer comes to the loop (`loaded`).
+        /// False when the TV went away.
+        func turn(_ album: Album, to n: Int, reply: Reply?) -> Bool {
+            do {
+                try album.ready(n)
+            } catch {
+                missed(album, reply, error.localizedDescription)
+                return true
+            }
+            guard let id = ch.request(transport, nsMedia, CastV2.load(album.items[n], session: appSession)) else {
+                reply?.send(.failure(TVError("the Chromecast went away")))
+                return false
+            }
+            loading = (id, n, reply, now() + 30)
+            return true
+        }
+
+        /// The answer to a picture's LOAD: the album turned, or the turn missed. The reason when it ends the session.
+        func loaded(_ l: (id: Int, n: Int, reply: Reply?, until: Double), _ v: [String: Any]) -> String? {
+            loading = nil
+            guard let album else { return nil }
+            guard v["type"] as? String == "MEDIA_STATUS" else {
+                missed(album, l.reply, "the Chromecast could not show it: \(v["reason"] as? String ?? v["type"] as? String ?? "?")")
+                return nil
+            }
+            album.turned(l.n)
+            let why = status(v)
+            l.reply?.send(.success(nil))
+            return why
+        }
+
+        /// A turn that did not happen: the ask hears why, a slideshow tries again after its interval.
+        func missed(_ album: Album, _ reply: Reply?, _ why: String) {
+            if let reply {
+                reply.send(.failure(TVError(why)))
+            } else {
+                album.missed(why)
+            }
+            album.say(session.tell)
         }
 
         /// Closes our app on the TV (it goes back to its home screen) and our connections.
