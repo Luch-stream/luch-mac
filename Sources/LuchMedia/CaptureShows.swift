@@ -14,10 +14,11 @@ public enum CaptureShows: String, Sendable {
     /// Something new is drawn: the encoder can be expected to make frames.
     public var drawn: Bool { self == .screen }
 
-    /// How long a shared window off the screen must have given no frame before it counts as hidden: a moment's
-    /// (switching Spaces, the share's own start) is not said; ScreenCaptureKit keeps capturing a window on another
-    /// Space, which is off the screen as CGWindowList sees it but still gives frames.
-    public static let hiddenAfter: TimeInterval = 1
+    /// How long a shared window off the screen must have given no frame before it counts as hidden; it is shown again
+    /// at its next frame or when it is on the screen. A moment's (switching Spaces, the share's own start) is not
+    /// said; ScreenCaptureKit keeps capturing a window on another Space, which is off the screen as CGWindowList sees
+    /// it but still gives frames when it changes.
+    public static let hiddenAfter: TimeInterval = 3
 
     /// `asleep`: the display is asleep; `locked`: the screen is locked; `window`: one window is shared, `onScreen`
     /// whether it is on the screen now (not minimized, its app not hidden), `quiet` seconds since its last frame.
@@ -30,7 +31,7 @@ public enum CaptureShows: String, Sendable {
     }
 
     /// This Mac now, sharing `window` (nil: a whole screen) whose last frame came `quiet` seconds ago; `display` is the
-    /// screen captured (the main one when nil or a window is shared).
+    /// screen captured (ScreenCapture.displayID; the main one when nil or a window is shared).
     public static func now(window: CGWindowID?, display: CGDirectDisplayID? = nil, quiet: TimeInterval) -> CaptureShows {
         decide(asleep: CGDisplayIsAsleep(window == nil ? display ?? CGMainDisplayID() : CGMainDisplayID()) != 0, locked: screenLocked(), window: window != nil,
                onScreen: window.map(isOnScreen) ?? true, quiet: quiet)
