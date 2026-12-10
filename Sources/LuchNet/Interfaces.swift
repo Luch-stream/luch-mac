@@ -34,7 +34,7 @@ public struct NetInterface: Equatable {
 /// it: a Mac that shares its connection as a hotspot finds receivers among its clients.
 public let notALan = ["tun", "tap", "wg", "ppp", "ipsec", "utun", "gif", "stf", "tailscale", "zt", "nordlynx", "proton",
                       "docker", "br-", "veth", "virbr", "lxc", "podman", "vmnet", "vboxnet", "awdl", "llw", "anpi",
-                      "rmnet", "r_rmnet", "rev_rmnet", "v4-", "clat", "ccmni", "pdp", "seth_lte", "dummy", "sit",
+                      "rmnet", "r_rmnet", "rev_rmnet", "v4-", "clat", "ccmni", "pdp", "seth_lte", "wwan", "epdg", "dummy", "sit",
                       "ip6tnl"]
 
 /// Section 2: never through a VPN. Up, running, not loopback, not point-to-point, not a tunnel by name.
@@ -85,7 +85,8 @@ public func netInterfaces() -> [NetInterface] {
 /// The LAN this Mac is on: Ethernet or Wi-Fi (en*) first, never a tunnel.
 public func lanInterface(_ ifaces: [NetInterface] = netInterfaces()) -> NetInterface? {
     let lans = ifaces.filter(scannable)
-    return lans.first { $0.name.hasPrefix("en") } ?? lans.first
+    // A bridge is swept (Internet Sharing's hotspot) but is the Mac's own network, not the one it is on: last.
+    return lans.first { $0.name.hasPrefix("en") } ?? lans.first { !$0.name.hasPrefix("bridge") } ?? lans.first
 }
 
 /// The interface to reach `ip` from: the LAN whose subnet holds it, else the main LAN (a receiver behind a router),

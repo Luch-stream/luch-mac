@@ -125,6 +125,8 @@ final class SweepTests: XCTestCase {
         // Inside the VPN's subnet, but a receiver is never reached through it: the LAN is used instead.
         XCTAssertEqual(interfaceFor(ip(10, 1, 2, 3), in: ifs)?.name, "en0")
         XCTAssertEqual(lanInterface(Array(ifs.dropFirst()))?.name, "en7")
+        XCTAssertEqual(lanInterface([wifi(ip(192, 168, 64, 1), 24, name: "bridge100"),
+                                     wifi(ip(10, 0, 0, 5), 24, name: "ap1")])?.name, "ap1", "a bridge last")
     }
 
     func testThisMacHasInterfaces() {

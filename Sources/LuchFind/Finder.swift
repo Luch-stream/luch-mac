@@ -217,9 +217,11 @@ public final class Finder {
             Thread.sleep(forTimeInterval: Ladder.firstPatience - 0.5)
             return "\(mdns().count) found"
         case .scan:
-            let lans = netInterfaces().filter(scannable)
+            let all = netInterfaces()
+            let lans = all.filter(scannable)
             guard !lans.isEmpty else { throw FindError("no LAN interface to scan (a VPN or tunnel is never scanned)") }
-            let targets = Sweep.order(lans, gateways: defaultGateways(routeTable()), arp: arpEntries(arpTable()))
+            // All of them to `order`: it sweeps the LANs and asks none of this Mac's addresses, a VPN's too.
+            let targets = Sweep.order(all, gateways: defaultGateways(routeTable()), arp: arpEntries(arpTable()))
             let nets = lans.map { i in "\(targets.filter { $0.1.name == i.name }.count) addresses on \(i.name)" }
             let names = Sweep.run(targets, probe: { [me] ip, i -> (Receiver, [String: Any])? in
                 guard let w = probe(ip, Proto.controlPort, ifindex: i.index, me: me),
