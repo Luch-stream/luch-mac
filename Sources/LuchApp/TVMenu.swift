@@ -163,7 +163,7 @@ extension AppDelegate {
     func tvVolumeItem(_ r: Receiver, level: Int?, muted: Bool) -> NSMenuItem {
         let parent = NSMenuItem(title: "Volume", action: nil, keyEquivalent: "")
         parent.image = NSImage(systemSymbolName: "speaker.wave.2", accessibilityDescription: nil)
-        if let level { parent.title = muted ? "Volume · muted" : "Volume · \(level)%" }
+        parent.title = LevelsBoard.volumeTitle(level: level, muted: muted)
         let menu = NSMenu()
         let row = NSView(frame: NSRect(x: 0, y: 0, width: 220, height: 26))
         let slider = NSSlider(value: Double(level ?? 0), minValue: 0, maxValue: 100, target: nil, action: nil)

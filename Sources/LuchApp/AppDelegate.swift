@@ -1198,13 +1198,27 @@ extension AppDelegate {
         m.addItem(.run("Stop Showing", symbol: "xmark.circle") { [weak self] in self?.send(["cmd": "stop_cast"], to: r) })
     }
 
-    /// Volume: a slider (sent when let go), a step either way and mute; the level the TV last said.
+    /// Volume: a slider (sent when let go), a step either way and mute; the level the TV last said. The submenu is
+    /// filled each time it opens: the levels asked for when the menu opens come after the menu was built.
     private func volumeItem(_ r: Receiver) -> NSMenuItem {
         let parent = NSMenuItem(title: "Volume", action: nil, keyEquivalent: "")
         parent.image = NSImage(systemSymbolName: "speaker.wave.2", accessibilityDescription: nil)
         let menu = NSMenu()
+        let filler = MenuFiller { [weak self, weak parent] menu in
+            guard let self, let parent else { return }
+            self.fillVolume(menu, parent: parent, r)
+        }
+        menu.delegate = filler
+        parent.representedObject = filler
+        fillVolume(menu, parent: parent, r)
+        parent.submenu = menu
+        return parent
+    }
+
+    private func fillVolume(_ menu: NSMenu, parent: NSMenuItem, _ r: Receiver) {
+        menu.removeAllItems()
         let (level, muted) = TVLevels.menuVolume(session: caster.existing(r.id)?.currentVolume, known: levels.known[r.id])
-        if let level { parent.title = muted ? "Volume · muted" : "Volume · \(level)%" }
+        parent.title = LevelsBoard.volumeTitle(level: level, muted: muted)
 
         let row = NSView(frame: NSRect(x: 0, y: 0, width: 220, height: 26))
         let slider = NSSlider(value: Double(level ?? 0), minValue: 0, maxValue: 100, target: nil, action: nil)
@@ -1232,8 +1246,6 @@ extension AppDelegate {
             menu.addItem(.separator())
             menu.addItem(.label("The level shows once the TV has been talked to"))
         }
-        parent.submenu = menu
-        return parent
     }
 
     /// Off the main thread (it waits for the TV); a refusal is shown, not swallowed.

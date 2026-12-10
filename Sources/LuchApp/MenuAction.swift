@@ -8,6 +8,13 @@ final class MenuAction: NSObject {
     @objc func fire() { run() }
 }
 
+/// A submenu filled again each time it opens (held by its parent item's `representedObject`: a delegate is weak).
+final class MenuFiller: NSObject, NSMenuDelegate {
+    private let fill: (NSMenu) -> Void
+    init(_ fill: @escaping (NSMenu) -> Void) { self.fill = fill }
+    func menuNeedsUpdate(_ menu: NSMenu) { fill(menu) }
+}
+
 extension NSMenuItem {
     /// The item keeps its action alive through `representedObject` (a menu item's target is weak).
     static func run(_ title: String, enabled: Bool = true, symbol: String? = nil,
