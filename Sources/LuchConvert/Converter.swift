@@ -26,6 +26,8 @@ public enum Converter {
     public struct Probed: Sendable {
         public var probe: Convert.Probe
         public var streams: [Int32]
+        /// Each sound track's language and title as the file tags them (empty when not).
+        public var names: [(lang: String, title: String)] = []
     }
 
     static func text<T>(_ t: T) -> String {
@@ -48,7 +50,7 @@ public enum Converter {
             h: max(0, Int(out.h)), fps: out.fps, hdr: text(out.hdr))
         let p = Convert.Probe(container: text(out.container), dur: out.dur, v: v,
                               a: tracks.map { Convert.SoundTrack(codec: text($0.codec), ch: max(0, Int($0.ch))) })
-        return Probed(probe: p, streams: tracks.map { $0.index })
+        return Probed(probe: p, streams: tracks.map { $0.index }, names: tracks.map { (text($0.lang), text($0.title)) })
     }
 
     /// The picture's keyframe times, from the file's index (or by reading it).
@@ -126,7 +128,8 @@ public enum Converter {
                                     encoders: .init(hw: left.hw.map(\.mime), tenBit: left.tenBit), failed: failed)
             if plan.way == .direct { return nil }
             do {
-                return (try Job(path: path, probed: probed, plan: plan, track: track, tools: left), probed)
+                return (try Job(path: path, probed: probed, plan: plan, track: track, welcome: welcome, tools: left),
+                        probed)
             } catch {
                 guard let c = plan.video?.codec, left.hw.contains(where: { $0.mime == c }) else { throw error }
                 NSLog("[luch] %@: %@; trying the next encoder", path, "\(error)")
@@ -229,11 +232,84 @@ public enum Converter {
         let bandwidth: Int
         let size: (Int, Int)?
 
-        init(path: String, probed: Probed, plan: Convert.Plan, track: Int, tools: Tools) throws {
+        /// Its other parts when the file is a film of several sound tracks (`part`).
+        private let alts: Alts?
+
+        /// What a job's renditions are made from, when the file has several sound tracks: every one to choose from
+        /// in the master playlist (EXT-X-MEDIA), each its own job, made when first asked for (PROTOCOL.md 4b).
+        struct Alts {
+            let path: String
+            let probed: Probed
+            let plan: Convert.Plan
+            let tools: Tools
+            /// Each track's sound as the plan would convert it with that track chosen.
+            let sounds: [Convert.SoundOut?]
+            /// The track played unless another is chosen.
+            let def: Int
+            let lock = NSLock()
+            final class Box: @unchecked Sendable { var made: [String: Job] = [:] }
+            let box = Box()
+        }
+
+        convenience init(path: String, probed: Probed, plan: Convert.Plan, track: Int, welcome: [String: JSONValue],
+             tools: Tools) throws {
+            try self.init(path: path, probed: probed, plan: plan, audio: track, novideo: false, tools: tools, at: nil,
+                          welcome: welcome)
+        }
+
+        /// A part of it: `audio` the sound track (nil: none), `novideo` without the picture, `at` the pieces' starts
+        /// and tolerance when they must be another job's (a rendition's pieces line up with the picture's).
+        private init(path: String, probed: Probed, plan: Convert.Plan, audio: Int?, novideo: Bool, tools: Tools,
+                     at: ([Double], Double)?, welcome: [String: JSONValue]?) throws {
             self.plan = plan
             bandwidth = Job.bandwidth(path: path, probed: probed, plan: plan)
-            size = plan.video.map { ($0.w, $0.h) } ?? probed.probe.v.map { ($0.w, $0.h) }
-            made = try Made(path: path, probed: probed, plan: plan, track: track, tools: tools)
+            size = novideo ? nil : plan.video.map { ($0.w, $0.h) } ?? probed.probe.v.map { ($0.w, $0.h) }
+            made = try Made(path: path, probed: probed, plan: plan, audio: audio, novideo: novideo, tools: tools, at: at)
+            // A film of several sound tracks, the whole of it (not a part): each to choose from in the master playlist.
+            let several = audio != nil && !novideo && probed.probe.v != nil && probed.streams.count > 1
+            if let welcome, several {
+                let enc = Convert.Encoders(hw: tools.hw.map(\.mime), tenBit: [])
+                alts = Alts(path: path, probed: probed, plan: plan, tools: tools,
+                            sounds: Convert.renditionSounds(welcome: welcome, probe: probed.probe, encoders: enc),
+                            // The track the whole has (the first when the one asked for is none).
+                            def: audio.flatMap { probed.streams.indices.contains($0) ? $0 : nil } ?? 0)
+            } else {
+                alts = nil
+            }
+        }
+
+        /// A rendition of this job, made when first asked for: `v` the picture alone, `a<k>` sound track k alone; nil
+        /// when it has none such (one sound track, or no such track).
+        func part(_ name: String) -> Result<Job, CastError>? {
+            guard let a = alts else { return nil }
+            a.lock.lock()
+            defer { a.lock.unlock() }
+            if let j = a.box.made[name] { return .success(j) }
+            let at = (made.starts, made.tol)
+            do {
+                let job: Job
+                if name == "v" {
+                    job = try Job(path: a.path, probed: a.probed, plan: a.plan, audio: nil, novideo: false,
+                                  tools: a.tools, at: at, welcome: nil)
+                } else {
+                    // Only its one name ("a1", not "a01" nor "a+1"): each name is a job of its own.
+                    guard name.hasPrefix("a"), let k = Int(name.dropFirst()), "a\(k)" == name,
+                          a.sounds.indices.contains(k) else {
+                        return nil
+                    }
+                    var plan = a.plan
+                    plan.video = nil
+                    plan.sound = a.sounds[k]
+                    job = try Job(path: a.path, probed: a.probed, plan: plan, audio: k, novideo: true, tools: a.tools,
+                                  at: at, welcome: nil)
+                }
+                a.box.made[name] = job
+                return .success(job)
+            } catch let e as CastError {
+                return .failure(e)
+            } catch {
+                return .failure(.bad("\(error)"))
+            }
         }
 
         /// What it is re-encoded at, else the file's own mean rate with room for its peaks (half as much again).
@@ -249,22 +325,79 @@ public enum Converter {
         /// The master playlist naming `index.m3u8` with its codecs (read from the init piece, made first if need be),
         /// its rate and size: what a Cast TV is given (PROTOCOL.md 4b).
         public func master(wait: TimeInterval = Converter.wait) -> Result<String, CastError> {
-            piece(nil, wait: wait).map {
-                Convert.masterPlaylist(media: "index.m3u8", codecs: Convert.initCodecs($0), bandwidth: bandwidth,
-                                       size: size)
+            guard let a = alts else {
+                return piece(nil, wait: wait).map {
+                    Convert.masterPlaylist(media: "index.m3u8", codecs: Convert.initCodecs($0), bandwidth: bandwidth,
+                                           size: size)
+                }
             }
+            // Several sound tracks: the picture alone (v/), each track its own rendition (a<k>/), the codecs from
+            // each part's init piece (none at all when one cannot be named).
+            var codecs: [String] = []
+            var named = true
+            func one(_ name: String) -> CastError? {
+                switch part(name) {
+                case nil: return .bad("no such part")
+                case .failure(let e)?: return e
+                case .success(let j)?:
+                    switch j.piece(nil, wait: wait) {
+                    case .failure(let e): return e
+                    case .success(let d):
+                        let c = Convert.initCodecs(d)
+                        if c.isEmpty { named = false }
+                        for c in c where !codecs.contains(c) { codecs.append(c) }
+                        return nil
+                    }
+                }
+            }
+            if let e = one("v") { return .failure(e) }
+            var list: [Convert.AudioAlt] = []
+            for (k, sound) in a.probed.probe.a.enumerated() {
+                // A track that will not convert is left out (the film still plays with the others); only the one
+                // chosen is needed.
+                if let e = one("a\(k)") {
+                    if k == a.def { return .failure(e) }
+                    NSLog("[luch] conversion: sound track %d left out: %@", k, "\(e)")
+                    continue
+                }
+                let (lang, title) = k < a.probed.names.count ? a.probed.names[k] : ("", "")
+                let ch = a.sounds[k].map { s in
+                    s.codec == Convert.ac3 && luch_conv_has_encoder("ac3") != 0 ? s.ch : 2
+                } ?? sound.ch
+                list.append(.init(name: Convert.altName(title: title, lang: lang, n: k + 1), lang: lang, channels: ch,
+                                  uri: "a\(k)/index.m3u8", isDefault: k == a.def))
+            }
+            if !named { codecs = [] }
+            return .success(Convert.masterPlaylistAlts(video: "v/index.m3u8", codecs: codecs, bandwidth: bandwidth,
+                                                       size: size, alts: list))
         }
 
-        deinit { made.stop() }
+        deinit {
+            made.stop()
+            alts.map { a in a.lock.withLock { a.box.made.values.forEach { $0.stop() } } }
+        }
 
         public var playlist: String { Converter.playlist(starts: made.starts, dur: made.dur) }
-        func stop() { made.stop() }
+        func stop() {
+            made.stop()
+            alts.map { a in a.lock.withLock { a.box.made.values.forEach { $0.stop() } } }
+        }
         public func piece(_ i: Int?, wait: TimeInterval = Converter.wait) -> Result<Data, CastError> {
             made.piece(i, wait: wait)
         }
 
         /// The answer to a request for `path` under the playlist's token.
         func answer(_ path: String, head: Bool) -> (status: Int, mime: String, body: Data) {
+            // A part of it (a film of several sound tracks: `v/` the picture alone, `a<k>/` a track): that part's job.
+            if let slash = path.firstIndex(of: "/") {
+                switch part(String(path[..<slash])) {
+                case nil: return (404, "", Data())
+                case .failure(let e)?:
+                    NSLog("[luch] conversion: %@: %@", path, "\(e)")
+                    return (503, "", Data())
+                case .success(let j)?: return j.answer(String(path[path.index(after: slash)...]), head: head)
+                }
+            }
             if path == "index.m3u8" { return (200, hlsMime, Data(playlist.utf8)) }
             if path == "master.m3u8" {
                 if head { return (200, hlsMime, Data()) }
@@ -293,6 +426,7 @@ public enum Converter {
     /// A job's pieces and the thread making them.
     final class Made: @unchecked Sendable {
         let starts: [Double]
+        let tol: Double
         let dur: Double
         private let cond = NSCondition()
         private var pieces: [Int: Data] = [:]
@@ -301,15 +435,17 @@ public enum Converter {
         private var failed: String?
         private var stopped = false
 
-        init(path: String, probed: Probed, plan: Convert.Plan, track: Int, tools: Tools) throws {
+        init(path: String, probed: Probed, plan: Convert.Plan, audio: Int?, novideo: Bool, tools: Tools,
+             at: ([Double], Double)?) throws {
             var cfg = LuchConvCfg()
             cfg.bits = 8
             cfg.ch = 2
             cfg.akbps = 192
             let streams = probed.streams
-            cfg.audio = streams.indices.contains(track) ? streams[track] : (streams.first ?? -1)
+            cfg.audio = audio.map { streams.indices.contains($0) ? streams[$0] : (streams.first ?? -1) } ?? -1
             cfg.seg = pieceSeconds
-            if let v = plan.video {
+            cfg.novideo = novideo ? 1 : 0
+            if let v = plan.video, !novideo {
                 guard let name = tools.name(v.codec) else { throw CastError.bad("no encoder for \(v.codec)") }
                 Converter.put(&cfg.venc, name)
                 cfg.w = Int32(v.w)
@@ -318,18 +454,20 @@ public enum Converter {
                 cfg.kbps = Int32(v.kbps)
                 cfg.fps = v.fps
             }
-            if let s = plan.sound {
+            if let s = plan.sound, audio != nil {
                 let ac3 = s.codec == Convert.ac3 && luch_conv_has_encoder("ac3") != 0
                 Converter.put(&cfg.aenc, ac3 ? "ac3" : "aac")
                 cfg.ch = ac3 ? Int32(s.ch) : 2
                 cfg.akbps = ac3 ? Int32(s.kbps) : 192
             }
             let copiedVideo = probed.probe.v != nil && plan.video == nil
-            let (starts, tol) = Converter.starts(dur: probed.probe.dur, keys: copiedVideo ? try Converter.keys(path) : nil)
+            let (starts, tol) = try at
+                ?? Converter.starts(dur: probed.probe.dur, keys: copiedVideo ? try Converter.keys(path) : nil)
             cfg.tol = tol
             var e = Converter.err()
             guard let c = luch_conv_open(path, &cfg, &e, e.count) else { throw CastError.bad(String(cString: e)) }
             self.starts = starts
+            self.tol = tol
             self.dur = probed.probe.dur
             let conv = UnsafeSendable(c)
             let t = Thread { [weak self] in
@@ -423,6 +561,14 @@ public enum Converter {
             cond.broadcast()
             cond.unlock()
         }
+    }
+
+    /// conv.c's tone map of one 16-bit BT.2020 RGB pixel (`trc` 16: PQ, 18: HLG) to 16-bit BT.709 SDR, for tests and
+    /// the parity runner's driver (spec/convert.json's `tonemap`).
+    public static func tonemap(trc: Int32, peak: Double, _ px: [UInt16]) -> [UInt16] {
+        var p = px
+        luch_conv_tonemap_px(trc, peak, &p)
+        return p
     }
 
     static func put<T>(_ field: inout T, _ s: String) {

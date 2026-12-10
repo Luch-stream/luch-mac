@@ -191,6 +191,75 @@ final class ConverterTests: XCTestCase {
         XCTAssertEqual(try kind(url.replacingOccurrences(of: "index.m3u8", with: "init.mp4")), "video/mp4")
     }
 
+    /// HDR to SDR, a pixel: as luchd's hdr_is_tone_mapped_into_sdr (the same conv.c).
+    func testHdrIsToneMappedIntoSdr() {
+        let pq: Int32 = 16, hlg: Int32 = 18
+        XCTAssertEqual(Converter.tonemap(trc: pq, peak: 1000, [0, 0, 0]), [0, 0, 0])
+        let white = Converter.tonemap(trc: pq, peak: 1000, [38055, 38055, 38055])
+        XCTAssertTrue(white.allSatisfy { (49000..<51000).contains($0) }, "\(white)")
+        XCTAssertTrue(Converter.tonemap(trc: pq, peak: 1000, [49271, 49271, 49271]).allSatisfy { $0 > 65000 })
+        XCTAssertGreaterThan(Converter.tonemap(trc: pq, peak: 400, [38055, 38055, 38055])[0], white[0])
+        let green = Converter.tonemap(trc: pq, peak: 1000, [0, 38055, 0])
+        XCTAssertTrue(green[0] == 0 && green[2] == 0 && green[1] > 40000, "\(green)")
+        XCTAssertTrue(Converter.tonemap(trc: hlg, peak: 1000, [49151, 49151, 49151]).allSatisfy { (45000..<60000).contains($0) })
+    }
+
+    /// An HDR10 film re-encoded for a screen without HDR (nor HEVC) goes out in 8 bits, tagged SDR, tone-mapped.
+    func testHdrGoesToAnSdrScreenToneMapped() throws {
+        var t = tv()
+        var hw = t["hw"] as! [String: Any], play = hw["play"] as! [String: Any], video = play["video"] as! [String: Any]
+        video[hevc] = nil
+        play["video"] = video
+        hw["play"] = play
+        t["hw"] = hw
+        guard let (job, _) = try Converter.prepare(path: media("clip-hdr10.mkv"), welcome: JSONValue.values(t)) else {
+            return XCTFail("HEVC plays nowhere here")
+        }
+        defer { job.stop() }
+        XCTAssertEqual(job.plan.video?.bits, 8)
+        for i in job.starts.indices { XCTAssertFalse(samples(try job.piece(i).get()).0.isEmpty, "piece \(i)") }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("luch-tm-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var whole = try job.piece(nil).get()
+        for i in job.starts.indices { whole.append(try job.piece(i).get()) }
+        let f = dir.appendingPathComponent("out.mp4")
+        try whole.write(to: f)
+        let back = try Converter.probe(f.path)
+        XCTAssertEqual(back.probe.v?.bits, 8)
+        XCTAssertEqual(back.probe.v?.hdr, "", "SDR out")
+    }
+
+    /// A film of two sound tracks: its master playlist offers both (EXT-X-MEDIA, named and tagged as the file has
+    /// them, the chosen one the default) beside the picture alone, each part made when asked for, its playlist the
+    /// whole one's (PROTOCOL.md 4b). luchd's every_sound_track_is_offered_beside_the_picture.
+    func testEverySoundTrackIsOfferedBesideThePicture() throws {
+        let server = try files()
+        defer { server.stop() }
+        guard let (job, probed) = try Converter.prepare(path: media("clip-two-sounds.mkv"),
+                                                        welcome: JSONValue.values(tv()), track: 1) else {
+            return XCTFail("a Matroska file goes as HLS here")
+        }
+        defer { job.stop() }
+        XCTAssertEqual(probed.names.map(\.lang), ["eng", "fre"])
+        XCTAssertEqual(probed.names.map(\.title), ["English", "Français"])
+        let t = Converter.share(job, server: server, client: "127.0.0.1")
+        let base = server.url(host: "127.0.0.1", token: t, name: "")
+        let text = { (u: String) throws -> String in String(decoding: try self.get(u), as: UTF8.self) }
+        let master = try text(base + "master.m3u8")
+        XCTAssertTrue(master.contains("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"English\",LANGUAGE=\"eng\",DEFAULT=NO,AUTOSELECT=YES,CHANNELS=\"1\",URI=\"a0/index.m3u8\"\n"), master)
+        XCTAssertTrue(master.contains("NAME=\"Français\",LANGUAGE=\"fre\",DEFAULT=YES"), master)
+        XCTAssertTrue(master.contains(",AUDIO=\"a\"\nv/index.m3u8\n"), master)
+        XCTAssertTrue(master.contains("CODECS=\"hvc1.1.6.L60.90,mp4a.40.2\""), master)
+        XCTAssertEqual(try text(base + "v/index.m3u8"), job.playlist)
+        XCTAssertEqual(try text(base + "a0/index.m3u8"), job.playlist)
+        XCTAssertEqual(Convert.initCodecs(try get(base + "v/init.mp4")), ["hvc1.1.6.L60.90"])
+        XCTAssertEqual(Convert.initCodecs(try get(base + "a0/init.mp4")), ["mp4a.40.2"])
+        XCTAssertFalse(samples(try get(base + "a1/1.m4s")).0.isEmpty)
+        XCTAssertFalse(samples(try get(base + "v/1.m4s")).0.isEmpty)
+        XCTAssertThrowsError(try get(base + "a7/index.m3u8"), "no such track")
+    }
+
     /// A conversion made for a cast that is no longer the last is not shared: the last one's stays served. Ending a
     /// receiver's conversion stops serving it; a piece past the end is none.
     func testAStaleConversionLeavesTheCurrentOne() throws {

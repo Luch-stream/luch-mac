@@ -71,8 +71,10 @@ public struct CastOptions {
 
 public enum CastError: Error, LocalizedError, Equatable {
     case bad(String)
+    /// The request reached the receiver, which did not answer it in time: it may still take it late.
+    case unanswered(String)
     public var errorDescription: String? {
-        switch self { case .bad(let s): return s }
+        switch self { case let .bad(s), let .unanswered(s): return s }
     }
 }
 

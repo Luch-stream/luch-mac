@@ -498,6 +498,79 @@ public enum Convert {
 
     /// A master playlist of one variant, `media` (the media playlist's name, relative), with its CODECS, its
     /// BANDWIDTH in bits a second and its RESOLUTION when it has a picture. luch-proto's convert::master_playlist.
+    /// A sound track of a converted file offered as an HLS audio rendition (EXT-X-MEDIA) beside the picture.
+    /// luch-proto's convert::AudioAlt.
+    public struct AudioAlt: Equatable, Sendable {
+        /// Its title, else its language, else "Sound N" (altName).
+        public var name: String
+        /// Its language as the file tags it; empty when none.
+        public var lang: String
+        public var channels: Int
+        /// Its media playlist, relative to the master playlist.
+        public var uri: String
+        /// The one played unless another is chosen.
+        public var isDefault: Bool
+        public init(name: String, lang: String, channels: Int, uri: String, isDefault: Bool) {
+            (self.name, self.lang, self.channels, self.uri, self.isDefault) = (name, lang, channels, uri, isDefault)
+        }
+    }
+
+    /// The name a rendition is listed under: `title`, else `lang`, else "Sound `n`"; no double quote or line break in
+    /// it. luch-proto's convert::alt_name.
+    public static func altName(title: String, lang: String, n: Int) -> String {
+        let name = [title, lang].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
+            ?? "Sound \(n)"
+        return String(name.unicodeScalars.map { c -> Character in
+            switch c {
+            case "\"": return "'"
+            case "\r", "\n": return " "
+            default: return Character(c)
+            }
+        })
+    }
+
+    /// Each sound track's rendition of a converted film (`plan` with that track chosen): nil copies it. A track the TV
+    /// plays as it is but an fMP4 piece does not carry goes as AAC; and when the renditions would not all be of one
+    /// codec, every one not AAC goes as AAC stereo. luch-proto's convert::rendition_sounds.
+    public static func renditionSounds(welcome: [String: JSONValue], probe: Probe, encoders: Encoders) -> [SoundOut?] {
+        let aacOut = SoundOut(codec: aac, ch: 2, kbps: 192)
+        var out: [SoundOut?] = probe.a.indices.map { k in
+            let p = plan(welcome: welcome, probe: probe, track: k, encoders: encoders)
+            return p.way == .direct && !mp4Sound.contains(probe.a[k].codec) ? aacOut : p.sound
+        }
+        let codec = { (k: Int, s: SoundOut?) in s?.codec ?? probe.a[k].codec }
+        if Set(out.enumerated().map { codec($0.offset, $0.element) }).count > 1 {
+            for k in out.indices where codec(k, out[k]) != aac { out[k] = aacOut }
+        }
+        return out
+    }
+
+    /// A master playlist whose one variant, `video` (the picture alone), takes its sound from `alts`, each its own
+    /// media playlist (EXT-X-MEDIA, TYPE=AUDIO, GROUP-ID "a"). With no `alts`, masterPlaylist. luch-proto's
+    /// convert::master_playlist_alts.
+    public static func masterPlaylistAlts(video: String, codecs: [String], bandwidth: Int, size: (Int, Int)?,
+                                          alts: [AudioAlt]) -> String {
+        if alts.isEmpty { return masterPlaylist(media: video, codecs: codecs, bandwidth: bandwidth, size: size) }
+        var out = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n"
+        var names: [String] = []
+        for (k, a) in alts.enumerated() {
+            // Every name in the group its own (RFC 8216 4.3.4.1.1): a repeated one gets its place, "eng (2)".
+            let name = names.contains(a.name) ? "\(a.name) (\(k + 1))" : a.name
+            names.append(name)
+            out += "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"\(name)\","
+            // A language tag is letters, digits and hyphens: any other is left out.
+            let tag = !a.lang.isEmpty && a.lang.unicodeScalars.allSatisfy {
+                $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "-")
+            }
+            if tag { out += "LANGUAGE=\"\(a.lang)\"," }
+            out += "DEFAULT=\(a.isDefault ? "YES" : "NO"),AUTOSELECT=YES,CHANNELS=\"\(a.channels)\",URI=\"\(a.uri)\"\n"
+        }
+        var inf = "BANDWIDTH=\(bandwidth)"
+        if !codecs.isEmpty { inf += ",CODECS=\"\(codecs.joined(separator: ","))\"" }
+        if let (w, h) = size { inf += ",RESOLUTION=\(w)x\(h)" }
+        return out + "#EXT-X-STREAM-INF:\(inf),AUDIO=\"a\"\n\(video)\n"
+    }
+
     public static func masterPlaylist(media: String, codecs: [String], bandwidth: Int, size: (Int, Int)?) -> String {
         var inf = "BANDWIDTH=\(bandwidth)"
         if !codecs.isEmpty { inf += ",CODECS=\"\(codecs.joined(separator: ","))\"" }

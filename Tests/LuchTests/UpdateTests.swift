@@ -147,6 +147,34 @@ final class UpdateTests: XCTestCase {
         XCTAssertThrowsError(try CodeSignature.check(app))
     }
 
+    /// A real Developer ID signature (opt-in: LUCH_TEST_SIGN_ID="Developer ID Application: Name (TEAMID)", an identity
+    /// in this Mac's keychain): the first Developer ID release replaces an ad-hoc one, and after that only the same
+    /// team's Developer ID replaces it.
+    func testADeveloperIDBuildReplacesAnAdHocOneAndThenOnlyItsTeam() throws {
+        guard let identity = ProcessInfo.processInfo.environment["LUCH_TEST_SIGN_ID"], identity.contains("Developer ID"),
+              let open = identity.lastIndex(of: "("), let close = identity.lastIndex(of: ")") else {
+            throw XCTSkip("no Developer ID identity given (LUCH_TEST_SIGN_ID)")
+        }
+        let team = String(identity[identity.index(after: open)..<close])
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let running = try fakeApp(in: dir.appendingPathComponent("running"), version: "0.5.2")
+        let new = try fakeApp(in: dir.appendingPathComponent("new"), version: "0.5.3")
+        try run("/usr/bin/codesign", ["--force", "--options", "runtime", "--timestamp", "--sign", identity, new.path])
+        try CodeSignature.check(new)
+        let signed = try CodeSignature.signer(of: new)
+        XCTAssertTrue(signed.developerID)
+        XCTAssertFalse(signed.adHoc)
+        XCTAssertEqual(signed.team, team)
+        let adHoc = try CodeSignature.signer(of: running)
+        XCTAssertTrue(adHoc.adHoc)
+        XCTAssertNil(CodeSignature.refusal(new: signed, running: adHoc), "0.5.2 (ad hoc) takes the first Developer ID release")
+        XCTAssertNil(CodeSignature.refusal(new: signed, running: signed), "and then its team's")
+        XCTAssertNotNil(CodeSignature.refusal(new: adHoc, running: signed), "but no ad-hoc build after that")
+        let other = Signer(team: team == "AAAAAAAAAA" ? "BBBBBBBBBB" : "AAAAAAAAAA", developerID: true, adHoc: false)
+        XCTAssertNotNil(CodeSignature.refusal(new: other, running: signed), "nor another team's")
+    }
+
     // MARK: - a whole update from a fake release
 
     func testUpdateFromAFakeReleaseSwapsTheAppInPlace() throws {

@@ -136,13 +136,18 @@ open .build/Luch.app
 ./Tools/make-viewer.sh       # LuchViewer.app, the receiver alone
 ```
 
-macOS asks for **Screen Recording** and **Local Network** access on first use. The Screen Recording
-grant is tied to the code signature, so an ad-hoc build needs a fresh grant after every rebuild. Pass a
-stable identity to keep it:
+macOS asks for **Screen Recording** and **Local Network** access on first use. The grants are tied to the code
+signature, so an ad-hoc build needs fresh ones after every rebuild. `make-app.sh` signs with the **Developer ID
+Application** identity in your keychain when there is one (hardened runtime, `Tools/Luch.entitlements`), which keeps
+them; another identity, or ad hoc:
 
 ```sh
 SIGN_ID="<your code-signing identity>" ./Tools/make-app.sh
+SIGN_ID=- ./Tools/make-app.sh
 ```
+
+Releases are signed, notarized and stapled on the owner's Mac with `./Tools/release.sh v<version>` (the zip the updater
+takes and a DMG); [docs/signing.md](docs/signing.md) has what it needs once.
 
 `swift test` runs the package's tests (over 300): the wire format, the codec grading, casting, pairing, groups, the
 web receiver, and the Mac's sender mirroring to the Mac's receiver on loopback. A few of them check that the pages
