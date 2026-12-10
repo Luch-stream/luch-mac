@@ -191,6 +191,36 @@ final class ConverterTests: XCTestCase {
         XCTAssertEqual(try kind(url.replacingOccurrences(of: "index.m3u8", with: "init.mp4")), "video/mp4")
     }
 
+    /// A film of two sound tracks: its master playlist offers both (EXT-X-MEDIA, named and tagged as the file has
+    /// them, the chosen one the default) beside the picture alone, each part made when asked for, its playlist the
+    /// whole one's (PROTOCOL.md 4b). luchd's every_sound_track_is_offered_beside_the_picture.
+    func testEverySoundTrackIsOfferedBesideThePicture() throws {
+        let server = try files()
+        defer { server.stop() }
+        guard let (job, probed) = try Converter.prepare(path: media("clip-two-sounds.mkv"),
+                                                        welcome: JSONValue.values(tv()), track: 1) else {
+            return XCTFail("a Matroska file goes as HLS here")
+        }
+        defer { job.stop() }
+        XCTAssertEqual(probed.names.map(\.lang), ["eng", "fre"])
+        XCTAssertEqual(probed.names.map(\.title), ["English", "Français"])
+        let t = Converter.share(job, server: server, client: "127.0.0.1")
+        let base = server.url(host: "127.0.0.1", token: t, name: "")
+        let text = { (u: String) throws -> String in String(decoding: try self.get(u), as: UTF8.self) }
+        let master = try text(base + "master.m3u8")
+        XCTAssertTrue(master.contains("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"English\",LANGUAGE=\"eng\",DEFAULT=NO,AUTOSELECT=YES,CHANNELS=\"1\",URI=\"a0/index.m3u8\"\n"), master)
+        XCTAssertTrue(master.contains("NAME=\"Français\",LANGUAGE=\"fre\",DEFAULT=YES"), master)
+        XCTAssertTrue(master.contains(",AUDIO=\"a\"\nv/index.m3u8\n"), master)
+        XCTAssertTrue(master.contains("CODECS=\"hvc1.1.6.L60.90,mp4a.40.2\""), master)
+        XCTAssertEqual(try text(base + "v/index.m3u8"), job.playlist)
+        XCTAssertEqual(try text(base + "a0/index.m3u8"), job.playlist)
+        XCTAssertEqual(Convert.initCodecs(try get(base + "v/init.mp4")), ["hvc1.1.6.L60.90"])
+        XCTAssertEqual(Convert.initCodecs(try get(base + "a0/init.mp4")), ["mp4a.40.2"])
+        XCTAssertFalse(samples(try get(base + "a1/1.m4s")).0.isEmpty)
+        XCTAssertFalse(samples(try get(base + "v/1.m4s")).0.isEmpty)
+        XCTAssertThrowsError(try get(base + "a7/index.m3u8"), "no such track")
+    }
+
     /// A conversion made for a cast that is no longer the last is not shared: the last one's stays served. Ending a
     /// receiver's conversion stops serving it; a piece past the end is none.
     func testAStaleConversionLeavesTheCurrentOne() throws {

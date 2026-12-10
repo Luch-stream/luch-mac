@@ -498,6 +498,55 @@ public enum Convert {
 
     /// A master playlist of one variant, `media` (the media playlist's name, relative), with its CODECS, its
     /// BANDWIDTH in bits a second and its RESOLUTION when it has a picture. luch-proto's convert::master_playlist.
+    /// A sound track of a converted file offered as an HLS audio rendition (EXT-X-MEDIA) beside the picture.
+    /// luch-proto's convert::AudioAlt.
+    public struct AudioAlt: Equatable, Sendable {
+        /// Its title, else its language, else "Sound N" (altName).
+        public var name: String
+        /// Its language as the file tags it; empty when none.
+        public var lang: String
+        public var channels: Int
+        /// Its media playlist, relative to the master playlist.
+        public var uri: String
+        /// The one played unless another is chosen.
+        public var isDefault: Bool
+        public init(name: String, lang: String, channels: Int, uri: String, isDefault: Bool) {
+            (self.name, self.lang, self.channels, self.uri, self.isDefault) = (name, lang, channels, uri, isDefault)
+        }
+    }
+
+    /// The name a rendition is listed under: `title`, else `lang`, else "Sound `n`"; no double quote or line break in
+    /// it. luch-proto's convert::alt_name.
+    public static func altName(title: String, lang: String, n: Int) -> String {
+        let name = [title, lang].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
+            ?? "Sound \(n)"
+        return String(name.unicodeScalars.map { c -> Character in
+            switch c {
+            case "\"": return "'"
+            case "\r", "\n": return " "
+            default: return Character(c)
+            }
+        })
+    }
+
+    /// A master playlist whose one variant, `video` (the picture alone), takes its sound from `alts`, each its own
+    /// media playlist (EXT-X-MEDIA, TYPE=AUDIO, GROUP-ID "a"). With no `alts`, masterPlaylist. luch-proto's
+    /// convert::master_playlist_alts.
+    public static func masterPlaylistAlts(video: String, codecs: [String], bandwidth: Int, size: (Int, Int)?,
+                                          alts: [AudioAlt]) -> String {
+        if alts.isEmpty { return masterPlaylist(media: video, codecs: codecs, bandwidth: bandwidth, size: size) }
+        var out = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n"
+        for a in alts {
+            out += "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"\(a.name)\","
+            if !a.lang.isEmpty { out += "LANGUAGE=\"\(a.lang)\"," }
+            out += "DEFAULT=\(a.isDefault ? "YES" : "NO"),AUTOSELECT=YES,CHANNELS=\"\(a.channels)\",URI=\"\(a.uri)\"\n"
+        }
+        var inf = "BANDWIDTH=\(bandwidth)"
+        if !codecs.isEmpty { inf += ",CODECS=\"\(codecs.joined(separator: ","))\"" }
+        if let (w, h) = size { inf += ",RESOLUTION=\(w)x\(h)" }
+        return out + "#EXT-X-STREAM-INF:\(inf),AUDIO=\"a\"\n\(video)\n"
+    }
+
     public static func masterPlaylist(media: String, codecs: [String], bandwidth: Int, size: (Int, Int)?) -> String {
         var inf = "BANDWIDTH=\(bandwidth)"
         if !codecs.isEmpty { inf += ",CODECS=\"\(codecs.joined(separator: ","))\"" }
