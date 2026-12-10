@@ -143,6 +143,8 @@ public enum Pins {
         var a = all(dir: dir)
         guard a.removeValue(forKey: id) != nil else { return false }
         try write(a, dir)
+        // What it answers when that TV asks for the screen goes with the pairing (PROTOCOL.md 4n).
+        try? ScreenAskSettings.forget(id, dir: dir)
         return true
     }
 

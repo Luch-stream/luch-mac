@@ -269,11 +269,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
     let receiving = MacReceiver()
     /// Updating the app by itself (Updates.swift).
     let updates = AppUpdates()
-    /// Where a paired TV says it started a problem report (PROTOCOL.md 4n, 6d; AppDelegate+Report.swift).
+    /// Where a paired TV asks for this screen or says it started a problem report (PROTOCOL.md 4n, 6d;
+    /// AppDelegate+Report.swift, AppDelegate+ScreenAsk.swift).
     var askPort: AskPort?
     /// When the ask port was announced, and how its failures are retried. On the main thread.
     var askPortUp: Date?
     var askRetry = AskPortRetry()
+    /// The TV showing this screen because it asked (4n), while it does.
+    var askedBy: (id: String, name: String)?
+    /// The questions up, by key (AppDelegate+ScreenAsk.swift).
+    var screenQuestions: [String: ScreenQuestion] = [:]
 
     /// Whether this Mac shows or plays something anywhere, or shows another sender's screen: an update waits for it.
     /// On the main thread.
@@ -496,6 +501,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                 statsItem = stats
                 menu.addItem(stats)
             }
+            askedStatusItems().forEach(menu.addItem)
             menu.addItem(.run("Stop Mirroring", symbol: "stop.circle") { [weak self] in self?.stopMirror() })
         }
         addTVMirrorStatus(to: menu)
@@ -735,12 +741,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
     }
 
     /// `attempt`: the move waiting for this start (MirrorWaiters); any other start ends that wait.
+    /// `asked`: the TV that asked for this screen (PROTOCOL.md 4n), said in the menu while the show it started lasts
+    /// (a restart of that show passes it on); any other start or a Stop is no longer it.
     func startMirror(_ receiver: Receiver, soundOnly: Bool = false, extend: Bool? = nil,
                      ultra: UltraPriority? = nil, window: CGWindowID? = nil, displayID: CGDirectDisplayID? = nil,
-                     attempt: UUID? = nil) {
+                     attempt: UUID? = nil, asked: (id: String, name: String)? = nil) {
         mirrorWaiters.startingOther(except: attempt)
         // A TV without Luch (or one picked to be reached another way) goes its own way (TVMirroring.swift).
         if let way = tvMirrorWay(receiver) {
+            askedBy = nil
             startTVMirror(receiver, way: way, soundOnly: soundOnly)
             return
         }
@@ -760,12 +769,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                 Thread.sleep(forTimeInterval: 0.8)
                 DispatchQueue.main.async { [weak self] in
                     self?.beginMirror(receiver, soundOnly: soundOnly, extend: extend, ultra: ultra, window: window,
-                                      displayID: displayID)
+                                      displayID: displayID, asked: asked)
                 }
             }
             return
         }
-        beginMirror(receiver, soundOnly: soundOnly, extend: extend, ultra: ultra, window: window, displayID: displayID)
+        beginMirror(receiver, soundOnly: soundOnly, extend: extend, ultra: ultra, window: window, displayID: displayID,
+                    asked: asked)
     }
 
     /// Whether this Mac may record its screen; asks (with our words first) when it was never asked. False when it may
@@ -808,10 +818,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
     }
 
     private func beginMirror(_ receiver: Receiver, soundOnly: Bool, extend: Bool, ultra: UltraPriority?,
-                             window: CGWindowID?, displayID: CGDirectDisplayID?) {
+                             window: CGWindowID?, displayID: CGDirectDisplayID?, asked: (id: String, name: String)?) {
         guard screenRecordingAllowed(for: receiver) else { return mirrorWaiters.result(row: receiver.id, state) }
 
         stopMirror()
+        askedBy = asked
         DispatchQueue.global(qos: .userInitiated).async { [together] in together.stop() }
         var options = MirrorOptions()
         options.bitrate = Preferences.shared.bitrate
@@ -904,7 +915,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                         let attempt = self?.mirrorWaiters.token(for: receiver.id)
                         self?.pairPrompt.after(receiver.id) {
                             self?.startMirror(receiver, soundOnly: soundOnly, extend: extend, ultra: ultra,
-                                              attempt: attempt)
+                                              attempt: attempt, asked: asked)
                         }
                         self?.state = "Pairing with \(receiver.name): type the code the TV shows"
                     } else {
@@ -931,6 +942,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
     }
 
     @objc func stopMirror() {
+        askedBy = nil
         if tvMirroring.active {
             tvMirroring.stop()
             state = "Idle"
@@ -1035,9 +1047,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
             return
         }
         log("app: setting changed while streaming, restarting (engine=\(engine != nil), receiver=\(receiver.name))")
-        // A window shown stays shown.
-        if let window = engine?.options.window { startMirror(receiver, extend: false, window: window) }
-        else { startMirror(receiver) }
+        // A window shown stays shown; a show a TV asked for stays said as one.
+        if let window = engine?.options.window { startMirror(receiver, extend: false, window: window, asked: askedBy) }
+        else { startMirror(receiver, asked: askedBy) }
     }
 
     @objc private func toggleWatchDevice() {
@@ -1126,6 +1138,7 @@ extension AppDelegate {
         m.addItem(.run("Turn Off the TV", symbol: "power") { [weak self] in self?.send(["cmd": "sleep"], to: r) })
         m.addItem(.separator())
         pairPrompt.menuItems(for: r) { [weak self] in self?.send(["cmd": "connect"], to: r) }.forEach(m.addItem)
+        if let ask = screenAskItem(r) { m.addItem(ask) }
         return m
     }
 

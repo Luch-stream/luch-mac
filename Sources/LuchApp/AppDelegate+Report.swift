@@ -88,11 +88,10 @@ extension AppDelegate {
         }
     }
 
-    /// The ask port (PROTOCOL.md 4n), where a paired TV says it started a report (6d), opened off the main thread;
-    /// the announcement says it (`ask=`, `asks=report`) once it is up. Only in a build that sends reports: without a
-    /// report address there is nothing to join a TV's report with, so no port and nothing announced.
+    /// The ask port (PROTOCOL.md 4n), where a paired TV asks for this screen (AppDelegate+ScreenAsk.swift) or says
+    /// it started a report (6d), opened off the main thread; the announcement says it (`ask=`) once it is up. A build
+    /// without a report address has nothing to join a TV's report with: a report_started is only logged there.
     func startAskPort() {
-        guard ReportSender.configured() != nil else { return log("ask: this build sends no reports: no ask port") }
         ReportNotices.shared.onJoinReport = { [weak self] report, tv in self?.askForReport(joining: (report, tv)) }
         openAskPort(after: 0)
     }
@@ -100,10 +99,15 @@ extension AppDelegate {
     /// Opens the port; a failure, then or later, takes `ask=` out of the announcement and tries again as
     /// `AskPortRetry` says: later each time, every half hour after five failures in a row.
     private func openAskPort(after delay: Double) {
+        let screen = ScreenAskHost(self)
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay) { [weak self] in
             let port: AskPort?
             do {
-                port = try AskPort(identity: SenderCertificate.shared().identity, onReportStarted: { r in
+                port = try AskPort(identity: SenderCertificate.shared().identity, screen: screen,
+                                   me: senderIdentity().name, onReportStarted: { r in
+                    guard ReportSender.configured() != nil else {
+                        return log("ask: \(r.name) is reporting a problem; this build sends no reports")
+                    }
                     ReportNotices.shared.tellReportStarted(tv: r.name, report: r.report)
                 }, onFailed: { [weak self] in
                     DispatchQueue.main.async { self?.askPortGone(opened: true) }
@@ -119,7 +123,7 @@ extension AppDelegate {
                 guard let port else { return self.askPortGone(opened: false) }
                 self.askPort = port
                 self.askPortUp = Date()
-                self.discovery.setAsk(port.port)
+                self.discovery.setAsk(port.port, screen: true)
             }
         }
     }

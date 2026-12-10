@@ -160,14 +160,14 @@ public final class Discovery {
     }
 
     /// The TXT entries of this sender's announcement (PROTOCOL.md 1a).
-    public static func senderTXT(name: String, id: String, ask: UInt16?) -> [String] {
-        // The ask port takes only report_started (6d): a TV does not list this Mac for its screen (4n).
-        ["v=\(Proto.version)", "id=\(id)", "name=\(name)"] + (ask.map { ["ask=\($0)", "asks=report"] } ?? [])
+    /// `screen`: the ask port takes a TV's request for the screen too (4n), so no `asks` (absent: both); else
+    /// `asks=report` (6d only): a TV does not list this Mac for its screen.
+    public static func senderTXT(name: String, id: String, ask: UInt16?, screen: Bool = false) -> [String] {
+        ["v=\(Proto.version)", "id=\(id)", "name=\(name)"]
+            + (ask.map { ["ask=\($0)"] + (screen ? [] : ["asks=report"]) } ?? [])
     }
 
-    /// `ask`: the ask port (PROTOCOL.md 4n, AskPort), said as `ask=<port>` and `asks=report` when there is one.
-    /// The registration is made on `queue`, as its later TXT changes (`setAsk`) and its results are: the reference is
-    /// touched on no other thread, and a change asked right after this comes after it.
+    /// `ask`: the ask port (PROTOCOL.md 4n, AskPort), said as `ask=<port>` (and `asks=report` without `screen`).
     public func publish(name: String, id: String, ask: UInt16? = nil) {
         queue.async { [self] in
             let entries = Self.senderTXT(name: name, id: id, ask: ask)
@@ -214,10 +214,11 @@ public final class Discovery {
     }
 
     /// The announcement's TXT says this ask port now, or none (nil): the ask port opened late, failed or reopened.
-    public func setAsk(_ ask: UInt16?) {
+    /// `screen`: it takes a TV's request for the screen too.
+    public func setAsk(_ ask: UInt16?, screen: Bool = false) {
         queue.async { [self] in
             guard let ref = registerRef, let p = announced else { return }
-            let entries = Self.senderTXT(name: p.name, id: p.id, ask: ask)
+            let entries = Self.senderTXT(name: p.name, id: p.id, ask: ask, screen: screen)
             let txt = Self.txtRecord(entries)
             let err = txt.withUnsafeBufferPointer {
                 DNSServiceUpdateRecord(ref, nil, 0, UInt16($0.count), $0.baseAddress, 0)
