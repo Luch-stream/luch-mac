@@ -54,6 +54,15 @@ jobs:
           key: ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('luch-mac/Tools/build-ffmpeg.sh') }}
       - name: FFmpeg
         run: Tools/build-ffmpeg.sh
+      # Tools/icons are luch-linux's icons (assets/transports) at the commit icons.copies names, and WaysData.swift is
+      # what Tools/gen-ways.py makes of them (IconsTests, in swift test, compares its inputs' SHA-256 with the copies).
+      - name: The icons are luch-linux's
+        run: |
+          python3 check-icons.py
+          rev=$(awk '/^source /{print $3}' icons.copies)
+          git init -q "$RUNNER_TEMP/linux" && git -C "$RUNNER_TEMP/linux" fetch -q --depth 1 https://github.com/Luch-stream/luch-linux.git "$rev"
+          git -C "$RUNNER_TEMP/linux" checkout -q FETCH_HEAD
+          python3 check-icons.py --against "$RUNNER_TEMP/linux/assets/transports"
       - name: Build
         run: swift build -c release
       - name: Test

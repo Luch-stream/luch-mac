@@ -177,7 +177,11 @@ public final class FileServer {
     public func share(_ item: CastItem, client: String, mime: String) -> String {
         let token = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         lock.lock()
-        if case .relayFolder = item, let (old, _) = shared.first(where: { $0.value.item == item && $0.value.client == client }) {
+        // A link the converter reads on the loopback keeps its token too: one per link, not per cast.
+        var keeps = false
+        if case .relayFolder = item { keeps = true }
+        if case .relay = item, client == "127.0.0.1" { keeps = true }
+        if keeps, let (old, _) = shared.first(where: { $0.value.item == item && $0.value.client == client }) {
             lock.unlock()
             return old
         }
@@ -240,6 +244,12 @@ public final class FileServer {
     private static func token(of url: String) -> String? {
         url.components(separatedBy: "://").dropFirst().first?.split(separator: "/", omittingEmptySubsequences: false)
             .dropFirst().first.map(String.init)
+    }
+
+    /// What the shared link `url` serves, and its type.
+    public func item(of url: String) -> (item: CastItem, mime: String)? {
+        guard let t = Self.token(of: url) else { return nil }
+        return lock.withLock { shared[t].map { ($0.item, $0.mime) } }
     }
 
     /// Serves the shared link `url` (a converted playlist's) under `mime` from now on: the name a DLNA TV was told in

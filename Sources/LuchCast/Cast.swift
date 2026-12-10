@@ -79,6 +79,25 @@ public enum CastError: Error, LocalizedError, Equatable {
 }
 
 public enum Cast {
+    /// A link the converter reads (CastSession.mediaLink): its path names a key, not the link, whose token on the
+    /// loopback lets anyone here fetch the origin with the page's cookies, so the path can be logged. luchd's
+    /// conv::link::path.
+    nonisolated(unsafe) private static var links: [String: String] = [:]
+    private static let linksLock = NSLock()
+
+    /// The converter's path for the link `url`: the same for the same link.
+    public static func linkPath(_ url: String) -> String {
+        linksLock.withLock {
+            if let (k, _) = links.first(where: { $0.value == url }) { return "luchio:" + k }
+            let k = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(12))
+            links[k] = url
+            return "luchio:" + k
+        }
+    }
+
+    /// The link a converter's key (after "luchio:") names.
+    public static func link(key: String) -> String? { linksLock.withLock { links[key] } }
+
     static func ext(_ s: String) -> String {
         let path = s.split(whereSeparator: { $0 == "?" || $0 == "#" }).first.map(String.init) ?? s
         let name = path.split(separator: "/").last.map(String.init) ?? path

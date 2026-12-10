@@ -290,6 +290,45 @@ final class ConverterTests: XCTestCase {
         XCTAssertTrue(list.contains("#EXTINF:4.100,\n0.m4s\n#EXTINF:5.900,\n1.m4s\n#EXT-X-ENDLIST\n"))
     }
 
+    /// A link the Mac relays to the TV (not a playlist) goes converted like a local file, read through range
+    /// requests to the same relay on the loopback, in order and sought (CastSession.mediaLink; luchd's
+    /// a_relayed_link_the_tv_cannot_play_goes_converted). A relayed playlist and a local file's link are not such links.
+    func testARelayedLinkIsConvertedAsAFile() throws {
+        let server = try files()
+        defer { server.stop() }
+        let o = server.share(.file(URL(fileURLWithPath: media("clip-dts.mkv"))), client: "127.0.0.1", mime: "video/x-matroska")
+        let relay = CastItem.relay(url: server.url(host: "127.0.0.1", token: o, name: "clip.mkv"),
+                                   headers: ["Referer": "http://site/"])
+        let t = server.share(relay, client: "127.0.0.1", mime: "video/x-matroska")
+        func payload(_ mime: String, _ url: String) -> MediaPayload {
+            MediaPayload(src: [MediaSource(url: url, mime: mime)], title: "clip", via: "sender")
+        }
+        let m = payload("video/x-matroska", server.url(host: "127.0.0.1", token: t, name: "clip.mkv"))
+        guard let path = CastSession.mediaLink(m, server: server) else { return XCTFail("a relayed file") }
+        XCTAssertTrue(path.hasPrefix("luchio:") && !path.contains("127.0.0.1"), "a key, not the link: \(path)")
+        XCTAssertEqual(CastSession.mediaLink(m, server: server), path, "one path and token per link")
+        // A receiver that lists the link's type is sent it as is (a cannot_decode converts it then).
+        XCTAssertTrue(CastSession.playsAsIs(m, welcome: ["media_types": .array([.string("video/x-matroska")])]))
+        XCTAssertFalse(CastSession.playsAsIs(m, welcome: JSONValue.values(tv())))
+        guard let (job, probed) = try Converter.prepare(path: path, welcome: JSONValue.values(tv())) else {
+            return XCTFail("DTS plays nowhere here")
+        }
+        XCTAssertEqual(probed.probe.a.first?.codec, "audio/vnd.dts")
+        XCTAssertEqual(job.starts.count, 3, "the keyframes read from the link")
+        let (back, pieces) = try fetchAll(job, server, order: [2, 0, 1])
+        job.stop()
+        XCTAssertEqual(back.probe.a.first?.codec, Convert.aac)
+        XCTAssertTrue(pieces.allSatisfy { !$0.isEmpty })
+        // Not such links.
+        XCTAssertNil(CastSession.mediaLink(payload(Convert.hls, server.url(host: "127.0.0.1", token: t, name: "x.m3u8")), server: server))
+        XCTAssertNil(CastSession.mediaLink(payload("video/x-matroska", server.url(host: "127.0.0.1", token: o, name: "clip.mkv")), server: server))
+        // A link that does not answer is no conversion, not a hang.
+        XCTAssertThrowsError(try Converter.probe(Cast.linkPath("http://127.0.0.1:9/none.mkv")))
+        // A playlist known by its name is no such link.
+        let live = server.share(.relay(url: "http://site/live/index.m3u8?s=1", headers: [:]), client: "127.0.0.1", mime: "")
+        XCTAssertNil(CastSession.mediaLink(payload("", server.url(host: "127.0.0.1", token: live, name: "x")), server: server))
+    }
+
     func testDtsIsConvertedToAacAndServed() throws {
         let server = try files()
         defer { server.stop() }

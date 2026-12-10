@@ -318,7 +318,9 @@ extension AppDelegate {
     /// Shows this screen (or plays this Mac's sound) on `r` the way `way` goes.
     /// `system`: an AirPlay TV mirrored by macOS's own AirPlay (always for one that needs FairPlay).
     func startTVMirror(_ r: Receiver, way: Entry, soundOnly: Bool = false, system: Bool = false) {
+        startFailed = false
         guard let device = caster.tvs.device(way.id) else {
+            startFailed = true
             state = "\(r.name) went away"
             rebuildMenu()
             return mirrorWaiters.result(row: r.id, "it went away")
@@ -326,9 +328,13 @@ extension AppDelegate {
         if case .airplay(let info) = device.control, !soundOnly, system || !info.mirrors {
             stopMirror()
             state = "Asking macOS to mirror to \(device.name)…"
+            systemMirrorAsking = true
             rebuildMenu()
             SystemAirPlay.mirror(deviceID: info.deviceID, name: device.name) { [weak self] words in
                 self?.mirrorWaiters.result(row: r.id, words)
+                self?.systemMirrorAsking = false
+                // macOS mirrors now (until it is stopped in Control Center: watchSystemMirror), or it said why not.
+                if words == nil { self?.watchSystemMirror(row: r.id) } else { self?.startFailed = true }
                 self?.state = words ?? "macOS mirrors to \(device.name) (AirPlay): stop it in Control Center"
                 self?.rebuildMenu()
             }
@@ -355,6 +361,7 @@ extension AppDelegate {
                                   self?.mirrorWaiters.result(row: r.id,
                                                              Plain.problem(e.localizedDescription) ?? e.localizedDescription)
                                   ShownFailure.report("tv-mirror", "start failed: \(e.localizedDescription)")
+                                  self?.startFailed = true
                                   self?.state = "\(r.name): \(Plain.problem(e.localizedDescription) ?? e.localizedDescription)"
                                   self?.noteScreenRecording(e.localizedDescription)
                               }
@@ -366,6 +373,31 @@ extension AppDelegate {
                               self?.noteScreenRecording(why)
                               self?.rebuildMenu()
                           })
+    }
+
+    /// macOS's own AirPlay mirror to `row`: busy until macOS is seen mirroring, then showing while it does, looked
+    /// at every few seconds (it says nothing when it is stopped in Control Center). One watch: a new ask, a Stop or
+    /// another show ends the one before.
+    func watchSystemMirror(row: String) {
+        systemWatchGeneration += 1
+        let generation = systemWatchGeneration
+        // macOS may take a few seconds to begin: four looks (12 s) before it counts as never started.
+        systemWatch = SystemMirrorWatch(grace: 4)
+        systemMirrorRow = row
+        rebuildMenu()
+        Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] timer in
+            guard let self, self.systemWatchGeneration == generation, self.systemMirrorRow == row else {
+                return timer.invalidate()
+            }
+            let seen = self.systemWatch.seen
+            if !self.systemWatch.keep(mirroring: SystemAirPlay.mirroring()) {
+                timer.invalidate()
+                self.systemMirrorRow = nil
+                self.rebuildMenu()
+            } else if self.systemWatch.seen != seen {
+                self.rebuildMenu()  // busy becomes showing
+            }
+        }
     }
 
     /// Why a TV's show ended, in words.

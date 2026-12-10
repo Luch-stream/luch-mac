@@ -368,7 +368,8 @@ public final class TVs {
         // What can fail cheaply fails before a conversion is begun.
         _ = try Media(message: msg)
         let began = Date()
-        if case var .media(media) = msg, o.sources.isEmpty, let path = CastSession.localMedia(items),
+        if case var .media(media) = msg, o.sources.isEmpty,
+           let path = CastSession.localMedia(items) ?? CastSession.mediaLink(media, server: server),
            let convert = CastSession.convert, let welcome = Self.welcome(d),
            let src = convert(path, welcome, nil, server, d.address, me, { true }) {
             media.src = [src]
@@ -385,7 +386,8 @@ public final class TVs {
         m.fmp4 = converted != nil
         // A DLNA TV is told the playlist under the name its sink gave HLS (x-mpegurl or Apple's).
         if converted != nil, d.kind == .dlna,
-           let name = DLNA.hlsName(d.sink, video: !(CastSession.localMedia(items).map { Cast.mime($0).hasPrefix("audio/") } ?? false)) {
+           let name = DLNA.hlsName(d.sink, video: !(CastSession.localMedia(items).map { Cast.mime($0).hasPrefix("audio/") }
+               ?? ({ if case let .media(o) = orig { return o.src?.first?.mime?.hasPrefix("audio/") }; return nil }() ?? false))) {
             // Served under the name it is told, which some TVs compare.
             server.setMime(url: m.url, mime: name)
             m.mime = name
