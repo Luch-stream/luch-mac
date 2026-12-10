@@ -21,7 +21,9 @@ final class SweepTests: XCTestCase {
         XCTAssertFalse(scannable(wifi(ip(10, 8, 0, 2), 24, name: "anything", flags: p2p)))
         XCTAssertFalse(scannable(wifi(ip(100, 64, 0, 2), 24, name: "utun4")), "a tunnel by name")
         XCTAssertFalse(scannable(wifi(ip(10, 8, 0, 2), 24, name: "ipsec0")))
-        XCTAssertFalse(scannable(wifi(ip(192, 168, 64, 1), 24, name: "bridge100")), "a virtual machine's network")
+        XCTAssertTrue(scannable(wifi(ip(192, 168, 2, 1), 24, name: "bridge100")), "Internet Sharing's hotspot")
+        XCTAssertFalse(scannable(wifi(ip(172, 16, 99, 1), 24, name: "vmnet8")), "a virtual machine's network")
+        XCTAssertFalse(scannable(wifi(ip(10, 41, 7, 2), 29, name: "rmnet_data2")), "cellular")
         XCTAssertFalse(scannable(wifi(ip(127, 0, 0, 1), 8, name: "lo0", flags: up | UInt32(IFF_LOOPBACK))))
         XCTAssertFalse(scannable(wifi(ip(192, 168, 1, 10), 24, flags: UInt32(IFF_UP))), "no carrier")
         XCTAssertTrue(scannable(wifi(ip(172, 16, 0, 5), 16, name: "en7")))
@@ -54,12 +56,64 @@ final class SweepTests: XCTestCase {
     """
 
     func testKnownNeighboursGoFirst() {
-        let p = Sweep.plan(wifi(ip(192, 168, 1, 10), 24), arp: arp)
+        let p = Sweep.order([wifi(ip(192, 168, 1, 10), 24)], gateways: [], arp: arpEntries(arp)).map(\.0)
         XCTAssertEqual(Array(p[..<3]), [ip(192, 168, 1, 200), ip(192, 168, 1, 1), ip(192, 168, 1, 9)])
         XCTAssertEqual(p.count, 253)
         XCTAssertEqual(arpMac(arp, "192.168.1.200"), "aa:bb:cc:dd:ee:01")
         XCTAssertNil(arpMac(arp, "192.168.1.201"))
         XCTAssertNil(arpMac(arp, "192.168.1.2"))
+    }
+
+    func testAHotspotsClientAsksItsGatewayFirstOnce() {
+        let arp = arpEntries("""
+        ? (172.20.31.88) at aa:bb:cc:dd:ee:1 on en0 ifscope [ethernet]
+        ? (172.20.31.143) at aa:bb:cc:dd:ee:2 on en0 ifscope [ethernet]
+        """)
+        let p = Sweep.order([wifi(ip(172, 20, 31, 20), 24)], gateways: [("en0", ip(172, 20, 31, 143))], arp: arp)
+        XCTAssertEqual(p.prefix(4).map(\.0), [ip(172, 20, 31, 143), ip(172, 20, 31, 88), ip(172, 20, 31, 19),
+                                              ip(172, 20, 31, 21)])
+        XCTAssertEqual(p.count, 253)
+    }
+
+    func testInternetSharingIsSweptAfterTheGateways() {
+        let ifs = [wifi(ip(192, 168, 1, 10), 24), wifi(ip(192, 168, 2, 1), 24, name: "bridge100")]
+        let arp = arpEntries("? (192.168.2.3) at aa:bb:cc:dd:ee:3 on bridge100 ifscope [bridge]")
+        let p = Sweep.order(ifs, gateways: [("en0", ip(192, 168, 1, 1))], arp: arp)
+        XCTAssertEqual(p.prefix(4).map(\.0), [ip(192, 168, 1, 1), ip(192, 168, 2, 3), ip(192, 168, 1, 9),
+                                              ip(192, 168, 1, 11)])
+        XCTAssertEqual(p[1].1.name, "bridge100")
+    }
+
+    func testAGatewayOutsideTheCutGoesFirstOneOffTheSubnetOrOursNot() {
+        let p = Sweep.order([wifi(ip(10, 20, 130, 7), 16)], gateways: [("en0", ip(10, 20, 0, 1))], arp: [])
+        XCTAssertEqual(p.prefix(3).map(\.0), [ip(10, 20, 0, 1), ip(10, 20, 130, 6), ip(10, 20, 130, 8)])
+        let q = Sweep.order([wifi(ip(192, 168, 1, 10), 24), wifi(ip(10, 0, 0, 5), 24, name: "en1")],
+                            gateways: [("en0", ip(192, 168, 2, 1)), ("en1", ip(10, 0, 0, 5))], arp: [])
+        XCTAssertEqual(q.prefix(2).map(\.0), [ip(192, 168, 1, 9), ip(192, 168, 1, 11)])
+    }
+
+    func testTwoInterfacesOnOneSubnetNeverAskThemselves() {
+        let ifs = [wifi(ip(192, 168, 1, 10), 24), wifi(ip(192, 168, 1, 11), 24, name: "en1")]
+        let p = Sweep.order(ifs, gateways: [("en0", ip(192, 168, 1, 1)), ("en1", ip(192, 168, 1, 1))], arp: [])
+        XCTAssertEqual(p.prefix(4).map(\.0), [ip(192, 168, 1, 1), ip(192, 168, 1, 9), ip(192, 168, 1, 8),
+                                              ip(192, 168, 1, 12)])
+        XCTAssertEqual(p.count, 252)
+    }
+
+    func testTheDefaultRoutesGateways() {
+        let netstat = """
+        Routing tables
+
+        Internet:
+        Destination        Gateway            Flags               Netif Expire
+        default            172.20.31.143      UGScg                 en0
+        default            link#22            UCSIg            bridge100      !
+        127                127.0.0.1          UCS                   lo0
+        """
+        let g = defaultGateways(netstat)
+        XCTAssertEqual(g.count, 1)
+        XCTAssertEqual(g.first?.0, "en0")
+        XCTAssertEqual(g.first?.1, ip(172, 20, 31, 143))
     }
 
     func testTheInterfaceForAnAddress() {

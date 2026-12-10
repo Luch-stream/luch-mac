@@ -37,14 +37,30 @@ public enum Sweep {
         arpEntries(arp).filter { $0.ifname == ifname }.map(\.ip)
     }
 
-    /// The order of the sweep: the known neighbours, then the rest of the subnet.
-    public static func plan(_ i: NetInterface, arp: String) -> [UInt32] {
-        let all = targets(i)
-        let inSubnet = Set(all)
-        var first: [UInt32] = []
-        for a in neighbours(arp, on: i.name) where inSubnet.contains(a) && !first.contains(a) { first.append(a) }
-        let seen = Set(first)
-        return first + all.filter { !seen.contains($0) }
+    /// The order of the sweep (PROTOCOL.md 1b), over the interfaces worth sweeping: every one's default gateway (on
+    /// its subnet, even outside the /22 cut, and not ours: on a phone's hotspot, the phone, at a random address since
+    /// Android 11), then the neighbours the system knows, then the rest of each subnet nearest first.
+    public static func order(_ ifaces: [NetInterface], gateways: [(String, UInt32)],
+                             arp: [ArpEntry]) -> [(UInt32, NetInterface)] {
+        let swept = ifaces.filter(scannable)
+        var taken = Set(ifaces.map(\.addr))   // never an address of this Mac (two on one subnet)
+        var out: [(UInt32, NetInterface)] = []
+        for i in swept {
+            guard let g = gateways.first(where: { $0.0 == i.name })?.1, i.holds(g),
+                  g & ~i.mask != 0, g & ~i.mask != ~i.mask, taken.insert(g).inserted else { continue }
+            out.append((g, i))
+        }
+        let plans = swept.map(targets)
+        for (i, plan) in zip(swept, plans) {
+            let mine = Set(plan)
+            for a in arp where a.ifname == i.name && mine.contains(a.ip) && taken.insert(a.ip).inserted {
+                out.append((a.ip, i))
+            }
+        }
+        for (i, plan) in zip(swept, plans) {
+            for a in plan where taken.insert(a).inserted { out.append((a, i)) }
+        }
+        return out
     }
 
     /// Runs `probe` on every target, at most `limit` at once, each find handed to `found` as soon as it is made
@@ -90,6 +106,12 @@ public struct ArpEntry: Equatable {
     /// "aa:bb:cc:dd:ee:01": macOS's single-digit octets padded.
     public var mac: String
     public var ifname: String
+
+    public init(ip: UInt32, mac: String, ifname: String) {
+        self.ip = ip
+        self.mac = mac
+        self.ifname = ifname
+    }
 }
 
 public func arpEntries(_ table: String) -> [ArpEntry] {
@@ -114,6 +136,34 @@ public func arpTable() -> String {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/usr/sbin/arp")
     p.arguments = ["-an"]
+    let out = Pipe()
+    p.standardOutput = out
+    p.standardError = FileHandle.nullDevice
+    guard (try? p.run()) != nil else { return "" }
+    let data = out.fileHandleForReading.readDataToEndOfFile()
+    p.waitUntilExit()
+    return String(decoding: data, as: UTF8.self)
+    #else
+    return ""
+    #endif
+}
+
+/// The default gateway of each interface in `netstat -rn -f inet`: "default  192.168.1.1  UGScg  en0" (a default
+/// route through a link, "link#22", has none).
+public func defaultGateways(_ netstat: String) -> [(String, UInt32)] {
+    netstat.split(separator: "\n").compactMap { line in
+        let f = line.split(separator: " ").map(String.init)
+        guard f.count >= 4, f[0] == "default", let g = parseIPv4(f[1]) else { return nil }
+        return (f[3], g)
+    }
+}
+
+/// The system's IPv4 routes, as `netstat -rn -f inet` prints them ("" when they cannot be read, and on iOS).
+public func routeTable() -> String {
+    #if os(macOS)
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/usr/sbin/netstat")
+    p.arguments = ["-rn", "-f", "inet"]
     let out = Pipe()
     p.standardOutput = out
     p.standardError = FileHandle.nullDevice

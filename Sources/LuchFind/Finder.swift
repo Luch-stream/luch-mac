@@ -219,14 +219,8 @@ public final class Finder {
         case .scan:
             let lans = netInterfaces().filter(scannable)
             guard !lans.isEmpty else { throw FindError("no LAN interface to scan (a VPN or tunnel is never scanned)") }
-            let arp = arpTable()
-            var targets: [(UInt32, NetInterface)] = []
-            var nets: [String] = []
-            for i in lans {
-                let t = Sweep.plan(i, arp: arp)
-                nets.append("\(t.count) addresses on \(i.name)")
-                targets += t.map { ($0, i) }
-            }
+            let targets = Sweep.order(lans, gateways: defaultGateways(routeTable()), arp: arpEntries(arpTable()))
+            let nets = lans.map { i in "\(targets.filter { $0.1.name == i.name }.count) addresses on \(i.name)" }
             let names = Sweep.run(targets, probe: { [me] ip, i -> (Receiver, [String: Any])? in
                 guard let w = probe(ip, Proto.controlPort, ifindex: i.index, me: me),
                       let r = receiverFrom(welcome: w, ip: ip, port: Proto.controlPort, ifname: i.name, ifindex: i.index)
