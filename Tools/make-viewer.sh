@@ -56,7 +56,11 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-SIGN_ID="${SIGN_ID:-}"
+# Unset: the Developer ID in the keychain, as make-app.sh; SIGN_ID=- signs ad hoc.
+if [ -z "${SIGN_ID+set}" ]; then
+    SIGN_ID=$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/"Developer ID Application/ {print $2; exit}')
+fi
+[ "$SIGN_ID" = "-" ] && SIGN_ID=""
 LIBS=""
 [ -f "$APP/Contents/Frameworks/libopus.0.dylib" ] && LIBS="$APP/Contents/Frameworks/libopus.0.dylib"
 # A Developer ID build: the hardened runtime and a timestamp, which notarization asks for (it plays sound and uses the

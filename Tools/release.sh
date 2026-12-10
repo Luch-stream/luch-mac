@@ -1,0 +1,122 @@
+#!/bin/bash
+# Release build of Luch for Mac, made and signed on this Mac as MTMR's build.sh does: the Developer ID in the login
+# keychain, the hardened runtime, notarization with a notarytool keychain profile, the ticket stapled.
+#
+#   ./Tools/release.sh v0.7.0           # the tag (default: the last v* tag)
+#
+# Makes, in .build/dist:
+#   Luch-macOS-<tag>-<arch>.zip         the stapled app, what the app's updater downloads (Sources/LuchUpdate)
+#   Luch-macOS-<tag>-<arch>.zip.sha256  `<hex>  <zip>`, which the updater checks the zip against
+#   Luch-macOS-<tag>-<arch>.dmg         the stapled app beside /Applications, signed, notarized and stapled itself
+# then offers to upload the three to the tag's GitHub release (made if there is none).
+#
+# Once, on the Mac that releases (docs/signing.md):
+#   - "Developer ID Application" certificate with its private key in the login keychain
+#   - xcrun notarytool store-credentials Luch --apple-id <apple id> --team-id MUMWZ78YDU
+#     (an app-specific password from account.apple.com; stored in the keychain, never in the repository)
+#
+# Environment:
+#   SIGN_ID          the identity (default: the first "Developer ID Application" in the keychain)
+#   NOTARY_PROFILE   notarytool keychain profile (default: Luch)
+#   REPORT_DSN       GlitchTip's DSN, for "Send to the Developers" and crash reports (as CI passes it)
+#   SKIP_NOTARIZE=1  build and sign only (Gatekeeper then says "Unnotarized Developer ID")
+#   UPLOAD=y|n       answer the upload question without asking
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+NOTARY_PROFILE="${NOTARY_PROFILE:-Luch}"
+REPO="Luch-stream/luch-mac"
+TAG="${1:-$(git describe --tags --match 'v[0-9]*' --abbrev=0)}"
+case "$TAG" in v[0-9]*) ;; *) TAG="v$TAG" ;; esac
+APP=".build/Luch.app"
+OUT=".build/dist"
+
+die() { echo "release: $*" >&2; exit 1; }
+
+if [ -z "${SIGN_ID:-}" ]; then
+    SIGN_ID=$(security find-identity -v -p codesigning | awk -F'"' '/"Developer ID Application/ {print $2; exit}')
+fi
+[ -n "$SIGN_ID" ] || die 'no "Developer ID Application" identity in the keychain (security find-identity -v -p codesigning)'
+case "$SIGN_ID" in "Developer ID Application"*) ;; *) die "not a Developer ID Application identity: $SIGN_ID" ;; esac
+TEAM_ID=$(echo "$SIGN_ID" | sed -E 's/.*\(([A-Z0-9]{10})\)$/\1/')
+if [ "${SKIP_NOTARIZE:-0}" != "1" ]; then
+    xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null 2>&1 \
+        || die "no notarytool profile \"$NOTARY_PROFILE\": xcrun notarytool store-credentials $NOTARY_PROFILE --apple-id <id> --team-id $TEAM_ID"
+fi
+echo "Signing $TAG as: $SIGN_ID"
+
+# notarytool submit, failing on anything but Accepted with Apple's log.
+notarize() {
+    local json
+    json=$(mktemp)
+    xcrun notarytool submit "$1" --keychain-profile "$NOTARY_PROFILE" --wait --output-format json > "$json"
+    local status id
+    status=$(plutil -extract status raw -o - "$json")
+    id=$(plutil -extract id raw -o - "$json")
+    echo "notarization of $(basename "$1"): $status ($id)"
+    if [ "$status" != "Accepted" ]; then
+        xcrun notarytool log "$id" --keychain-profile "$NOTARY_PROFILE" || true
+        rm -f "$json"
+        die "$(basename "$1") was not accepted"
+    fi
+    rm -f "$json"
+}
+
+SIGN_ID="$SIGN_ID" VERSION="$TAG" ./Tools/make-app.sh
+
+codesign --verify --deep --strict --verbose=2 "$APP"
+# The grants (Screen Recording, Local Network, ...) stay with an update only if the designated requirement names the
+# team, not the code's hash.
+DR=$(codesign -d -r- "$APP" 2>&1 | sed -n 's/^designated => //p')
+echo "designated => $DR"
+case "$DR" in *"anchor apple generic"*"subject.OU] = $TEAM_ID"*) ;; *) die "the designated requirement is not the team's" ;; esac
+codesign -d --entitlements - "$APP" 2>/dev/null | grep -q device.audio-input || die "$APP lacks Tools/Luch.entitlements"
+codesign -dv "$APP" 2>&1 | grep -q 'flags=.*runtime' || die "$APP is not signed with the hardened runtime"
+
+ARCH=$(lipo -archs "$APP/Contents/MacOS/LuchApp" | tr ' ' '-')
+NAME="Luch-macOS-$TAG-$ARCH"
+rm -rf "$OUT"
+mkdir -p "$OUT"
+
+# The app first, stapled before it goes into the zip and the DMG (a zip holds no ticket of its own).
+if [ "${SKIP_NOTARIZE:-0}" != "1" ]; then
+    ditto -c -k --keepParent "$APP" "$OUT/notarize.zip"
+    notarize "$OUT/notarize.zip"
+    rm -f "$OUT/notarize.zip"
+    xcrun stapler staple "$APP"
+    xcrun stapler validate "$APP"
+fi
+spctl -a -vv -t exec "$APP" || [ "${SKIP_NOTARIZE:-0}" = "1" ]
+
+ditto -c -k --keepParent "$APP" "$OUT/$NAME.zip"
+(cd "$OUT" && shasum -a 256 "$NAME.zip" > "$NAME.zip.sha256")
+
+STAGE="$OUT/dmg"
+mkdir -p "$STAGE"
+ditto "$APP" "$STAGE/Luch.app"
+ln -s /Applications "$STAGE/Applications"
+hdiutil create -quiet -volname "Luch ${TAG#v}" -srcfolder "$STAGE" -fs HFS+ -format UDZO -ov "$OUT/$NAME.dmg"
+rm -rf "$STAGE"
+codesign --force --sign "$SIGN_ID" --timestamp "$OUT/$NAME.dmg"
+if [ "${SKIP_NOTARIZE:-0}" != "1" ]; then
+    notarize "$OUT/$NAME.dmg"
+    xcrun stapler staple "$OUT/$NAME.dmg"
+    spctl -a -vv -t open --context context:primary-signature "$OUT/$NAME.dmg"
+fi
+
+echo ""
+ls -l "$OUT"
+cat "$OUT/$NAME.zip.sha256"
+echo "DMG SHA-256: $(shasum -a 256 "$OUT/$NAME.dmg" | awk '{print $1}')"
+echo ""
+
+[ "${SKIP_NOTARIZE:-0}" = "1" ] && { echo "Not notarized: not offered for upload."; exit 0; }
+ANSWER="${UPLOAD:-}"
+[ -n "$ANSWER" ] || read -r -p "Upload to $REPO's release $TAG? [y/N] " ANSWER
+if [ "$ANSWER" = "y" ]; then
+    gh release view "$TAG" -R "$REPO" >/dev/null 2>&1 || gh release create "$TAG" -R "$REPO" --verify-tag --generate-notes
+    gh release upload "$TAG" -R "$REPO" --clobber "$OUT/$NAME.zip" "$OUT/$NAME.zip.sha256" "$OUT/$NAME.dmg"
+else
+    echo "Not uploaded. Files are in $OUT."
+fi

@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -64,67 +64,20 @@ jobs:
           xcodebuild -scheme LuchReceive -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/ios" build
           xcodebuild -scheme LuchCrash -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/ios" build
 
-      # Developer ID signing and notarization when the repository has the secrets (MACOS_CERT_P12: the certificate
-      # and key as base64 of a .p12, MACOS_CERT_PASSWORD, NOTARY_KEY: an App Store Connect API key .p8 as base64,
-      # NOTARY_KEY_ID, NOTARY_ISSUER); without them the app is signed ad hoc and macOS asks to confirm the first open.
-      - name: Signing identity
-        env:
-          P12: ${{ secrets.MACOS_CERT_P12 }}
-          P12_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
-        run: |
-          if [ -z "$P12" ]; then echo "no certificate: ad hoc"; exit 0; fi
-          kc="$RUNNER_TEMP/luch.keychain-db"
-          security create-keychain -p luch "$kc"
-          security set-keychain-settings -lut 3600 "$kc"
-          security unlock-keychain -p luch "$kc"
-          echo "$P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
-          security import "$RUNNER_TEMP/cert.p12" -k "$kc" -P "$P12_PASSWORD" -T /usr/bin/codesign
-          rm -f "$RUNNER_TEMP/cert.p12"
-          security set-key-partition-list -S apple-tool:,apple: -s -k luch "$kc" >/dev/null
-          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
-          id=$(security find-identity -v -p codesigning "$kc" | awk -F'"' '/Developer ID Application/ {print $2; exit}')
-          echo "SIGN_ID=$id" >> "$GITHUB_ENV"
-
+      # Release builds are signed, notarized and stapled on the owner's Mac (Tools/release.sh, docs/signing.md), as
+      # MTMR's are: this run builds signed ad hoc (SIGN_ID=-), tests, and keeps the zip as the run's artifact. It never
+      # uploads to a release, so a v* tag's ad-hoc build cannot replace the notarized one the updater offers.
       - name: Luch.app
         run: ./Tools/make-app.sh
         env:
+          SIGN_ID: "-"
           # A tag's version (v0.5.1 → 0.5.1) is what the app says and what its updater compares with the releases.
           VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
           # GlitchTip's DSN, for "Send to the Developers" and the automatic crash reports; unset, the app has neither.
           REPORT_DSN: ${{ secrets.REPORT_DSN }}
 
       - name: LuchViewer.app
-        run: ./Tools/make-viewer.sh
-
-      - name: Notarize
-        # Apple checks the Developer ID build and gives it a ticket, stapled into the app before the zip is made, so
-        # that Gatekeeper opens it offline at the first launch. A release signed with a Developer ID and not notarized
-        # would not open at all from a download: on a tag, a certificate without the notary key fails the run.
-        env:
-          NOTARY_KEY: ${{ secrets.NOTARY_KEY }}
-          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
-          NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
-        run: |
-          if [ -z "${SIGN_ID:-}" ]; then echo "signed ad hoc: not notarized"; exit 0; fi
-          if [ -z "$NOTARY_KEY" ] || [ -z "$NOTARY_KEY_ID" ] || [ -z "$NOTARY_ISSUER" ]; then
-            echo "signed with $SIGN_ID but no notary key"
-            case "$GITHUB_REF" in refs/tags/v*) exit 1 ;; *) exit 0 ;; esac
-          fi
-          echo "$NOTARY_KEY" | base64 --decode > "$RUNNER_TEMP/key.p8"
-          ditto -c -k --keepParent .build/Luch.app "$RUNNER_TEMP/notarize.zip"
-          xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" --key "$RUNNER_TEMP/key.p8" \
-            --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" --wait --output-format json > "$RUNNER_TEMP/notary.json"
-          cat "$RUNNER_TEMP/notary.json"
-          status=$(plutil -extract status raw -o - "$RUNNER_TEMP/notary.json")
-          if [ "$status" != "Accepted" ]; then
-            id=$(plutil -extract id raw -o - "$RUNNER_TEMP/notary.json")
-            xcrun notarytool log "$id" --key "$RUNNER_TEMP/key.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER"
-            exit 1
-          fi
-          xcrun stapler staple .build/Luch.app
-          xcrun stapler validate .build/Luch.app
-          spctl -a -vvv -t exec .build/Luch.app
-          rm -f "$RUNNER_TEMP/key.p8"
+        run: SIGN_ID=- ./Tools/make-viewer.sh
 
       - name: Package
         # The zip and its SHA-256 (`<hex>  <zip>`), which the app's updater checks the download against.
@@ -140,15 +93,3 @@ jobs:
           path: |
             ${{ env.PKG }}
             ${{ env.PKG }}.sha256
-
-      - name: Forget the certificate
-        if: always()
-        run: security delete-keychain "$RUNNER_TEMP/luch.keychain-db" 2>/dev/null || true
-
-      - name: Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "$GITHUB_REF_NAME" --generate-notes 2>/dev/null || true
-          gh release upload "$GITHUB_REF_NAME" "$GITHUB_WORKSPACE/$PKG" "$GITHUB_WORKSPACE/$PKG.sha256" --clobber

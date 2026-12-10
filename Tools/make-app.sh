@@ -2,8 +2,10 @@
 # Builds Luch.app from the SwiftPM executable and signs it. Stable signing matters: Screen Recording
 # permission is tied to the signature, and ad-hoc builds need a fresh grant after every rebuild.
 #
-#   ./Tools/make-app.sh                     # ad-hoc
+#   ./Tools/make-app.sh                     # the "Developer ID Application" identity in the keychain, if there is one
+#                                           # (as MTMR's build.sh finds it); ad hoc otherwise
 #   SIGN_ID="<your code-signing identity>" ./Tools/make-app.sh
+#   SIGN_ID=- ./Tools/make-app.sh           # ad hoc
 #   REPORT_DSN="https://<key>@<host>/<project>" ./Tools/make-app.sh   # "Send to the Developers" and crash reports (GlitchTip)
 #   VERSION=0.5.1 ./Tools/make-app.sh       # the version the app says and compares with the releases (default: the
 #                                           # last v* tag); BUILD the build number (default: the commit count)
@@ -90,6 +92,9 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
         <string>_luch._tcp</string>
         <string>_luchsrc._tcp</string>
         <string>_googlecast._tcp</string>
+        <string>_airplay._tcp</string>
+        <string>_raop._tcp</string>
+        <string>_display._tcp</string>
     </array>
     <!-- Finder's Quick Actions / Services for selected files (Sources/LuchApp/ShowFiles.swift). -->
     <key>NSServices</key>
@@ -145,7 +150,12 @@ if [ -n "${REPORT_DSN:-}" ]; then
     /usr/libexec/PlistBuddy -c "Add :LuchReportDSN string $REPORT_DSN" "$APP/Contents/Info.plist"
 fi
 
-SIGN_ID="${SIGN_ID:-}"
+# Unset: the Developer ID in the keychain (`security find-identity -v -p codesigning`), so that every build has the
+# same designated requirement (bundle id and team) and keeps its Screen Recording and Local Network grants.
+if [ -z "${SIGN_ID+set}" ]; then
+    SIGN_ID=$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/"Developer ID Application/ {print $2; exit}')
+fi
+[ "$SIGN_ID" = "-" ] && SIGN_ID=""
 LIBS="$APP/Contents/Frameworks/libLuchNowPlaying.dylib"
 [ -f "$APP/Contents/Frameworks/libopus.0.dylib" ] && LIBS="$LIBS $APP/Contents/Frameworks/libopus.0.dylib"
 # A Developer ID build is for others: the hardened runtime and a timestamp, which notarization asks for, and the
