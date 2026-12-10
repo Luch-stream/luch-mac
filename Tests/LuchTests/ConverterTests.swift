@@ -156,6 +156,24 @@ final class ConverterTests: XCTestCase {
         return (try Converter.probe(f.path), pieces)
     }
 
+    /// A conversion made for a cast that is no longer the last is not shared: the last one's stays served. Ending a
+    /// receiver's conversion stops serving it; a piece past the end is none.
+    func testAStaleConversionLeavesTheCurrentOne() throws {
+        let server = try files()
+        defer { server.stop() }
+        let welcome = JSONValue.values(tv())
+        let src = try XCTUnwrap(Converter.convert(path: media("clip-dts.mkv"), welcome: welcome, failed: nil,
+                                                  server: server, client: "127.0.0.1", me: "127.0.0.1") { true })
+        XCTAssertFalse(try get(src.url!).isEmpty)
+        XCTAssertNil(Converter.convert(path: media("clip-dts.mkv"), welcome: welcome, failed: nil, server: server,
+                                       client: "127.0.0.1", me: "127.0.0.1") { false })
+        XCTAssertFalse(try get(src.url!).isEmpty, "the current conversion is still served")
+        Converter.end(server: server, client: "127.0.0.1")
+        XCTAssertThrowsError(try get(src.url!), "ended")
+        guard let (job, _) = try Converter.prepare(path: media("clip-dts.mkv"), welcome: welcome) else { return XCTFail() }
+        if case .success = job.piece(job.starts.count + 3, wait: 1) { XCTFail("no such piece") }
+    }
+
     func testPiecesStartAtKeyframesOrEveryFourSeconds() {
         let (s, tol) = Converter.starts(dur: 10, keys: nil)
         XCTAssertEqual(s, [0, 4, 8])

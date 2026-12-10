@@ -4,9 +4,11 @@
 // FileServer as `.made` items. The same design as luch-linux's luchd/src/conv.rs.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import CLuchConv
+import CoreMedia
 import Foundation
 import LuchCast
 import LuchProto
+import VideoToolbox
 
 public enum Converter {
     public static let hlsMime = Convert.hls
@@ -91,10 +93,19 @@ public enum Converter {
         public var tenBit: [String]
         public init(hw: [(mime: String, name: String)], tenBit: [String]) { (self.hw, self.tenBit) = (hw, tenBit) }
 
+        /// Those built in that this Mac has in hardware (conv.c opens VideoToolbox's without its software fallback:
+        /// a Mac without the hardware would fail each cast's first try).
         public static let here: Tools = {
+            var list: CFArray?
+            VTCopyVideoEncoderList(nil, &list)
+            let hardware = Set(((list as? [[String: Any]]) ?? []).compactMap { e -> FourCharCode? in
+                guard e[kVTVideoEncoderList_IsHardwareAccelerated as String] as? Bool == true else { return nil }
+                return (e[kVTVideoEncoderList_CodecType as String] as? NSNumber)?.uint32Value
+            })
             var hw: [(String, String)] = []
-            for (m, n) in [("video/hevc", "hevc_videotoolbox"), ("video/avc", "h264_videotoolbox")]
-            where luch_conv_has_encoder(n) != 0 { hw.append((m, n)) }
+            for (m, n, t) in [("video/hevc", "hevc_videotoolbox", kCMVideoCodecType_HEVC),
+                              ("video/avc", "h264_videotoolbox", kCMVideoCodecType_H264)]
+            where luch_conv_has_encoder(n) != 0 && hardware.contains(t) { hw.append((m, n)) }
             return Tools(hw: hw, tenBit: hw.contains { $0.0 == "video/hevc" } ? ["video/hevc"] : [])
         }()
 
@@ -140,18 +151,22 @@ public enum Converter {
 
     // MARK: - serving
 
-    nonisolated(unsafe) private static var jobs: [String: Job] = [:]
-    nonisolated(unsafe) private static var byClient: [String: String] = [:]  // client -> token
+    nonisolated(unsafe) private static var jobs: [String: (job: Job, client: String)] = [:]
+    nonisolated(unsafe) private static var byClient: [String: (key: String, token: String)] = [:]
     private static let lock = NSLock()
 
     /// Has `server` answer `.made` items with the jobs shared here. Once, before anything is shared.
     public static func serve(on server: FileServer) {
         server.make = { key, path, head in
-            guard let job = lock.withLock({ jobs[key] }) else { return (404, "", Data()) }
+            guard let job = lock.withLock({ jobs[key]?.job }) else { return (404, "", Data()) }
             return job.answer(path, head: head)
         }
         server.dropped = { key in
-            let job = lock.withLock { jobs.removeValue(forKey: key) }
+            let job = lock.withLock { () -> Job? in
+                guard let (job, client) = jobs.removeValue(forKey: key) else { return nil }
+                if byClient[client]?.key == key { byClient[client] = nil }
+                return job
+            }
             job?.stop()
         }
     }
@@ -159,19 +174,29 @@ public enum Converter {
     /// Shares `job` with `client` (ending the conversion it had: a TV plays one at a time); the playlist's token.
     public static func share(_ job: Job, server: FileServer, client: String) -> String {
         let key = UUID().uuidString
-        lock.withLock { jobs[key] = job }
+        lock.withLock { jobs[key] = (job, client) }
         let t = server.share(.made(key: key), client: client, mime: hlsMime)
-        if let old = lock.withLock({ byClient.updateValue(t, forKey: client) }) { server.unshare(old) }
+        if let old = lock.withLock({ byClient.updateValue((key, t), forKey: client) }) { server.unshare(old.token) }
         return t
+    }
+
+    /// Ends the conversion `client` has (what it plays next goes as it is, or its session ended).
+    public static func end(server: FileServer, client: String) {
+        if let old = lock.withLock({ byClient.removeValue(forKey: client) }) { server.unshare(old.token) }
     }
 
     /// Converts `path` for the receiver of `welcome` if it cannot play it as it is: the `src` to send (via the
     /// sender), or nil when the file goes as it is. The hook LuchApp gives CastSession.convert.
     public static func convert(path: String, welcome: [String: JSONValue], failed: String?, server: FileServer,
-                               client: String, me: String) -> MediaSource? {
+                               client: String, me: String, still: @Sendable () -> Bool) -> MediaSource? {
         guard available else { return nil }
         do {
             guard let (job, probed) = try prepare(path: path, welcome: welcome, failed: failed) else { return nil }
+            // Another cast came meanwhile: this one is not shared (which would end that one's conversion).
+            guard still() else {
+                job.stop()
+                return nil
+            }
             let t = share(job, server: server, client: client)
             NSLog("[luch] %@: converted (%@: %@)", (path as NSString).lastPathComponent, job.plan.way.rawValue,
                   job.plan.why.joined(separator: ", "))
@@ -184,10 +209,47 @@ public enum Converter {
 
     // MARK: - the job
 
-    /// A file's conversion, made piece by piece on its own thread as the TV asks.
+    /// A file's conversion, made piece by piece on its own thread as the TV asks; the thread ends when the job is
+    /// stopped or let go (it holds only the pieces, not the job).
     public final class Job: @unchecked Sendable {
         public let plan: Convert.Plan
-        public let starts: [Double]
+        private let made: Made
+        public var starts: [Double] { made.starts }
+
+        init(path: String, probed: Probed, plan: Convert.Plan, track: Int, tools: Tools) throws {
+            self.plan = plan
+            made = try Made(path: path, probed: probed, plan: plan, track: track, tools: tools)
+        }
+
+        deinit { made.stop() }
+
+        public var playlist: String { Converter.playlist(starts: made.starts, dur: made.dur) }
+        func stop() { made.stop() }
+        public func piece(_ i: Int?, wait: TimeInterval = Converter.wait) -> Result<Data, CastError> {
+            made.piece(i, wait: wait)
+        }
+
+        /// The answer to a request for `path` under the playlist's token.
+        func answer(_ path: String, head: Bool) -> (status: Int, mime: String, body: Data) {
+            if path == "index.m3u8" { return (200, hlsMime, Data(playlist.utf8)) }
+            let isInit = path == "init.mp4"
+            let n = path.hasSuffix(".m4s") ? Int(path.dropLast(4)) : nil
+            if !isInit && !(n.map { starts.indices.contains($0) } ?? false) { return (404, "", Data()) }
+            let mime = isInit ? "video/mp4" : "video/iso.segment"
+            if head { return (200, mime, Data()) }  // asking what it is makes nothing
+            switch piece(isInit ? nil : n) {
+            case .success(let d) where d.isEmpty: return (404, "", Data())
+            case .success(let d): return (200, mime, d)
+            case .failure(let e):
+                NSLog("[luch] conversion: %@: %@", path, "\(e)")
+                return (503, "", Data())
+            }
+        }
+    }
+
+    /// A job's pieces and the thread making them.
+    final class Made: @unchecked Sendable {
+        let starts: [Double]
         let dur: Double
         private let cond = NSCondition()
         private var pieces: [Int: Data] = [:]
@@ -224,7 +286,6 @@ public enum Converter {
             cfg.tol = tol
             var e = Converter.err()
             guard let c = luch_conv_open(path, &cfg, &e, e.count) else { throw CastError.bad(String(cString: e)) }
-            self.plan = plan
             self.starts = starts
             self.dur = probed.probe.dur
             let conv = UnsafeSendable(c)
@@ -236,10 +297,6 @@ public enum Converter {
             t.start()
         }
 
-        deinit { stop() }
-
-        public var playlist: String { Converter.playlist(starts: starts, dur: dur) }
-
         func stop() {
             cond.lock()
             stopped = true
@@ -248,7 +305,8 @@ public enum Converter {
         }
 
         /// Piece `i` (or the init piece, `nil`), made if need be; waits for it up to `wait`.
-        public func piece(_ i: Int?, wait: TimeInterval = Converter.wait) -> Result<Data, CastError> {
+        func piece(_ i: Int?, wait: TimeInterval) -> Result<Data, CastError> {
+            if let i, !starts.indices.contains(i) { return .failure(.bad("no such piece")) }
             cond.lock()
             defer { cond.unlock() }
             if asked == nil || i != nil {
@@ -262,23 +320,6 @@ public enum Converter {
                 if let f = failed { return .failure(.bad(f)) }
                 if stopped { return .failure(.bad("stopped")) }
                 if !cond.wait(until: until) { return .failure(.bad("the piece took too long")) }
-            }
-        }
-
-        /// The answer to a request for `path` under the playlist's token.
-        func answer(_ path: String, head: Bool) -> (status: Int, mime: String, body: Data) {
-            if path == "index.m3u8" { return (200, hlsMime, Data(playlist.utf8)) }
-            let isInit = path == "init.mp4"
-            let n = path.hasSuffix(".m4s") ? Int(path.dropLast(4)) : nil
-            if !isInit && !(n.map { $0 >= 0 && $0 < starts.count } ?? false) { return (404, "", Data()) }
-            let mime = isInit ? "video/mp4" : "video/iso.segment"
-            if head { return (200, mime, Data()) }  // asking what it is makes nothing
-            switch piece(isInit ? nil : n) {
-            case .success(let d) where d.isEmpty: return (404, "", Data())
-            case .success(let d): return (200, mime, d)
-            case .failure(let e):
-                NSLog("[luch] conversion: %@: %@", path, "\(e)")
-                return (503, "", Data())
             }
         }
 

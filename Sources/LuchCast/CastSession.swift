@@ -20,7 +20,11 @@ public final class CastSession: @unchecked Sendable {
     /// is converted.
     nonisolated(unsafe) public static var convert: (@Sendable (_ path: String, _ welcome: [String: JSONValue],
                                                                _ failed: String?, _ server: FileServer, _ client: String,
-                                                               _ me: String) -> MediaSource?)?
+                                                               _ me: String, _ still: @escaping @Sendable () -> Bool)
+                                                               -> MediaSource?)?
+    /// Ends the conversion the receiver at an address had on a server (it plays something else, or the session
+    /// ended). Set with `convert`.
+    nonisolated(unsafe) public static var unconvert: (@Sendable (_ server: FileServer, _ client: String) -> Void)?
     /// The local file this session's media was cast from, the media as built for it, and whether it went converted
     /// already: a `cannot_decode` from the receiver has it sent once more, converted.
     private struct Retry {
@@ -29,6 +33,8 @@ public final class CastSession: @unchecked Sendable {
         var server: FileServer
         var tried: Bool
         var number: Int
+        /// Its media went to the receiver: an error before that is the cast before's.
+        var sent = false
     }
     private var retry: Retry?
     private var retries = 0
@@ -246,7 +252,7 @@ public final class CastSession: @unchecked Sendable {
             }
             // The receiver found out while playing that it cannot decode it: once more, converted, from where it was.
             if !ignore, state.state == "error", state.extra["why"]?.string == "cannot_decode",
-               let number = lock.withLock({ retry.flatMap { $0.tried ? nil : $0.number } }) {
+               let number = lock.withLock({ retry.flatMap { $0.tried || !$0.sent ? nil : $0.number } }) {
                 let codec = state.extra["format"]?.object?["codec"]?.string
                 Task { [weak self] in
                     guard let self,
@@ -443,19 +449,26 @@ public final class CastSession: @unchecked Sendable {
         var msg = try Cast.build(items, o: options, server: server, client: receiver.address, me: ctl.localAddress)
         guard case var .media(m) = msg, let path = Self.localMedia(items), let convert = Self.convert else {
             lock.withLock { retry = nil }
+            Self.unconvert?(server, receiver.address)
             return try await present(msg)
         }
         let base = m
-        let src = convert(path, welcomeJSON, nil, server, receiver.address, ctl.localAddress)
+        let number = lock.withLock { () -> Int in
+            retries += 1
+            retry = nil
+            return retries
+        }
+        let src = convert(path, welcomeJSON, nil, server, receiver.address, ctl.localAddress) { [weak self] in
+            self?.lock.withLock { self?.retries == number } ?? false
+        }
+        if src == nil { Self.unconvert?(server, receiver.address) }
         if let src {
             m.src = [src]
             m.via = "sender"
             msg = .media(m)
         }
-        let number = lock.withLock { () -> Int in
-            retries += 1
-            retry = Retry(path: path, media: base, server: server, tried: src != nil, number: retries)
-            return retries
+        lock.withLock {
+            if retries == number { retry = Retry(path: path, media: base, server: server, tried: src != nil, number: number) }
         }
         do {
             return try await present(msg)
@@ -492,8 +505,9 @@ public final class CastSession: @unchecked Sendable {
             return r
         }) else { return nil }
         let failed = codec ?? refused?.format?.codec ?? ""
-        guard let src = convert(r.path, welcomeJSON, failed, r.server, receiver.address, ctl.localAddress),
-              lock.withLock({ retry?.number == number }) else { return nil }
+        guard let src = convert(r.path, welcomeJSON, failed, r.server, receiver.address, ctl.localAddress, { [weak self] in
+            self?.lock.withLock { self?.retry?.number == number } ?? false
+        }) else { return nil }
         var m = r.media
         m.src = [src]
         m.via = "sender"
@@ -530,6 +544,7 @@ public final class CastSession: @unchecked Sendable {
         }
         if endedWait { onWait?(.shown) }
         await ctl.send(msg)
+        if t == MessageType.media.rawValue { lock.withLock { retry?.sent = true } }
         guard let r = await answer(["media_ready", "photo_ready", "doc_ready", "app_opened"], to: t,
                                    timeout: t == MessageType.media.rawValue ? Self.mediaReadyWait : Self.firstAnswer) else {
             throw CastError.bad("\(receiver.name) did not answer")
@@ -632,6 +647,7 @@ public final class CastSession: @unchecked Sendable {
     }
 
     public func close() async {
+        if let server = lock.withLock({ retry?.server }) { Self.unconvert?(server, receiver.address) }
         await ctl.bye()
     }
 }
