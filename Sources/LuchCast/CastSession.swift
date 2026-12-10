@@ -458,8 +458,8 @@ public final class CastSession: @unchecked Sendable {
         }
         #endif
         var msg = try Cast.build(items, o: options, server: server, client: receiver.address, me: ctl.localAddress)
-        guard case var .media(m) = msg, options.sources.isEmpty, let path = Self.localMedia(items),
-              let convert = Self.convert else {
+        guard case var .media(m) = msg, options.sources.isEmpty,
+              let path = Self.localMedia(items) ?? Self.mediaLink(m, server: server), let convert = Self.convert else {
             lock.withLock {
                 retries += 1
                 retry = nil
@@ -520,6 +520,17 @@ public final class CastSession: @unchecked Sendable {
     }
 
     /// The local file among a cast's items that goes as media.
+    /// A file `m` (built by Cast.build) has the Mac relay to the TV (a link via the sender, not a playlist): the
+    /// converter's path to it, read through the same relay on the loopback (its headers, cookies and browser gateway
+    /// kept; Converter's link reader). luchd's media_link.
+    public static func mediaLink(_ m: MediaPayload, server: FileServer) -> String? {
+        guard m.via == "sender", let src = m.src?.first, let url = src.url,
+              let (item, mime) = server.item(of: url), case .relay = item else { return nil }
+        if ["mpegurl", "dash+xml"].contains(where: { (src.mime ?? mime).contains($0) }) { return nil }
+        let t = server.share(item, client: "127.0.0.1", mime: mime)
+        return "luchio:" + server.url(host: "127.0.0.1", token: t, name: "media")
+    }
+
     public static func localMedia(_ items: [String]) -> String? {
         guard let first = items.first(where: { Cast.kind($0) == .media || (Cast.isURL($0) && Cast.kind($0) == .unknown) }),
               !Cast.isURL(first) else { return nil }

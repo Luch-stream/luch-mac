@@ -230,6 +230,12 @@ public final class FileServer {
             .dropFirst().first.map(String.init)
     }
 
+    /// What the shared link `url` serves, and its type.
+    public func item(of url: String) -> (item: CastItem, mime: String)? {
+        guard let t = Self.token(of: url) else { return nil }
+        return lock.withLock { shared[t].map { ($0.item, $0.mime) } }
+    }
+
     /// Serves the shared link `url` (a converted playlist's) under `mime` from now on: the name a DLNA TV was told in
     /// its DIDL, which some compare with the answer's Content-Type. Its playlists only; its pieces keep their own.
     public func setMime(url: String, mime: String) {

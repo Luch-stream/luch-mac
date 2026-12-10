@@ -368,7 +368,8 @@ public final class TVs {
         // What can fail cheaply fails before a conversion is begun.
         _ = try Media(message: msg)
         let began = Date()
-        if case var .media(media) = msg, o.sources.isEmpty, let path = CastSession.localMedia(items),
+        if case var .media(media) = msg, o.sources.isEmpty,
+           let path = CastSession.localMedia(items) ?? CastSession.mediaLink(media, server: server),
            let convert = CastSession.convert, let welcome = Self.welcome(d),
            let src = convert(path, welcome, nil, server, d.address, me, { true }) {
             media.src = [src]

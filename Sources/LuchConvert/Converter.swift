@@ -39,7 +39,111 @@ public enum Converter {
 
     static func err() -> [CChar] { [CChar](repeating: 0, count: 256) }
 
+    // MARK: - a link's reader
+
+    /// A file the Mac fetches itself (a link it relays, PROTOCOL.md 4b): a path "luchio:<url>" (CastSession.mediaLink)
+    /// is read by the converter through range requests to the Mac's own relay of it on the loopback, so the link keeps
+    /// its headers, cookies and browser gateway and FFmpeg needs no network of its own. luchd's conv::link.
+    final class Link {
+        let url: URL
+        var pos: Int64 = 0
+        var size: Int64?
+        var buf = Data()
+        var bufAt: Int64 = 0
+        static let chunk: Int64 = 2 << 20
+        static let session: URLSession = {
+            let c = URLSessionConfiguration.ephemeral
+            c.connectionProxyDictionary = [:]
+            c.timeoutIntervalForRequest = 30
+            return URLSession(configuration: c)
+        }()
+
+        init(url: URL) { self.url = url }
+
+        /// Bytes from `at`, up to a chunk; false when the link did not answer.
+        func fetch(_ at: Int64) -> Bool {
+            var req = URLRequest(url: url)
+            req.setValue("bytes=\(at)-\(at + Link.chunk - 1)", forHTTPHeaderField: "Range")
+            var got: (Data?, HTTPURLResponse?) = (nil, nil)
+            let done = DispatchSemaphore(value: 0)
+            Link.session.dataTask(with: req) { d, r, _ in
+                got = (d, r as? HTTPURLResponse)
+                done.signal()
+            }.resume()
+            done.wait()
+            guard let r = got.1, let d = got.0 else { return false }
+            switch r.statusCode {
+            case 206:
+                if let total = (r.value(forHTTPHeaderField: "Content-Range")?.split(separator: "/").last)
+                    .flatMap({ Int64($0) }) { size = total }
+                (buf, bufAt) = (d, at)
+            case 200:
+                // A server that sends the whole: kept whole.
+                size = Int64(d.count)
+                (buf, bufAt) = (d, 0)
+            case 416:
+                size = size ?? at
+                (buf, bufAt) = (Data(), at)
+            default:
+                return false
+            }
+            return true
+        }
+
+        func read(_ out: UnsafeMutablePointer<UInt8>, _ n: Int) -> Int32 {
+            if let size, pos >= size { return 0 }
+            if pos < bufAt || pos >= bufAt + Int64(buf.count) {
+                guard fetch(pos) else { return -1 }
+                if pos >= bufAt + Int64(buf.count) { return 0 }
+            }
+            let from = Int(pos - bufAt)
+            let k = min(n, buf.count - from)
+            buf.withUnsafeBytes { raw in
+                out.update(from: raw.baseAddress!.assumingMemoryBound(to: UInt8.self).advanced(by: from), count: k)
+            }
+            pos += Int64(k)
+            return Int32(k)
+        }
+
+        func seek(_ off: Int64, _ whence: Int32) -> Int64 {
+            switch whence {
+            case 0x10000: return size ?? -1
+            case 0: pos = off
+            case 1: pos += off
+            case 2:
+                guard let size else { return -1 }
+                pos = size + off
+            default: return -1
+            }
+            return pos < 0 ? -1 : pos
+        }
+    }
+
+    static let readerReady: Void = {
+        var r = LuchReader(
+            open: { what in
+                guard let what, let url = URL(string: String(cString: what)) else { return nil }
+                let l = Link(url: url)
+                guard l.fetch(0) else { return nil }
+                return Unmanaged.passRetained(l).toOpaque()
+            },
+            read: { h, buf, n in
+                guard let h, let buf else { return -1 }
+                return Unmanaged<Link>.fromOpaque(h).takeUnretainedValue().read(buf, Int(n))
+            },
+            seek: { h, off, whence in
+                guard let h else { return -1 }
+                return Unmanaged<Link>.fromOpaque(h).takeUnretainedValue().seek(off, whence)
+            },
+            close: { h in
+                guard let h else { return }
+                Unmanaged<Link>.fromOpaque(h).release()
+            })
+        luch_conv_set_reader(&r)
+    }()
+
     public static func probe(_ path: String) throws -> Probed {
+        _ = readerReady
         var out = LuchProbe()
         var e = err()
         guard luch_conv_probe(path, &out, &e, e.count) >= 0 else { throw CastError.bad(String(cString: e)) }
@@ -57,6 +161,7 @@ public enum Converter {
     public static func keys(_ path: String) throws -> [Double] {
         var out = [Double](repeating: 0, count: 200_000)
         var e = err()
+        _ = readerReady
         let n = luch_conv_keys(path, &out, Int32(out.count), &e, e.count)
         guard n >= 0 else { throw CastError.bad(String(cString: e)) }
         return Array(out.prefix(Int(n)))
