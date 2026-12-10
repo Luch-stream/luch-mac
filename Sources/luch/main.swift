@@ -152,12 +152,14 @@ func runList(seconds: Double) {
 
 func resolveReceiver(_ a: Args) -> Receiver? {
     if let ip = a.ip {
-        let index = a.iface.map { if_nametoindex($0) } ?? lanInterfaceIndex()
+        // Either family: `--ip fe80::1%en0` or `--ip 2001:db8::20` as well as IPv4.
+        let host = HostAddress(ip)
+        let index = a.iface.map { if_nametoindex($0) } ?? host.map { interfaceIndex(for: $0) } ?? lanInterfaceIndex()
         // No TXT record to say it: the receiver's id and TLS port from a probe, which shows nothing on the TV.
         let me = senderIdentity()
-        if let a32 = parseIPv4(ip),
-           let w = probe(a32, a.port, ifindex: index, me: ProbeIdentity(id: me.id, name: me.name), connectTimeout: 2),
-           let r = receiverFrom(welcome: w, ip: a32, port: a.port, ifname: a.iface ?? "", ifindex: index) {
+        if let host,
+           let w = probe(host, a.port, ifindex: index, me: ProbeIdentity(id: me.id, name: me.name), connectTimeout: 2),
+           let r = receiverFrom(welcome: w, address: host, port: a.port, ifname: a.iface ?? "", ifindex: index) {
             return r
         }
         return Receiver(id: "manual", name: ip, model: "", address: ip,

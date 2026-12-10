@@ -291,6 +291,71 @@ final class ReceiverPairingTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(sink.count, 10, "sealed frames open and reach the picture")
     }
 
+    /// The same over IPv6 (PROTOCOL.md 2): a receiver found at `::1`, or at a link-local address with its zone (what
+    /// mDNS gives over AWDL, `fe80::…%awdl0`; loopback's own is `fe80::1%lo0`): TLS, the plain port, and the sealed
+    /// media to the same address all go over IPv6, and the receiver takes the media from there.
+    func testAPairedSendersMirrorGoesOverIPv6() throws {
+        trust.gate.pair(fp: PairCheck.hex(me.fp), id: "mac-1", name: "Laptop", now: Gate.now())
+        try Pins.pin(rx.id, fp: try XCTUnwrap(rx.fingerprint), name: "Test Mac", dir: connector.dir)
+        let saved = Connector.shared
+        Connector.shared = connector
+        defer { Connector.shared = saved }
+        for host in ["::1", "fe80::1%lo0"] {
+            let plain = try XCTUnwrap(SyncChannel.open(ip: host, port: rx.port, interfaceIndex: if_nametoindex("lo0")), host)
+            plain.send(["t": "hello", "v": 0, "id": "probe", "name": "Probe", "probe": true])
+            XCTAssertEqual(offMain { plain.waitForAny(["welcome"], timeout: 5) }?["id"] as? String, rx.id, host)
+            plain.closeChannel("test")
+
+            var at = target
+            at.address = host
+            at.interfaceIndex = if_nametoindex("lo0")
+            let r = at
+            var o = MirrorOptions()
+            o.synthetic = true
+            o.audio = false
+            o.fps = 30
+            o.width = 640
+            o.height = 360
+            o.explicitSize = true
+            let engine = Engine(options: o)
+            let before = sink.count
+            let started = expectation(description: "the engine starts over \(host)")
+            let failure = Slot<Error?>(nil)
+            DispatchQueue.global().async {
+                do { try runBlocking { try await engine.start(receiver: r) } } catch { failure.value = error }
+                started.fulfill()
+            }
+            wait(for: [started], timeout: 15)
+            XCTAssertNil(failure.value, host)
+            let until = Date().addingTimeInterval(10)
+            while sink.count < before + 10, Date() < until { RunLoop.current.run(until: Date().addingTimeInterval(0.1)) }
+            try? runBlocking { await engine.stop(reason: "test") }
+            XCTAssertGreaterThanOrEqual(sink.count, before + 10, "sealed frames over \(host) reach the picture")
+        }
+    }
+
+    /// PROTOCOL.md 4 over IPv6: media from the control connection's IPv6 address only.
+    func testMediaFromAnotherIPv6AddressIsDropped() throws {
+        let (udp, port) = try XCTUnwrap(dualStackSocket(type: SOCK_DGRAM, port: 0))
+        defer { close(udp) }
+        var timeout = timeval(tv_sec: 0, tv_usec: 300_000)
+        setsockopt(udp, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        let here = try XCTUnwrap(HostAddress("::1"))
+        let out = socket(AF_INET6, SOCK_DGRAM, 0)
+        defer { close(out) }
+        func send() {
+            let d: [UInt8] = Array(repeating: 1, count: 40)
+            _ = here.withSockaddr(port: port) { sendto(out, d, d.count, 0, $0, $1) }
+        }
+        var buffer = [UInt8](repeating: 0, count: 2048)
+        send()
+        XCTAssertEqual(MediaSource.receive(udp, &buffer, from: HostAddress("2001:db8::7")), -1, "not the sender's: dropped")
+        send()
+        XCTAssertEqual(MediaSource.receive(udp, &buffer, from: here), 40)
+        send()
+        XCTAssertEqual(MediaSource.receive(udp, &buffer, from: HostAddress("127.0.0.1")), -1, "another family: dropped")
+    }
+
     func testASealedFrameOpensAndAForgedOneDoesNot() throws {
         let key = try XCTUnwrap(MediaSeal.newKey())
         let seal = try XCTUnwrap(MediaSeal(key: key))
@@ -466,10 +531,10 @@ final class ReceiverPairingTests: XCTestCase {
         }
         var buffer = [UInt8](repeating: 0, count: 2048)
         send()
-        XCTAssertEqual(MediaSource.receive(udp, &buffer, from: try XCTUnwrap(AudioInput.ipv4("192.0.2.7"))), -1,
+        XCTAssertEqual(MediaSource.receive(udp, &buffer, from: HostAddress("192.0.2.7")), -1,
                        "from 127.0.0.1, not the sender's address: dropped")
         send()
-        XCTAssertEqual(MediaSource.receive(udp, &buffer, from: try XCTUnwrap(AudioInput.ipv4("127.0.0.1"))), 40)
+        XCTAssertEqual(MediaSource.receive(udp, &buffer, from: HostAddress("127.0.0.1")), 40)
     }
 
     /// Sound in shards, sealed, comes out as one frame; a forged one never does.

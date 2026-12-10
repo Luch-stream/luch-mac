@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Darwin
 import Foundation
+import LuchProto
 
 public struct NetInterface: Equatable {
     public var name: String
@@ -27,15 +28,6 @@ public struct NetInterface: Equatable {
 
     public var isLoopback: Bool { flags & UInt32(IFF_LOOPBACK) != 0 }
 }
-
-/// Names that are never a LAN with a TV on it: VPNs and other tunnels (utun is also point-to-point, a tap or a
-/// Tailscale interface may not be), cellular links, and the networks of containers and virtual machines. One list on
-/// every platform (PROTOCOL.md 1b; luch-parity spec/sweep.json `not_a_lan`). Internet Sharing's `bridge100` is not in
-/// it: a Mac that shares its connection as a hotspot finds receivers among its clients.
-public let notALan = ["tun", "tap", "wg", "ppp", "ipsec", "utun", "gif", "stf", "tailscale", "zt", "nordlynx", "proton",
-                      "docker", "br-", "veth", "virbr", "lxc", "podman", "vmnet", "vboxnet", "awdl", "llw", "anpi",
-                      "rmnet", "r_rmnet", "rev_rmnet", "v4-", "clat", "ccmni", "pdp", "seth_lte", "wwan", "epdg", "dummy", "sit",
-                      "ip6tnl"]
 
 /// Section 2: never through a VPN. Up, running, not loopback, not point-to-point, not a tunnel by name.
 public func scannable(_ i: NetInterface) -> Bool {

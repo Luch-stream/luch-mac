@@ -129,9 +129,10 @@ final class TVs {
     }
 
     private func refresh() {
-        let mine = Set(netInterfaces().map(\.addr))
+        // This device's addresses of both families (a receiver is found at an IPv6 one too).
+        let mine = Set(netInterfaces().map { HostAddress(ipv4: $0.addr).bytes } + netInterfaces6().map(\.addr))
         // This device announces itself as a receiver too: it is not a TV to show things on.
-        let found = discovery.all().filter { r in parseIPv4(r.address).map { !mine.contains($0) } ?? true }
+        let found = discovery.all().filter { r in HostAddress(r.address).map { !mine.contains($0.bytes) } ?? true }
         if found.map(\.id) != list.map(\.id) || found.map(\.address) != list.map(\.address) { list = found }
         // The broadcast extension mirrors to the chosen TV, also the one remembered from the last launch (only
         // choosing it again set this before, so a broadcast after a restart found no TV).

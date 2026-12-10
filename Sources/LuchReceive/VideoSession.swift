@@ -35,12 +35,12 @@ public final class VideoSession: @unchecked Sendable {
 
     private var videoFD: Int32 = -1
     private var audioFD: Int32 = -1
-    /// The sender's address (network order): datagrams from anywhere else are dropped; 0 takes any.
-    private let peer: in_addr_t
+    /// The sender's address: datagrams from anywhere else are dropped; nil takes any.
+    private let peer: HostAddress?
     private let peerText: String?
     /// Where the video comes from (the sender's address and port): the receiver's input goes back there, from this
     /// socket, as the answer of the flow the sender opened (PROTOCOL.md 4i).
-    private var source: sockaddr_in?
+    private var source: sockaddr_storage?
     private var running = true
 
     private let decoder = VideoDecoder()
@@ -78,7 +78,7 @@ public final class VideoSession: @unchecked Sendable {
     ) throws {
         self.seal = seal
         self.peerText = peer
-        self.peer = peer.flatMap(AudioInput.ipv4) ?? 0
+        self.peer = peer.flatMap { HostAddress($0) }
         self.width = width
         self.height = height
         self.fps = fps
@@ -158,9 +158,10 @@ public final class VideoSession: @unchecked Sendable {
         let fd = videoFD
         lock.unlock()
         guard var to, fd >= 0 else { return false }
+        let size = socklen_t(to.ss_len)
         let n = withUnsafePointer(to: &to) { p in
             p.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                sendto(fd, bytes, bytes.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                sendto(fd, bytes, bytes.count, 0, $0, size)
             }
         }
         return n == bytes.count
@@ -183,46 +184,21 @@ public final class VideoSession: @unchecked Sendable {
 
     // MARK: - sockets
 
+    /// A media socket of both families (the sender's control connection may be IPv4 or IPv6, PROTOCOL.md 4).
     private static func openSocket() throws -> (fd: Int32, port: UInt16) {
-        let fd = socket(AF_INET, SOCK_DGRAM, 0)
-        guard fd >= 0 else { throw POSIXError(.EIO) }
-        var size: Int32 = 4 << 20
-        setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &size, socklen_t(MemoryLayout<Int32>.size))
         // Fixed ports, as the Linux receiver does, so a firewall can be opened for them; the
         // numbers are a preference, an ephemeral port is still the fallback.
         var ports: [UInt16] = [0]
         if ProcessInfo.processInfo.environment["LUCH_FIXED_MEDIA_PORTS"] == "1" {
             ports = [47802, 47803, 0]
         }
-        var bound: Int32 = -1
-        var addr = sockaddr_in()
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_addr.s_addr = INADDR_ANY
         for port in ports {
-            addr.sin_port = port.bigEndian
-            bound = withUnsafePointer(to: &addr) { pointer in
-                pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
-                }
-            }
-            if bound == 0 { break }
+            guard let (fd, bound) = dualStackSocket(type: SOCK_DGRAM, port: port) else { continue }
+            var size: Int32 = 4 << 20
+            setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &size, socklen_t(MemoryLayout<Int32>.size))
+            return (fd, bound)
         }
-        guard bound == 0 else {
-            close(fd)
-            throw POSIXError(.EADDRINUSE)
-        }
-        var actual = sockaddr_in()
-        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
-        let named = withUnsafeMutablePointer(to: &actual) { pointer in
-            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                getsockname(fd, $0, &length)
-            }
-        }
-        guard named == 0 else {
-            close(fd)
-            throw POSIXError(.EIO)
-        }
-        return (fd, actual.sin_port.bigEndian)
+        throw POSIXError(.EADDRINUSE)
     }
 
     // MARK: - receive
@@ -230,9 +206,9 @@ public final class VideoSession: @unchecked Sendable {
     private func readLoop() {
         var datagram = [UInt8](repeating: 0, count: 64 * 1024)
         while running, videoFD >= 0 {
-            var from = sockaddr_in()
+            var from = sockaddr_storage()
             let n = MediaSource.receive(videoFD, &datagram, from: peer, source: &from)
-            if n > 0, from.sin_port != 0 {
+            if n > 0, MediaSource.port(from) != 0 {
                 lock.lock()
                 source = from
                 lock.unlock()

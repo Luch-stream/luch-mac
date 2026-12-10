@@ -300,10 +300,15 @@ final class AskPortTests: XCTestCase {
         XCTAssertEqual(taken.count, 0)
     }
 
-    /// IPv4 only: nothing listens on the IPv6 loopback.
-    func testTheAskPortIsIPv4Only() {
-        XCTAssertThrowsError(try TLSLink.connect(ip: "::1", port: port.port, interfaceIndex: 0, identity: tv.identity,
-                                                 pinned: mac.fp, timeout: 2))
+    /// Both families (PROTOCOL.md 4n): a TV that found this Mac at an IPv6 address, a link-local one with its zone
+    /// too (Apple's peer-to-peer Wi-Fi), reaches the ask port there.
+    func testTheAskPortTakesIPv6Too() throws {
+        for host in ["::1", "fe80::1%lo0"] {
+            let (link, fp) = try TLSLink.connect(ip: host, port: port.port, interfaceIndex: 0, identity: tv.identity,
+                                                 pinned: mac.fp, timeout: 2)
+            XCTAssertEqual(fp, mac.fp, host)
+            link.close()
+        }
     }
 
     func testAnotherFirstLineIsAnsweredUnknown() throws {

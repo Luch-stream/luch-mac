@@ -62,12 +62,5 @@ final class SocketLink: ControlLink, @unchecked Sendable {
 
     func close() { shutdown(fd, SHUT_RDWR) }
 
-    var localAddress: String {
-        var a = sockaddr_in()
-        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
-        withUnsafeMutablePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { _ = getsockname(fd, $0, &len) } }
-        var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
-        inet_ntop(AF_INET, &a.sin_addr, &buf, socklen_t(INET_ADDRSTRLEN))
-        return String(cString: buf)
-    }
+    var localAddress: String { LuchProto.localAddress(of: fd) }
 }

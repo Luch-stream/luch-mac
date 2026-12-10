@@ -29,6 +29,14 @@ public struct Card: Equatable {
     public var token: String?
     /// The L2CAP PSM a receiver takes a direct connection on (Bluetooth only), 0 when it offers none.
     public var psm: UInt16
+    /// An IPv6 address (RFC 5952, no zone) and port, from a QR link or a person's text only (PROTOCOL.md 1e): the
+    /// card's bytes have no room for one.
+    public var v6: (host: String, port: UInt16)?
+
+    /// Where the receiver is: its IPv6 address, else its IPv4 one.
+    public var endpoint: (host: String, port: UInt16)? {
+        v6 ?? addr.map { (ipString($0.ip), $0.port) }
+    }
 
     public init(kind: UInt8, version: UInt8 = UInt8(Proto.version), id: String, addr: (ip: UInt32, port: UInt16)?,
                 token: String? = nil, psm: UInt16 = 0) {
@@ -42,7 +50,8 @@ public struct Card: Equatable {
 
     public static func == (a: Card, b: Card) -> Bool {
         a.kind == b.kind && a.version == b.version && a.id == b.id && a.token == b.token && a.psm == b.psm
-            && a.addr?.ip == b.addr?.ip && a.addr?.port == b.addr?.port
+            && a.addr?.ip == b.addr?.ip && a.addr?.port == b.addr?.port && a.v6?.host == b.v6?.host
+            && a.v6?.port == b.v6?.port
     }
 
     /// A sender looking for receivers: only who is looking.
@@ -90,10 +99,11 @@ public struct Card: Equatable {
     }
 
     /// `luch://connect?host=<ip>&port=<port>&id=<8 hex>&t=<token>` (what the receiver's QR code says), or a plain
-    /// `host[:port]` typed by a person. Unknown parameters are ignored.
+    /// `host[:port]` typed by a person. Unknown parameters are ignored. The host is IPv4 or IPv6, the latter in
+    /// brackets or not (`[2001:db8::20]:47801`); a zone is dropped: it names the receiver's interface, not ours.
     public static func parseLink(_ s: String) -> Card? {
         let s = s.trimmingCharacters(in: .whitespacesAndNewlines)
-        var host: UInt32?
+        var host: HostAddress?
         var port = Proto.controlPort
         var id = ""
         var token: String?
@@ -103,7 +113,7 @@ public struct Card: Equatable {
                 let pair = kv.split(separator: "=", maxSplits: 1).map(String.init)
                 let (k, v) = (pair[0], pair.count > 1 ? pair[1] : "")
                 switch k {
-                case "host": host = parseIPv4(v)
+                case "host": host = (v.removingPercentEncoding ?? v).isEmpty ? nil : HostAddress(v.removingPercentEncoding ?? v)
                 case "port":
                     guard let p = UInt16(v) else { return nil }
                     port = p
@@ -112,15 +122,25 @@ public struct Card: Equatable {
                 default: break
                 }
             }
-        } else if let colon = s.lastIndex(of: ":") {
+        } else if s.hasPrefix("[") {
+            guard let close = s.firstIndex(of: "]") else { return nil }
+            host = HostAddress(String(s[...close]))
+            let rest = s[s.index(after: close)...]
+            if !rest.isEmpty {
+                guard rest.hasPrefix(":"), let p = UInt16(rest.dropFirst()) else { return nil }
+                port = p
+            }
+        } else if s.filter({ $0 == ":" }).count == 1, let colon = s.lastIndex(of: ":") {
             guard let p = UInt16(s[s.index(after: colon)...]) else { return nil }
-            host = parseIPv4(String(s[..<colon]))
+            host = HostAddress(String(s[..<colon]))
             port = p
         } else {
-            host = parseIPv4(s)
+            host = HostAddress(s)
         }
-        guard let h = host, h != 0, port != 0 else { return nil }
-        return Card(kind: receiver, id: id, addr: (h, port), token: token)
+        guard let h = host?.zoned(""), !h.isUnspecified, port != 0 else { return nil }
+        var card = Card(kind: receiver, id: id, addr: h.ipv4.map { ($0, port) }, token: token)
+        if h.isV6 { card.v6 = (h.bare, port) }
+        return card
     }
 }
 

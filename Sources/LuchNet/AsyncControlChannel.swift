@@ -303,7 +303,15 @@ public actor AsyncControlChannel {
 
     private nonisolated static func connectPlain(ip: String, port: UInt16, interfaceIndex: UInt32,
                                                  timeout: TimeInterval) -> ControlLink? {
-        let s = socket(AF_INET, SOCK_STREAM, 0)
+        // Either family (PROTOCOL.md 2): a link-local IPv6 address carries its zone, `fe80::1%awdl0`.
+        guard let a = HostAddress(ip) else {
+            log("control: \(ip) is not an IP address")
+            return nil
+        }
+        // A receiver may close the channel between our `stop` and `bye`: a write then fails with EPIPE instead of
+        // raising SIGPIPE, which ends a process that did not ignore it (Engine.run and the app do; a test, a host
+        // embedding the engine may not). socketFor sets SO_NOSIGPIPE and binds to the interface.
+        let s = socketFor(a, type: SOCK_STREAM, interfaceIndex: interfaceIndex)
         guard s >= 0 else {
             log("control: socket() failed: \(errnoString())")
             return nil
@@ -313,49 +321,27 @@ public actor AsyncControlChannel {
             close(s)
             return nil
         }
-        // A receiver may close the channel between our `stop` and `bye`: a write then fails with EPIPE instead of
-        // raising SIGPIPE, which ends a process that did not ignore it (Engine.run and the app do; a test, a host
-        // embedding the engine may not).
-        var noSigPipe: Int32 = 1
-        setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
-        if interfaceIndex != 0 {
-            var idx = interfaceIndex
-            if setsockopt(s, IPPROTO_IP, IP_BOUND_IF, &idx, socklen_t(MemoryLayout<UInt32>.size)) != 0 {
-                log("control: IP_BOUND_IF(\(interfaceIndex)) failed: \(errnoString())")
-            }
-        }
         _ = fcntl(s, F_SETFL, O_NONBLOCK)
-        var addr = sockaddr_in()
-        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = port.bigEndian
-        guard inet_pton(AF_INET, ip, &addr.sin_addr) == 1 else {
-            return fail("\(ip) is not an IPv4 address")
-        }
-        let rc = withUnsafePointer(to: &addr) { p -> Int32 in
-            p.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
-                connect(s, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
-            }
-        }
+        let rc = a.withSockaddr(port: port) { connect(s, $0, $1) }
         if rc != 0 && errno != EINPROGRESS {
-            return fail("connect \(ip):\(port): \(errnoString())")
+            return fail("connect \(hostPort(ip, port)): \(errnoString())")
         }
         if rc != 0 {
             var pfd = pollfd(fd: s, events: Int16(POLLOUT), revents: 0)
             let ready = poll(&pfd, 1, Int32(timeout * 1000))
             if ready <= 0 {
-                return fail("connect \(ip):\(port) timed out")
+                return fail("connect \(hostPort(ip, port)) timed out")
             }
             var soErr: Int32 = 0
             var len = socklen_t(MemoryLayout<Int32>.size)
             getsockopt(s, SOL_SOCKET, SO_ERROR, &soErr, &len)
             if soErr != 0 {
                 errno = soErr
-                return fail("connect \(ip):\(port): \(errnoString())")
+                return fail("connect \(hostPort(ip, port)): \(errnoString())")
             }
         }
         _ = fcntl(s, F_SETFL, 0)
-        log("control: connected to \(ip):\(port) via ifindex \(interfaceIndex)")
+        log("control: connected to \(hostPort(ip, port)) via ifindex \(interfaceIndex)")
         return SocketLink(fd: s)
     }
 }

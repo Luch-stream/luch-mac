@@ -24,9 +24,9 @@ extension TVLevels {
     /// Blocking: for a caller on a thread of its own (a dispatch queue, never the Swift concurrency pool).
     public static func querySync(host: String, port: UInt16, interfaceIndex: UInt32 = 0, onto base: TVLevels = TVLevels(),
                                  timeout: TimeInterval = queryTimeout) -> TVLevels? {
-        guard let ip = parseIPv4(host) else { return nil }
+        guard let ip = HostAddress(host) else { return nil }
         let me = senderIdentity()
-        let ifindex = interfaceIndex != 0 ? interfaceIndex : interfaceFor(ip)?.index ?? 0
+        let ifindex = interfaceIndex != 0 ? interfaceIndex : LuchNet.interfaceIndex(for: ip)
         // Connecting and the welcome share the one deadline: `timeout` in all. The hello is a probe hello.
         guard let w = probe(ip, port, ifindex: ifindex, me: ProbeIdentity(id: me.id, name: me.name),
                             connectTimeout: timeout, welcomeTimeout: timeout, within: timeout),

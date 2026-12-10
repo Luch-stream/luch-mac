@@ -3,6 +3,7 @@
 // proves the receiver holds that certificate's key: the verify block replaces only the trust evaluation.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
+import LuchProto
 import Network
 import Security
 
@@ -52,10 +53,14 @@ final class TLSLink: ControlLink, @unchecked Sendable {
         tcp.noDelay = true
         tcp.connectionTimeout = max(1, Int(timeout.rounded(.up)))
         let params = NWParameters(tls: tls, tcp: tcp)
-        // Section 2: the interface the receiver was found on, never the default route (a VPN's).
+        // Section 2: the interface the receiver was found on, never the default route (a VPN's). Apple's
+        // peer-to-peer Wi-Fi is let in: a receiver found there (an iPhone, a Mac, no router between) is reached
+        // over it, by its link-local address whose zone is awdl0.
+        params.includePeerToPeer = true
         if interfaceIndex != 0, let i = nwInterface(index: interfaceIndex) { params.requiredInterface = i }
         guard let nwPort = NWEndpoint.Port(rawValue: port) else { throw TLSError.failed("bad port \(port)") }
-        let conn = NWConnection(host: NWEndpoint.Host(ip), port: nwPort, using: params)
+        guard let host = nwHost(ip) else { throw TLSError.failed("\(ip) is not an IP address") }
+        let conn = NWConnection(host: host, port: nwPort, using: params)
 
         let done = DispatchSemaphore(value: 0)
         let outcome = Box<String?>(nil)
@@ -80,7 +85,7 @@ final class TLSLink: ControlLink, @unchecked Sendable {
         }
         guard inTime, outcome.value == nil, let fp = seen.value else {
             conn.cancel()
-            throw TLSError.failed("TLS to \(ip):\(port): \(inTime ? outcome.value ?? "no certificate" : "timed out")")
+            throw TLSError.failed("TLS to \(hostPort(ip, port)): \(inTime ? outcome.value ?? "no certificate" : "timed out")")
         }
         return (TLSLink(conn), fp)
     }
@@ -131,9 +136,23 @@ final class TLSLink: ControlLink, @unchecked Sendable {
     }
 
     var localAddress: String {
-        guard case let .hostPort(host, _)? = conn.currentPath?.localEndpoint, case let .ipv4(a) = host else { return "" }
-        return a.rawValue.map(String.init).joined(separator: ".")
+        guard case let .hostPort(host, _)? = conn.currentPath?.localEndpoint else { return "" }
+        switch host {
+        case let .ipv4(a): return a.rawValue.map(String.init).joined(separator: ".")
+        case let .ipv6(a): return HostAddress(Data(a.rawValue))?.bare ?? ""
+        default: return ""
+        }
     }
+}
+
+/// Network.framework's host for an address of either family, the zone of a link-local IPv6 one kept (its interface).
+func nwHost(_ text: String) -> NWEndpoint.Host? {
+    guard let a = HostAddress(text) else { return nil }
+    if let v4 = a.ipv4, let x = IPv4Address(Data([UInt8(v4 >> 24), UInt8(v4 >> 16 & 255), UInt8(v4 >> 8 & 255), UInt8(v4 & 255)])) {
+        return .ipv4(x)
+    }
+    // IPv6Address reads the zone from its text ("fe80::1%en0").
+    return IPv6Address(a.description).map { .ipv6($0) }
 }
 
 /// Network.framework's handle of the interface with this index, if it has one.

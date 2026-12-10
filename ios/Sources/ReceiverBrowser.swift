@@ -2,6 +2,7 @@
 // address, and hand the UI a list it can mirror to.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
+import LuchProto
 import Network
 
 @MainActor
@@ -25,7 +26,9 @@ final class ReceiverBrowser: NSObject, NetServiceDelegate {
     func start() {
         guard browser == nil else { return }
         let parameters = NWParameters.tcp
-        parameters.includePeerToPeer = false
+        // Apple's peer-to-peer Wi-Fi too: a Mac or an iPad running Luch is found with no router in common
+        // (PROTOCOL.md 2), reached at its link-local IPv6 address on awdl0.
+        parameters.includePeerToPeer = true
         let browser = NWBrowser(for: .bonjour(type: "_luch._tcp.", domain: nil), using: parameters)
         browser.browseResultsChangedHandler = { [weak self] results, _ in
             let names = results.compactMap { result -> (String, String, String)? in
@@ -43,26 +46,23 @@ final class ReceiverBrowser: NSObject, NetServiceDelegate {
         for (name, type, domain) in entries where services[name] == nil {
             let service = NetService(domain: domain, type: type, name: name)
             service.delegate = self
+            service.includesPeerToPeer = true
             service.resolve(withTimeout: 5)
             services[name] = service
         }
     }
 
     nonisolated func netServiceDidResolveAddress(_ sender: NetService) {
-        var host: String?
-        for data in sender.addresses ?? [] {
-            host = data.withUnsafeBytes { raw -> String? in
-                guard let base = raw.baseAddress else { return nil }
-                let family = base.assumingMemoryBound(to: sockaddr.self).pointee.sa_family
-                guard family == sa_family_t(AF_INET) else { return nil }
-                let addr = base.assumingMemoryBound(to: sockaddr_in.self).pointee
-                var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
-                var value = addr.sin_addr
-                guard inet_ntop(AF_INET, &value, &buffer, socklen_t(buffer.count)) != nil else { return nil }
-                return String(cString: buffer)
+        // Every address of both families, with the interface each is on (a link-local IPv6 one's zone), and the
+        // one PROTOCOL.md 2 takes: IPv4 first, IPv6 when there is none, AWDL's link-local IPv6 last.
+        let found: [(address: String, interface: String)] = (sender.addresses ?? []).compactMap { data in
+            data.withUnsafeBytes { raw -> (address: String, interface: String)? in
+                guard let base = raw.baseAddress,
+                      let a = HostAddress(sockaddr: base.assumingMemoryBound(to: sockaddr.self)) else { return nil }
+                return (a.description, a.zone)
             }
-            if let host, !host.hasPrefix("169.254.") { break }
         }
+        let host = pickAddress(found)
         guard let host, sender.port > 0 else { return }
         let target = SendTarget(
             id: sender.name, name: sender.name, host: host, port: UInt16(sender.port), model: "Luch")

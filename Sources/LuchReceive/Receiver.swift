@@ -246,37 +246,12 @@ final class ControlServer: @unchecked Sendable {
     }
 
     func start() throws {
-        let fd = socket(AF_INET, SOCK_STREAM, 0)
-        guard fd >= 0 else { throw POSIXError(.EIO) }
-        var yes: Int32 = 1
-        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
-        var addr = sockaddr_in()
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = wantedPort.bigEndian
-        addr.sin_addr.s_addr = INADDR_ANY
-        var bound = withUnsafePointer(to: &addr) { pointer in
-            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
-            }
-        }
-        if bound != 0 {
-            addr.sin_port = 0
-            bound = withUnsafePointer(to: &addr) { pointer in
-                pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
-                }
-            }
-        }
-        guard bound == 0, listen(fd, 8) == 0 else {
-            Darwin.close(fd)
-            throw POSIXError(.EADDRINUSE)
-        }
-        var actual = sockaddr_in()
-        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
-        _ = withUnsafeMutablePointer(to: &actual) { pointer in
-            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &length) }
-        }
-        let port = actual.sin_port.bigEndian
+        // Both families on one socket (PROTOCOL.md 2): an IPv6-only network, and Apple's peer-to-peer Wi-Fi, reach
+        // this Mac at an IPv6 address.
+        guard
+            let (fd, port) = dualStackSocket(type: SOCK_STREAM, port: wantedPort, reuse: true)
+                ?? dualStackSocket(type: SOCK_STREAM, port: 0, reuse: true)
+        else { throw POSIXError(.EADDRINUSE) }
         listenFD = fd
         self.port = port
         log("viewer: listening on control port \(port)")
@@ -332,7 +307,9 @@ final class ControlServer: @unchecked Sendable {
         let context = Unmanaged.passUnretained(self).toOpaque()
         let error = txt.withUnsafeBufferPointer { buffer in
             DNSServiceRegister(
-                &registerRef, 0, 0, name, Proto.receiverType, nil, nil,
+                // IncludeP2P: also over Apple's peer-to-peer Wi-Fi, for a device with no router in common.
+                &registerRef, DNSServiceFlags(kDNSServiceFlagsIncludeP2P), 0, name, Proto.receiverType, nil,
+                nil,
                 port.bigEndian, UInt16(buffer.count), buffer.baseAddress,
                 { _, flags, err, regName, regType, _, ctx in
                     let text = regName.map { String(cString: $0) } ?? "?"
@@ -356,8 +333,8 @@ final class ControlServer: @unchecked Sendable {
 
     private func acceptLoop() {
         while running, listenFD >= 0 {
-            var addr = sockaddr_in()
-            var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+            var addr = sockaddr_storage()
+            var length = socklen_t(MemoryLayout<sockaddr_storage>.size)
             let client = withUnsafeMutablePointer(to: &addr) { pointer in
                 pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                     accept(listenFD, $0, &length)
@@ -366,10 +343,8 @@ final class ControlServer: @unchecked Sendable {
             guard client >= 0 else { continue }
             var noSigPipe: Int32 = 1
             setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
-            var ip = addr.sin_addr
-            var text = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
-            inet_ntop(AF_INET, &ip, &text, socklen_t(INET_ADDRSTRLEN))
-            let control = Control(link: SocketLink(fd: client), fp: nil, address: String(cString: text))
+            let text = HostAddress(storage: addr)?.description ?? ""
+            let control = Control(link: SocketLink(fd: client), fp: nil, address: text)
             Thread.detachNewThread { [weak self] in self?.serve(control) }
         }
     }
@@ -399,10 +374,9 @@ final class ControlServer: @unchecked Sendable {
             tcp.keepaliveCount = 3
             let params = NWParameters(tls: tls, tcp: tcp)
             params.allowLocalEndpointReuse = true
-            // IPv4, as the plain port and the media: the media is taken only from the control connection's family.
-            if let ip = params.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options {
-                ip.version = .v4
-            }
+            // Both families, as the plain port and the media (PROTOCOL.md 2), and Apple's peer-to-peer Wi-Fi: another
+            // Apple device reaches this Mac over AWDL with no router between them.
+            params.includePeerToPeer = true
             return try NWListener(
                 using: params, on: port == 0 ? .any : NWEndpoint.Port(rawValue: port) ?? .any)
         }
@@ -462,11 +436,17 @@ final class ControlServer: @unchecked Sendable {
         }
     }
 
-    private static func address(_ endpoint: NWEndpoint) -> String {
+    /// The peer's address with its zone (`fe80::…%awdl0`), an IPv4 one as IPv4 (a dual-stack listener may say it
+    /// mapped).
+    static func address(_ endpoint: NWEndpoint) -> String {
         guard case .hostPort(let host, _) = endpoint else { return "\(endpoint)" }
         switch host {
         case .ipv4(let a): return a.rawValue.map(String.init).joined(separator: ".")
-        default: return "\(host)".split(separator: "%").first.map(String.init) ?? "\(host)"
+        case .ipv6(let a):
+            let zone = a.interface.map { "%" + $0.name } ?? ""
+            let text = "\(host)".split(separator: "%").first.map(String.init) ?? "\(host)"
+            return HostAddress(text + zone)?.description ?? HostAddress(text)?.description ?? text
+        default: return "\(host)"
         }
     }
 
@@ -577,7 +557,9 @@ final class ControlServer: @unchecked Sendable {
                 log("viewer: start \(width)x\(height)@\(fps) \(codecText)\(seal == nil ? "" : ", sealed")")
                 // Sound only has no picture to compare.
                 let picture: StartAgain.Picture? = message["video"] == nil ? nil : (codecText, width, height)
-                if let picture, let line = StartAgain.line(from: again, to: picture) { log("viewer: " + line) }
+                if let picture, let line = StartAgain.line(from: again, to: picture) {
+                    log("viewer: " + line)
+                }
                 control.picture = picture
             } catch {
                 control.send(["t": "error", "code": "start_failed", "detail": "\(error)"])

@@ -27,8 +27,8 @@ extension Connector {
         // Blocking sockets: on a thread of their own, never the Swift concurrency pool.
         return await withCheckedContinuation { done in
             DispatchQueue.global(qos: .userInitiated).async {
-                guard let ip = parseIPv4(r.address) else { return done.resume(returning: nil) }
-                let ifindex = r.interfaceIndex != 0 ? r.interfaceIndex : interfaceFor(ip)?.index ?? 0
+                guard let ip = HostAddress(r.address) else { return done.resume(returning: nil) }
+                let ifindex = r.interfaceIndex != 0 ? r.interfaceIndex : interfaceIndex(for: ip)
                 let w = probe(ip, r.port, ifindex: ifindex, me: ProbeIdentity(id: me.id, name: me.name),
                               connectTimeout: left, welcomeTimeout: left, within: left)
                 done.resume(returning: w?["t"] as? String == "welcome" ? w.map(Self.plainShow) : nil)

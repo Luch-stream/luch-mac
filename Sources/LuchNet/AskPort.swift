@@ -150,8 +150,9 @@ public final class AskPort: @unchecked Sendable {
         // Any one certificate gets through the handshake; whether it is a TV pinned here is its fingerprint's matter.
         sec_protocol_options_set_verify_block(sec, { _, _, complete in complete(true) }, queue)
         let params = NWParameters(tls: tls)
-        // Section 4n: the sender listens on its IPv4 interfaces.
-        (params.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options)?.version = .v4
+        // Section 4n: the sender listens on all of its interfaces, IPv4 and IPv6, and on Apple's peer-to-peer Wi-Fi
+        // (a TV that found this Mac there asks there).
+        params.includePeerToPeer = true
         // The handler is set before the listener starts; it reaches this port once it is made.
         let owner = Weak()
         let handler: @Sendable (NWConnection) -> Void = { conn in

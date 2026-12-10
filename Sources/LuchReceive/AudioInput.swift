@@ -25,8 +25,8 @@ public final class AudioInput: @unchecked Sendable {
     /// The session's audio socket; closed by `close`, once.
     public let fd: Int32
     private let seal: MediaSeal?
-    /// The sender's IPv4 address in network order; 0 takes any (a receiver without a control address, tests).
-    private let peer: in_addr_t
+    /// The sender's address (either family); nil takes any (a receiver without a control address, tests).
+    private let peer: HostAddress?
     private let lock = NSLock()
     private var closed = false
     /// Frames being put together, by number: the header of a shard (the seal's associated data) and the shards.
@@ -35,13 +35,7 @@ public final class AudioInput: @unchecked Sendable {
     public init(fd: Int32, seal: MediaSeal? = nil, peer: String? = nil) {
         self.fd = fd
         self.seal = seal
-        self.peer = peer.flatMap(Self.ipv4) ?? 0
-    }
-
-    /// The address as `sin_addr.s_addr` holds it; nil for anything but dotted IPv4.
-    static func ipv4(_ text: String) -> in_addr_t? {
-        var a = in_addr()
-        return inet_pton(AF_INET, text, &a) == 1 ? a.s_addr : nil
+        self.peer = peer.flatMap { HostAddress($0) }
     }
 
     /// The next whole frame; nil once the socket is closed.
@@ -172,20 +166,23 @@ public final class AudioInput: @unchecked Sendable {
 /// Media datagrams from the sender only (PROTOCOL.md 4: the receiver takes media only from the address of the
 /// control connection): anything from another address is dropped before it is looked at.
 enum MediaSource {
-    /// The next datagram from `peer` (0: from anyone) into `buffer`: its length, or -1 with `errno` set.
-    static func receive(_ fd: Int32, _ buffer: inout [UInt8], from peer: in_addr_t, flags: Int32 = 0) -> Int {
-        var source = sockaddr_in()
+    /// The next datagram from `peer` (nil: from anyone) into `buffer`: its length, or -1 with `errno` set.
+    static func receive(_ fd: Int32, _ buffer: inout [UInt8], from peer: HostAddress?, flags: Int32 = 0)
+        -> Int
+    {
+        var source = sockaddr_storage()
         return receive(fd, &buffer, from: peer, source: &source, flags: flags)
     }
 
-    /// The same, and where the datagram came from (its address and port: the flow input goes back on).
+    /// The same, and where the datagram came from (its address and port: the flow input goes back on). A dual-stack
+    /// socket says an IPv4 sender as a mapped IPv6 address: HostAddress reads it as the IPv4 one, so it matches.
     static func receive(
-        _ fd: Int32, _ buffer: inout [UInt8], from peer: in_addr_t, source: inout sockaddr_in,
+        _ fd: Int32, _ buffer: inout [UInt8], from peer: HostAddress?, source: inout sockaddr_storage,
         flags: Int32 = 0
     ) -> Int {
         while true {
-            var from = sockaddr_in()
-            var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+            var from = sockaddr_storage()
+            var length = socklen_t(MemoryLayout<sockaddr_storage>.size)
             let n = buffer.withUnsafeMutableBytes { raw in
                 withUnsafeMutablePointer(to: &from) { p in
                     p.withMemoryRebound(to: sockaddr.self, capacity: 1) {
@@ -194,9 +191,27 @@ enum MediaSource {
                 }
             }
             if n <= 0 { return n }
-            if peer != 0, from.sin_family == sa_family_t(AF_INET), from.sin_addr.s_addr != peer { continue }
+            if let peer, HostAddress(storage: from).map({ $0.sameHost(peer) }) != true { continue }
             source = from
             return n
+        }
+    }
+
+    /// The port a socket address holds, 0 for none.
+    static func port(_ ss: sockaddr_storage) -> UInt16 {
+        var s = ss
+        return withUnsafePointer(to: &s) { p in
+            switch Int32(ss.ss_family) {
+            case AF_INET:
+                return p.withMemoryRebound(to: sockaddr_in.self, capacity: 1) {
+                    UInt16(bigEndian: $0.pointee.sin_port)
+                }
+            case AF_INET6:
+                return p.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) {
+                    UInt16(bigEndian: $0.pointee.sin6_port)
+                }
+            default: return 0
+            }
         }
     }
 }

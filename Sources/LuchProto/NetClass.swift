@@ -34,7 +34,19 @@ public enum NetClass: Sendable {
         guard dscp != 0 else { return nil }
         var failed = [String]()
         var tos = dscp << 2
-        if setsockopt(fd, IPPROTO_IP, IP_TOS, &tos, socklen_t(MemoryLayout<Int32>.size)) != 0 {
+        // An IPv6 socket is marked in its traffic class (and, dual-stack, in IP_TOS too for what goes out as IPv4,
+        // where the system takes it).
+        var ss = sockaddr_storage()
+        var len = socklen_t(MemoryLayout<sockaddr_storage>.size)
+        let six = withUnsafeMutablePointer(to: &ss) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &len) }
+        } == 0 && Int32(ss.ss_family) == AF_INET6
+        if six {
+            if setsockopt(fd, IPPROTO_IPV6, IPV6_TCLASS, &tos, socklen_t(MemoryLayout<Int32>.size)) != 0 {
+                failed.append("IPV6_TCLASS(\(tos)): \(String(cString: strerror(errno)))")
+            }
+            _ = setsockopt(fd, IPPROTO_IP, IP_TOS, &tos, socklen_t(MemoryLayout<Int32>.size))
+        } else if setsockopt(fd, IPPROTO_IP, IP_TOS, &tos, socklen_t(MemoryLayout<Int32>.size)) != 0 {
             failed.append("IP_TOS(\(tos)): \(String(cString: strerror(errno)))")
         }
         if let c = of(dscp: dscp) {

@@ -57,28 +57,30 @@ private func interfaceName(_ index: UInt32) -> String {
     return String(cString: buf)
 }
 
-/// IPv4 address of a `.local.` host target, resolved through the system resolver (mDNS included).
-private func resolveIPv4(_ host: String) -> String? {
-    var hints = addrinfo(ai_flags: 0, ai_family: AF_INET, ai_socktype: SOCK_STREAM, ai_protocol: 0,
-                         ai_addrlen: 0, ai_canonname: nil, ai_addr: nil, ai_next: nil)
-    var res: UnsafeMutablePointer<addrinfo>?
-    guard getaddrinfo(host, nil, &hints, &res) == 0, let first = res else { return nil }
-    defer { freeaddrinfo(res) }
-    var addr = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-    var cur: UnsafeMutablePointer<addrinfo>? = first
-    // A device publishes on every interface it has, its link-local one too: a 169.254 address is not reachable from
-    // the LAN, so it is only the last resort.
-    var linkLocal: String?
-    while let ai = cur {
-        if ai.pointee.ai_family == AF_INET,
-           getnameinfo(ai.pointee.ai_addr, ai.pointee.ai_addrlen, &addr, socklen_t(addr.count), nil, 0, NI_NUMERICHOST) == 0 {
-            let candidate = String(cString: addr)
-            if !candidate.hasPrefix("169.254.") { return candidate }
-            linkLocal = linkLocal ?? candidate
-        }
-        cur = ai.pointee.ai_next
+/// One host's addresses being asked for (DNSServiceGetAddrInfo), for the service found on one interface.
+final class AddressQuery {
+    let service: String
+    /// The interface the service was found on (DNS-SD's index).
+    let ifIndex: UInt32
+    /// The receiver as its TXT and port say, its address still to come.
+    let base: Receiver
+    let n: Int
+    weak var discovery: Discovery?
+
+    init(service: String, ifIndex: UInt32, base: Receiver, n: Int, discovery: Discovery) {
+        self.service = service
+        self.ifIndex = ifIndex
+        self.base = base
+        self.n = n
+        self.discovery = discovery
     }
-    return linkLocal
+}
+
+private let addrInfoCallback: DNSServiceGetAddrInfoReply = { _, flags, ifIndex, err, _, address, _, ctx in
+    guard let ctx, err == kDNSServiceErr_NoError, let address else { return }
+    let q = Unmanaged<AddressQuery>.fromOpaque(ctx).takeUnretainedValue()
+    guard let a = HostAddress(sockaddr: address), !a.isUnspecified else { return }
+    q.discovery?.handleAddress(q, address: a, ifIndex: ifIndex, added: flags & kDNSServiceFlagsAdd != 0)
 }
 
 private let browseCallback: DNSServiceBrowseReply = { _, flags, ifIndex, err, name, _, _, ctx in
@@ -90,7 +92,7 @@ private let browseCallback: DNSServiceBrowseReply = { _, flags, ifIndex, err, na
 private let resolveCallback: DNSServiceResolveReply = { ref, _, ifIndex, err, fullname, host, port, txtLen, txt, ctx in
     guard let ctx else { return }
     let discovery = Unmanaged<Discovery>.fromOpaque(ctx).takeUnretainedValue()
-    discovery.handleResolve(ifIndex: ifIndex, error: err, fullname: fullname, host: host,
+    discovery.handleResolve(ref: ref, ifIndex: ifIndex, error: err, fullname: fullname, host: host,
                             port: port, txtLen: txtLen, txt: txt)
     // One answer is all a resolve is for: it is let go once this callback is done with what the reference holds.
     if let ref, err == kDNSServiceErr_NoError { discovery.endResolveSoon(ref) }
@@ -108,7 +110,7 @@ private let registerCallback: DNSServiceRegisterReply = { _, _, err, name, _, _,
 
 public final class Discovery {
     public var onUpdate: (() -> Void)?
-    public private(set) var receivers: [String: Receiver] = [:] // service instance name -> receiver
+    public private(set) var receivers: [String: Receiver] = [:] // service instance name (as browsed) -> receiver
     public var published = false
 
     private var browserRef: DNSServiceRef?
@@ -116,6 +118,8 @@ public final class Discovery {
     /// The resolves still waiting for their answer, by a number of their own; only touched on `queue`.
     private var resolveRefs: [Int: DNSServiceRef] = [:]
     private var resolveCount = 0
+    /// The service each resolve is for, by its number, as browsing named it (the key of `receivers`). On `queue`.
+    private var resolveNames: [Int: String] = [:]
     private let lock = NSLock()
     private var started = false
     /// Every reference's results come in on this queue, as DNS-SD hands them over: no thread sits blocked in
@@ -146,11 +150,15 @@ public final class Discovery {
         if DispatchQueue.getSpecific(key: Self.onQueue) == true { free() } else { queue.sync(execute: free) }
     }
 
+    /// Every interface, Apple's peer-to-peer Wi-Fi (AWDL) too: a receiver with no router in common is found over it
+    /// (PROTOCOL.md 2), and only its link-local IPv6 address there is used (pickAddress).
+    private let p2p = DNSServiceFlags(kDNSServiceFlagsIncludeP2P)
+
     public func start() {
         guard !started else { return }
         started = true
         let ctx = Unmanaged.passUnretained(self).toOpaque()
-        let err = DNSServiceBrowse(&browserRef, 0, 0, Proto.receiverType, nil, browseCallback, ctx)
+        let err = DNSServiceBrowse(&browserRef, p2p, 0, Proto.receiverType, nil, browseCallback, ctx)
         guard err == kDNSServiceErr_NoError, let ref = browserRef else {
             log("bonjour: browse \(Proto.receiverType) failed: \(err)")
             return
@@ -175,7 +183,7 @@ public final class Discovery {
             let ctx = Unmanaged.passUnretained(self).toOpaque()
             var ref: DNSServiceRef?
             let err = txt.withUnsafeBufferPointer { buf in
-                DNSServiceRegister(&ref, 0, announceOn, name, Proto.senderType, nil, nil,
+                DNSServiceRegister(&ref, announceOn == 0 ? p2p : 0, announceOn, name, Proto.senderType, nil, nil,
                                    UInt16(9).bigEndian, UInt16(buf.count), buf.baseAddress,
                                    registerCallback, ctx)
             }
@@ -238,6 +246,8 @@ public final class Discovery {
     /// A resolve is over (answered, or given up after `resolveSeconds`): its reference goes. On `queue`; a second
     /// call does nothing.
     private func endResolve(_ n: Int) {
+        queries[n] = nil
+        resolveNames[n] = nil
         guard let ref = resolveRefs.removeValue(forKey: n) else { return }
         DNSServiceRefDeallocate(ref)
     }
@@ -258,20 +268,18 @@ public final class Discovery {
         if flags & kDNSServiceFlagsAdd != 0 {
             resolve(service, ifIndex: ifIndex)
         } else {
-            lock.lock()
-            let removed = receivers.removeValue(forKey: service)
-            lock.unlock()
-            if let removed {
-                log("bonjour: gone: \(removed.name) (\(removed.address))")
-                onUpdate?()
-            }
+            // Gone from this interface: still there on another (the LAN and AWDL both carry it), it stays.
+            for (n, q) in queries where q.service == service && q.ifIndex == ifIndex { endResolve(n) }
+            found[service]?.removeValue(forKey: ifIndex)
+            if found[service]?.isEmpty == true { found[service] = nil }
+            update(service)
         }
     }
 
     private func resolve(_ service: String, ifIndex: UInt32) {
         var ref: DNSServiceRef?
         let type = Proto.receiverType
-        let err = DNSServiceResolve(&ref, 0, ifIndex, service, type, "local.", resolveCallback,
+        let err = DNSServiceResolve(&ref, p2p, ifIndex, service, type, "local.", resolveCallback,
                                     Unmanaged.passUnretained(self).toOpaque())
         guard err == kDNSServiceErr_NoError, let ref else {
             log("bonjour: resolve \(service) failed: \(err)")
@@ -281,13 +289,16 @@ public final class Discovery {
         resolveCount += 1
         let n = resolveCount
         resolveRefs[n] = ref
+        resolveNames[n] = service
         process(ref)
         queue.asyncAfter(deadline: .now() + Self.resolveSeconds) { [weak self] in self?.endResolve(n) }
     }
 
-    fileprivate func handleResolve(ifIndex: UInt32, error: DNSServiceErrorType, fullname: UnsafePointer<CChar>?,
-                                   host: UnsafePointer<CChar>?, port: UInt16, txtLen: UInt16, txt: UnsafeRawPointer?) {
-        guard error == kDNSServiceErr_NoError, let fullname, let host else { return }
+    fileprivate func handleResolve(ref: DNSServiceRef?, ifIndex: UInt32, error: DNSServiceErrorType,
+                                   fullname: UnsafePointer<CChar>?, host: UnsafePointer<CChar>?, port: UInt16,
+                                   txtLen: UInt16, txt: UnsafeRawPointer?) {
+        guard error == kDNSServiceErr_NoError, let fullname, let host,
+              let browsed = resolveRefs.first(where: { $0.value == ref }).flatMap({ resolveNames[$0.key] }) else { return }
         let txt = txtMap(txt, length: txtLen)
         if let v = txt["v"], v != "0" {
             log("bonjour: ignoring \(String(cString: fullname)): protocol v\(v)")
@@ -295,34 +306,97 @@ public final class Discovery {
         }
         let serviceName = txt["service"] ?? String(cString: fullname).components(separatedBy: "._luch").first ?? ""
         let hostTarget = String(cString: host)
-        let portHost = UInt16(bigEndian: port)
-        // getaddrinfo can hit the network (mDNS): keep it off the DNS-SD callback thread.
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            guard let self else { return }
-            guard let address = resolveIPv4(hostTarget) else {
-                log("bonjour: no IPv4 for \(hostTarget)")
-                return
-            }
-            // The index must follow the address: a loopback service can be resolved on en0 (Bonjour publishes on
-            // every interface), and a VPN's interface, or an address of another subnet, must not carry the stream
-            // (section 2). Then the LAN that holds the address is used, as luchd does.
-            var index = ifIndex
-            let all = netInterfaces()
-            if let ip = parseIPv4(address),
-               !all.contains(where: { $0.index == ifIndex && (scannable($0) || $0.isLoopback) && $0.holds(ip) }),
-               let lan = interfaceFor(ip, in: all) {
-                index = lan.index
-            }
-            let receiver = Receiver(id: txt["id"] ?? serviceName, name: txt["name"] ?? serviceName,
-                                    model: txt["model"] ?? "", address: address,
-                                    interfaceName: interfaceName(index), interfaceIndex: index,
-                                    port: portHost, service: serviceName, tlsPort: UInt16(txt["tls"] ?? "") ?? 0)
-            self.lock.lock()
-            self.receivers[receiver.service] = receiver
-            self.lock.unlock()
-            log("bonjour: found \(receiver.name) id=\(receiver.id) \(receiver.address):\(receiver.port) via \(receiver.interfaceName)(\(receiver.interfaceIndex))")
-            self.onUpdate?()
+        let base = Receiver(id: txt["id"] ?? serviceName, name: txt["name"] ?? serviceName, model: txt["model"] ?? "",
+                            address: "", interfaceName: "", interfaceIndex: 0, port: UInt16(bigEndian: port),
+                            service: serviceName, tlsPort: UInt16(txt["tls"] ?? "") ?? 0)
+        // Every address of the host, both families, as they come (PROTOCOL.md 2): the receiver is listed at the best
+        // so far and moves to a better one when it comes (IPv4 after a link-local IPv6 one, say).
+        resolveCount += 1
+        let q = AddressQuery(service: browsed, ifIndex: ifIndex, base: base, n: resolveCount, discovery: self)
+        // A service this Mac announced to itself alone (a test) has its host on every interface.
+        let on = ifIndex == UInt32(kDNSServiceInterfaceIndexLocalOnly) ? 0 : ifIndex
+        var ref: DNSServiceRef?
+        let err = DNSServiceGetAddrInfo(&ref, p2p, on, DNSServiceProtocol(kDNSServiceProtocol_IPv4 | kDNSServiceProtocol_IPv6),
+                                        hostTarget, addrInfoCallback, Unmanaged.passUnretained(q).toOpaque())
+        guard err == kDNSServiceErr_NoError, let ref else {
+            log("bonjour: addresses of \(hostTarget) not asked: \(err)")
+            return
         }
+        queries[q.n] = q
+        resolveRefs[q.n] = ref
+        process(ref)
+        let n = q.n
+        queue.asyncAfter(deadline: .now() + Self.resolveSeconds) { [weak self] in self?.endResolve(n) }
+    }
+
+    /// What each service's resolve on each interface gave: the receiver as its TXT says, and its addresses with the
+    /// interface each came on. On `queue`.
+    private var found: [String: [UInt32: (base: Receiver, addresses: [(address: HostAddress, ifIndex: UInt32)])]] = [:]
+    /// The address queries still open, by their number (as `resolveRefs`). On `queue`.
+    private var queries: [Int: AddressQuery] = [:]
+
+    /// An address of a resolved host came (or went). On `queue`.
+    fileprivate func handleAddress(_ q: AddressQuery, address: HostAddress, ifIndex: UInt32, added: Bool) {
+        guard queries[q.n] === q else { return }
+        // A link-local IPv6 address means nothing without its interface: the one it came on.
+        let index = ifIndex == UInt32(kDNSServiceInterfaceIndexLocalOnly) ? 0 : ifIndex
+        let a = address.isV6 && address.isLinkLocal && address.zone.isEmpty && index != 0
+            ? address.zoned(interfaceName(index)) : address
+        var entry = found[q.service]?[q.ifIndex] ?? (q.base, [])
+        entry.base = q.base
+        entry.addresses.removeAll { $0.address == a }
+        if added { entry.addresses.append((a, index)) }
+        found[q.service, default: [:]][q.ifIndex] = entry
+        update(q.service)
+    }
+
+    /// The service's receiver anew from every address it has on every interface: listed at the best (pickAddress),
+    /// dropped when it has none usable. On `queue`.
+    private func update(_ service: String) {
+        let entries = found[service] ?? [:]
+        // The interfaces in the order of their index: the same list picks the same address every time.
+        let all = entries.keys.sorted().flatMap { k in entries[k]!.addresses.map { (k, $0) } }
+        let candidates = all.map { (address: $0.1.address.description, interface: interfaceName($0.1.ifIndex)) }
+        var receiver: Receiver?
+        if let picked = pickAddress(candidates), let at = candidates.firstIndex(where: {
+            HostAddress($0.address).map { a in HostAddress(picked).map { a.sameHost($0) } ?? false } ?? false
+        }) {
+            let (k, hit) = all[at]
+            var r = entries[k]!.base
+            r.address = picked
+            r.interfaceIndex = Self.index(for: HostAddress(picked) ?? hit.address, foundOn: hit.ifIndex)
+            r.interfaceName = interfaceName(r.interfaceIndex)
+            receiver = r
+        }
+        lock.lock()
+        let before = receivers[service]
+        receivers[service] = receiver
+        lock.unlock()
+        if let r = receiver {
+            guard before?.address != r.address || before?.interfaceIndex != r.interfaceIndex || before?.port != r.port
+                || before?.tlsPort != r.tlsPort || before?.name != r.name else { return }
+            log("bonjour: found \(r.name) id=\(r.id) \(hostPort(r.address, r.port)) via \(r.interfaceName)(\(r.interfaceIndex))")
+            onUpdate?()
+        } else if let gone = before {
+            log("bonjour: gone: \(gone.name) (\(gone.address))")
+            onUpdate?()
+        }
+    }
+
+    /// The interface the stream goes out of (section 2): a link-local IPv6 address's zone; the interface the address
+    /// came on when it is a LAN that holds it; else the LAN that holds the address, as luchd does (a loopback service
+    /// can be resolved on en0, Bonjour publishing on every interface; a VPN's interface must never carry the stream).
+    static func index(for a: HostAddress, foundOn ifIndex: UInt32) -> UInt32 {
+        if a.isV6 {
+            if a.scopeID != 0 { return a.scopeID }
+            let name = interfaceName(ifIndex)
+            if ifIndex != 0, !name.isEmpty, !notALan.contains(where: { name.hasPrefix($0) }) { return ifIndex }
+            return interfaceIndex(for: a)
+        }
+        guard let ip = a.ipv4 else { return ifIndex }
+        let all = netInterfaces()
+        if all.contains(where: { $0.index == ifIndex && (scannable($0) || $0.isLoopback) && $0.holds(ip) }) { return ifIndex }
+        return interfaceFor(ip, in: all)?.index ?? ifIndex
     }
 
     public func all() -> [Receiver] {

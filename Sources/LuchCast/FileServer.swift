@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Darwin
 import Foundation
+import LuchProto
 
 public enum CastItem: Equatable {
     case file(URL)
@@ -141,29 +142,26 @@ public final class FileServer {
 
     /// Listens on `port` (any free one when it is taken) on `address` ("0.0.0.0" for every interface).
     public func start(port: UInt16 = FileServer.defaultPort, address: String = "0.0.0.0") throws {
-        func open(_ p: UInt16) -> Int32 {
-            let fd = socket(AF_INET, SOCK_STREAM, 0)
-            guard fd >= 0 else { return -1 }
+        // Every interface: both families on one socket (a receiver reached over IPv6 fetches over IPv6, PROTOCOL.md
+        // 2); one address: that one alone.
+        func open(_ p: UInt16) -> (Int32, UInt16)? {
+            if address == "0.0.0.0" {
+                return dualStackSocket(type: SOCK_STREAM, port: p, reuse: true).map { ($0.fd, $0.port) }
+            }
+            guard let a = HostAddress(address) else { return nil }
+            let fd = socket(a.socketFamily, SOCK_STREAM, 0)
+            guard fd >= 0 else { return nil }
             var yes: Int32 = 1
             setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
-            var a = sockaddr_in()
-            a.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-            a.sin_family = sa_family_t(AF_INET)
-            a.sin_port = p.bigEndian
-            inet_pton(AF_INET, address, &a.sin_addr)
-            let ok = withUnsafePointer(to: &a) {
-                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
-            } == 0 && listen(fd, 16) == 0
-            if !ok { close(fd); return -1 }
-            return fd
+            let ok = a.withSockaddr(port: p) { bind(fd, $0, $1) } == 0 && listen(fd, 16) == 0
+            if !ok { close(fd); return nil }
+            let bound = socketPort(fd)
+            return (fd, bound)
         }
-        var fd = open(port)
-        if fd < 0 { fd = open(0) }
-        guard fd >= 0 else { throw NSError(domain: "luch.cast", code: 1, userInfo: [NSLocalizedDescriptionKey: "cannot listen"]) }
-        var a = sockaddr_in()
-        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
-        withUnsafeMutablePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { _ = getsockname(fd, $0, &len) } }
-        self.port = UInt16(bigEndian: a.sin_port)
+        guard let (fd, bound) = open(port) ?? open(0) else {
+            throw NSError(domain: "luch.cast", code: 1, userInfo: [NSLocalizedDescriptionKey: "cannot listen"])
+        }
+        self.port = bound
         listenFD = fd
         Thread.detachNewThread { [weak self] in self?.acceptLoop() }
     }
@@ -187,10 +185,21 @@ public final class FileServer {
         return token
     }
 
+    /// A host as a URL names it: an IPv6 address in brackets, without its zone (it names this Mac's interface; the
+    /// receiver reaches a link-local one through the interface its control connection came on).
+    public static func urlHost(_ host: String) -> String { HostAddress(host)?.urlHost ?? host }
+
+    /// Whether a connection from `peer` is the client a share was made for (IPv6 zones left out).
+    static func sameClient(_ client: String, _ peer: String) -> Bool {
+        if client == peer { return true }
+        guard let a = HostAddress(client), let b = HostAddress(peer) else { return false }
+        return a.sameHost(b)
+    }
+
     public func url(host: String, token: String, name: String) -> String {
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
         let encoded = name.addingPercentEncoding(withAllowedCharacters: allowed) ?? "x"
-        return "http://\(host):\(port)/\(token)/\(encoded)"
+        return "http://\(FileServer.urlHost(host)):\(port)/\(token)/\(encoded)"
     }
 
     /// Makes the live stream `feed` fetchable by `client`; returns its token.
@@ -268,17 +277,15 @@ public final class FileServer {
 
     private func acceptLoop() {
         while listenFD >= 0 {
-            var a = sockaddr_in()
-            var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+            var a = sockaddr_storage()
+            var len = socklen_t(MemoryLayout<sockaddr_storage>.size)
             let fd = withUnsafeMutablePointer(to: &a) {
                 $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { accept(listenFD, $0, &len) }
             }
             if fd < 0 { if listenFD < 0 { return }; continue }
             var yes: Int32 = 1
             setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size))
-            var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
-            inet_ntop(AF_INET, &a.sin_addr, &buf, socklen_t(INET_ADDRSTRLEN))
-            let peer = String(cString: buf)
+            let peer = HostAddress(storage: a)?.description ?? ""
             Thread.detachNewThread { [weak self] in
                 self?.serve(fd: fd, peer: peer)
                 close(fd)
@@ -381,7 +388,7 @@ public final class FileServer {
                 if !FileServer.respond(fd, 404) || req.close { return }
                 continue
             }
-            guard entry.client == peer else {
+            guard FileServer.sameClient(entry.client, peer) else {
                 if !FileServer.respond(fd, 403) || req.close { return }
                 continue
             }
@@ -580,14 +587,7 @@ public final class FileServer {
 
     // MARK: - relay
 
-    private func localAddress(_ fd: Int32) -> String {
-        var a = sockaddr_in()
-        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
-        withUnsafeMutablePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { _ = getsockname(fd, $0, &len) } }
-        var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
-        inet_ntop(AF_INET, &a.sin_addr, &buf, socklen_t(INET_ADDRSTRLEN))
-        return String(cString: buf)
-    }
+    private func localAddress(_ fd: Int32) -> String { LuchProto.localAddress(of: fd) }
 
     /// The link the browser's way is asked for: `through` (ending in "/") and the link, percent-encoded whole.
     public static func throughURL(_ through: String, _ url: String) -> String {
@@ -612,7 +612,7 @@ public final class FileServer {
             let base = pipe.finalURL ?? url
             let out = Dash.rewrite(String(decoding: manifest, as: UTF8.self), base: base) { dir in
                 let t = self.share(.relayFolder(base: dir, headers: headers, through: through), client: client, mime: "")
-                return "http://\(me):\(self.port)/\(t)/"
+                return "http://\(FileServer.urlHost(me)):\(self.port)/\(t)/"
             }
             return FileServer.respond(fd, 200, headers: [("Content-Type", "application/dash+xml")] + extra,
                                       body: req.head ? Data() : Data(out.utf8))

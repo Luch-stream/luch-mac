@@ -289,16 +289,40 @@ public final class Finder {
     /// names), and lists it. Returns its name.
     @discardableResult
     func reach(_ card: Card, via how: String, rssi strength: Int?) throws -> String {
-        guard let (ip, port) = card.addr else { throw FindError("no address") }
-        guard let iface = interfaceFor(ip) else { throw FindError("no network interface reaches \(ipString(ip))") }
-        guard let w = probe(ip, port, ifindex: iface.index, me: me, token: card.token, connectTimeout: 2) else {
-            throw FindError("\(ipString(ip)):\(port) does not answer here: the network may keep devices apart")
+        guard let (text, port) = card.endpoint, let host = HostAddress(text) else { throw FindError("no address") }
+        let at = hostPort(text, port)
+        // A link-local IPv6 address without a zone (a QR link never has one): tried on each LAN in turn.
+        var tries: [(HostAddress, UInt32, String)] = []
+        if host.isV6 && host.isLinkLocal && host.zone.isEmpty {
+            var seen = Set<String>()
+            for i in netInterfaces6() where scannable(NetInterface(name: i.name, index: i.index, addr: 0, prefix: 64, flags: i.flags))
+                && i.addr[0] == 0xfe && i.addr[1] & 0xc0 == 0x80 && seen.insert(i.name).inserted {
+                tries.append((host.zoned(i.name), i.index, i.name))
+            }
+        } else if let v4 = host.ipv4 {
+            guard let iface = interfaceFor(v4) else { throw FindError("no network interface reaches \(text)") }
+            tries = [(host, iface.index, iface.name)]
+        } else {
+            let index = interfaceIndex(for: host)
+            var buf = [CChar](repeating: 0, count: Int(IF_NAMESIZE))
+            tries = [(host, index, if_indextoname(index, &buf) != nil ? String(cString: buf) : "")]
         }
-        guard let r = receiverFrom(welcome: w, ip: ip, port: port, ifname: iface.name, ifindex: iface.index) else {
-            throw FindError("\(ipString(ip)):\(port) is not a Luch receiver")
+        guard !tries.isEmpty else { throw FindError("no network interface reaches \(text)") }
+        var answered: ([String: Any], HostAddress, UInt32, String)?
+        for (a, index, name) in tries {
+            if let w = probe(a, port, ifindex: index, me: me, token: card.token, connectTimeout: 2) {
+                answered = (w, a, index, name)
+                break
+            }
+        }
+        guard let (w, address, index, ifname) = answered else {
+            throw FindError("\(at) does not answer here: the network may keep devices apart")
+        }
+        guard let r = receiverFrom(welcome: w, address: address, port: port, ifname: ifname, ifindex: index) else {
+            throw FindError("\(at) is not a Luch receiver")
         }
         guard r.id.replacingOccurrences(of: "-", with: "").lowercased().hasPrefix(card.id) else {
-            throw FindError("\(ipString(ip)):\(port) is another receiver (\(r.name)) than the one heard")
+            throw FindError("\(at) is another receiver (\(r.name)) than the one heard")
         }
         // A token the receiver no longer takes (it was used, or the TV restarted): listed all the same, unpaired.
         let tokenOK = w["token"] as? String == "ok"
@@ -310,11 +334,11 @@ public final class Finder {
     public func add(link: String) throws -> String {
         guard let card = Card.parseLink(link) else { throw FindError("not a receiver's link or address: \(link)") }
         try reach(card, via: link.trimmingCharacters(in: .whitespaces).hasPrefix("luch://") ? "qr" : "manual", rssi: nil)
-        let ip = ipString(card.addr!.ip)
+        let ip = card.endpoint.flatMap { HostAddress($0.host) }
         lock.lock()
         defer { lock.unlock() }
         guard let r = found.values.first(where: {
-            $0.address == ip && (card.id.isEmpty || $0.id.replacingOccurrences(of: "-", with: "").lowercased().hasPrefix(card.id))
+            HostAddress($0.address).map { a in ip.map { a.sameHost($0) } ?? false } == true && (card.id.isEmpty || $0.id.replacingOccurrences(of: "-", with: "").lowercased().hasPrefix(card.id))
         }) else { throw FindError("receiver went away") }
         return r.id
     }
@@ -365,7 +389,7 @@ public final class Finder {
         lock.lock()
         var w = welcomes[r.id]
         lock.unlock()
-        if w == nil, let ip = parseIPv4(r.address) {
+        if w == nil, let ip = HostAddress(r.address) {
             w = probe(ip, r.port, ifindex: r.interfaceIndex, me: me, connectTimeout: 2)
             lock.lock()
             welcomes[r.id] = w

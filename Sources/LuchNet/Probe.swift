@@ -14,23 +14,15 @@ public enum ProbeTimes {
 
 /// A connected TCP socket to `ip:port` from interface `ifindex` (0: any), or nil after `timeout`.
 public func tcpConnect(_ ip: UInt32, _ port: UInt16, ifindex: UInt32, timeout: TimeInterval) -> Int32? {
-    let s = socket(AF_INET, SOCK_STREAM, 0)
+    tcpConnect(HostAddress(ipv4: ip), port, ifindex: ifindex, timeout: timeout)
+}
+
+/// The same for an address of either family (a link-local IPv6 one with its zone).
+public func tcpConnect(_ a: HostAddress, _ port: UInt16, ifindex: UInt32, timeout: TimeInterval) -> Int32? {
+    let s = socketFor(a, type: SOCK_STREAM, interfaceIndex: ifindex)
     guard s >= 0 else { return nil }
-    var on: Int32 = 1
-    setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
-    if ifindex != 0 {
-        var idx = ifindex
-        setsockopt(s, IPPROTO_IP, IP_BOUND_IF, &idx, socklen_t(MemoryLayout<UInt32>.size))
-    }
     _ = fcntl(s, F_SETFL, O_NONBLOCK)
-    var addr = sockaddr_in()
-    addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-    addr.sin_family = sa_family_t(AF_INET)
-    addr.sin_port = port.bigEndian
-    addr.sin_addr.s_addr = ip.bigEndian
-    let rc = withUnsafePointer(to: &addr) {
-        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(s, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
-    }
+    let rc = a.withSockaddr(port: port) { connect(s, $0, $1) }
     if rc != 0 {
         guard errno == EINPROGRESS else { close(s); return nil }
         var pfd = pollfd(fd: s, events: Int16(POLLOUT), revents: 0)
@@ -44,10 +36,10 @@ public func tcpConnect(_ ip: UInt32, _ port: UInt16, ifindex: UInt32, timeout: T
     return s
 }
 
-/// Whether something accepts on `ip:port` now (a receiver found other ways than mDNS is dropped when not).
+/// Whether something accepts on `address:port` now (a receiver found other ways than mDNS is dropped when not).
 public func answers(_ address: String, _ port: UInt16) -> Bool {
-    guard let ip = parseIPv4(address), let s = tcpConnect(ip, port, ifindex: interfaceFor(ip)?.index ?? 0,
-                                                          timeout: 1) else { return false }
+    guard let a = HostAddress(address), let s = tcpConnect(a, port, ifindex: interfaceIndex(for: a), timeout: 1)
+    else { return false }
     close(s)
     return true
 }
@@ -67,6 +59,15 @@ public struct ProbeIdentity: Sendable {
 /// `welcomeTimeout`: how long the welcome is waited for once connected. `within`: the most connecting and the welcome
 /// take together (the menu's short query: 1.5 s in all, PROTOCOL.md 4e).
 public func probe(_ ip: UInt32, _ port: UInt16, ifindex: UInt32, me: ProbeIdentity, token: String? = nil,
+                  connectTimeout: TimeInterval = ProbeTimes.connect,
+                  welcomeTimeout: TimeInterval = ProbeTimes.welcome,
+                  within total: TimeInterval? = nil) -> [String: Any]? {
+    probe(HostAddress(ipv4: ip), port, ifindex: ifindex, me: me, token: token, connectTimeout: connectTimeout,
+          welcomeTimeout: welcomeTimeout, within: total)
+}
+
+/// The same at an address of either family.
+public func probe(_ ip: HostAddress, _ port: UInt16, ifindex: UInt32, me: ProbeIdentity, token: String? = nil,
                   connectTimeout: TimeInterval = ProbeTimes.connect,
                   welcomeTimeout: TimeInterval = ProbeTimes.welcome,
                   within total: TimeInterval? = nil) -> [String: Any]? {
@@ -124,10 +125,16 @@ private func readLine(_ s: Int32, timeout: TimeInterval) -> [String: Any]? {
 
 /// A receiver from its welcome: only a v0 welcome with an id counts.
 public func receiverFrom(welcome w: [String: Any], ip: UInt32, port: UInt16, ifname: String, ifindex: UInt32) -> Receiver? {
+    receiverFrom(welcome: w, address: HostAddress(ipv4: ip), port: port, ifname: ifname, ifindex: ifindex)
+}
+
+/// The same at an address of either family.
+public func receiverFrom(welcome w: [String: Any], address: HostAddress, port: UInt16, ifname: String,
+                         ifindex: UInt32) -> Receiver? {
     guard w["t"] as? String == "welcome", (w["v"] as? NSNumber)?.intValue == Int(Proto.version),
           let id = w["id"] as? String, !id.isEmpty else { return nil }
     // The plain port's welcome names the TLS port (PROTOCOL.md 3): found without its TXT, it is still reached over TLS.
     return Receiver(id: id, name: w["name"] as? String ?? id, model: w["model"] as? String ?? "",
-                    address: ipString(ip), interfaceName: ifname, interfaceIndex: ifindex, port: port, service: "",
+                    address: address.description, interfaceName: ifname, interfaceIndex: ifindex, port: port, service: "",
                     tlsPort: (w["tls_port"] as? NSNumber)?.uint16Value ?? 0)
 }

@@ -51,7 +51,13 @@ public final class UdpSender {
     public static func open(kind: MediaKind, ip: String, port: UInt16, interfaceIndex: UInt32, dscp: Int32,
                             seal: MediaSeal? = nil) -> UdpSender? {
         let label = kind == .video ? "video" : "audio"
-        let s = socket(AF_INET, SOCK_DGRAM, 0)
+        // Either family: the media goes to the control connection's address (PROTOCOL.md 4), a link-local IPv6 one
+        // with its zone.
+        guard let dest = HostAddress(ip) else {
+            log("udp \(label): \(ip) is not an IP address")
+            return nil
+        }
+        let s = socketFor(dest, type: SOCK_DGRAM, interfaceIndex: 0)
         guard s >= 0 else {
             log("udp \(label): socket() failed: \(errnoString())")
             return nil
@@ -66,11 +72,8 @@ public final class UdpSender {
         var sndbuf: Int32 = 1 << 20
         setsockopt(s, SOL_SOCKET, SO_SNDBUF, &sndbuf, socklen_t(MemoryLayout<Int32>.size))
 
-        if interfaceIndex != 0 {
-            var idx = interfaceIndex
-            if setsockopt(s, IPPROTO_IP, IP_BOUND_IF, &idx, socklen_t(MemoryLayout<UInt32>.size)) != 0 {
-                log("udp \(label): IP_BOUND_IF(\(interfaceIndex)) failed: \(errnoString())")
-            }
+        if interfaceIndex != 0, !bindToInterface(s, family: dest.socketFamily, index: interfaceIndex) {
+            log("udp \(label): binding to interface \(interfaceIndex) failed: \(errnoString())")
         }
         // Same DSCP as Linux (CS5 video, CS6 audio), and the service type that puts it in Wi-Fi's video or voice
         // queue on this Mac's own radio, which reads no DSCP.
@@ -78,23 +81,12 @@ public final class UdpSender {
             log("udp \(label): marking failed: \(failed)")
         }
 
-        var dest = sockaddr_in()
-        dest.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        dest.sin_family = sa_family_t(AF_INET)
-        dest.sin_port = port.bigEndian
-        guard inet_pton(AF_INET, ip, &dest.sin_addr) == 1 else {
-            return fail("\(ip) is not an IPv4 address")
-        }
-        let rc = withUnsafePointer(to: &dest) { p -> Int32 in
-            p.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
-                connect(s, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
-            }
-        }
+        let rc = dest.withSockaddr(port: port) { connect(s, $0, $1) }
         if rc != 0 {
-            return fail("connect \(ip):\(port) failed: \(errnoString())")
+            return fail("connect \(hostPort(ip, port)) failed: \(errnoString())")
         }
         let service = NetClass.serviceType(s).map { ", service=\($0)" } ?? ""
-        log("udp \(label): \(ip):\(port) ifindex=\(interfaceIndex) dscp=\(dscp)\(service)\(seal != nil ? ", sealed" : "")")
+        log("udp \(label): \(hostPort(ip, port)) ifindex=\(interfaceIndex) dscp=\(dscp)\(service)\(seal != nil ? ", sealed" : "")")
         return UdpSender(kind: kind, fd: s, seal: seal)
     }
 
