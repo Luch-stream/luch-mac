@@ -49,8 +49,9 @@ final class ProtoTests: XCTestCase {
             avcc.append(nal)
         }
         let out = VideoEncoder.annexB(avcc, nalLengthSize: 4, paramSets: [sps, pps], isIDR: true)
-        let expected = Data([0, 0, 0, 1]) + sps + Data([0, 0, 0, 1]) + pps
-            + Data([0, 0, 0, 1]) + sei + Data([0, 0, 0, 1]) + idr
+        let start = Data([0, 0, 0, 1])
+        var expected = Data()
+        for nal in [sps, pps, sei, idr] { expected += start + nal }  // one + chain took the compiler seconds
         XCTAssertEqual(out, expected)
     }
 

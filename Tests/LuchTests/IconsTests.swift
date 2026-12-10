@@ -106,16 +106,18 @@ final class IconsTests: XCTestCase {
             .deletingLastPathComponent()
         let dir = repo.appendingPathComponent("Tools/icons")
         // The copies icons.copies lists, nothing else the folder may hold (a .DS_Store).
-        let listed = try String(contentsOf: repo.appendingPathComponent("icons.copies"), encoding: .utf8)
-            .split(separator: "\n").filter { !$0.hasPrefix("#") && !$0.hasPrefix("source ") }
-            .compactMap { $0.split(separator: " ").last.map(String.init) }
-            .filter { $0.hasPrefix("Tools/icons/") }
-            .map { String($0.dropFirst("Tools/icons/".count)) }
+        let text = try String(contentsOf: repo.appendingPathComponent("icons.copies"), encoding: .utf8)
+        // In steps: as one chain the compiler took a second to type-check it.
+        let rows = text.split(separator: "\n").filter { !$0.hasPrefix("#") && !$0.hasPrefix("source ") }
+        let paths: [String] = rows.compactMap { $0.split(separator: " ").last.map(String.init) }
+        let prefix = "Tools/icons/"
+        let listed: [String] = paths.filter { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) }
         XCTAssertFalse(listed.isEmpty)
         var lines = ""
         for f in listed.sorted() {
             let digest = SHA256.hash(data: try Data(contentsOf: dir.appendingPathComponent(f)))
-            lines += f + " " + digest.map { String(format: "%02x", $0) }.joined() + "\n"
+            let hex: String = digest.map { String(format: "%02x", $0) }.joined()
+            lines += "\(f) \(hex)\n"
         }
         let inputs = SHA256.hash(data: Data(lines.utf8)).map { String(format: "%02x", $0) }.joined()
         let swift = try String(contentsOf: repo.appendingPathComponent("Sources/LuchWays/WaysData.swift"), encoding: .utf8)

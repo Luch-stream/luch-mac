@@ -67,8 +67,12 @@ final class AirPlayOldWayTests: XCTestCase {
     /// The grey of an I_PCM frame (AVCC): the first run of four equal samples after the slice header.
     func greyOf(_ au: [UInt8]) -> UInt8? {
         guard au.count > 8 else { return nil }
-        return (4..<(au.count - 3)).first { au[$0] == au[$0 + 1] && au[$0] == au[$0 + 2] && au[$0] == au[$0 + 3] }
-            .map { au[$0] }
+        // A plain loop: as one chained expression the compiler gave up type-checking it in time.
+        for i in 4..<(au.count - 3) {
+            let v: UInt8 = au[i]
+            if au[i + 1] == v, au[i + 2] == v, au[i + 3] == v { return v }
+        }
+        return nil
     }
 
     func testAnOldWayProjectorShowsAnAlbumAsStillsKeyedByFairPlay() throws {
