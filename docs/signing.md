@@ -43,7 +43,8 @@ browses or publishes (`BonjourServicesTests` compares the two).
 ./Tools/release.sh v0.7.0
 ```
 
-1. Finds the Developer ID identity and checks the notary profile (`Luch`, or `NOTARY_PROFILE`).
+1. Finds the Developer ID identity and the notary profile: `NOTARY_PROFILE` if given, else `Luch` if it exists, else
+   `MTMR` (MTMR's, the same team's), and says which one it uses.
 2. Builds Luch.app with it (`make-app.sh`), then checks `codesign --verify --deep --strict`, the hardened runtime, the
    entitlements, and that the designated requirement is the team's.
 3. Notarizes the app (`notarytool submit --wait`; anything but Accepted prints Apple's log and stops), staples it,
@@ -53,8 +54,10 @@ browses or publishes (`BonjourServicesTests` compares the two).
 5. Asks, then uploads the three to the tag's GitHub release (made with generated notes if there is none), replacing
    what is there.
 
-Push the tag first (both remotes). `SKIP_NOTARIZE=1` builds and signs only, for a try; `UPLOAD=y` or `UPLOAD=n` answers
-the question. `REPORT_DSN` is passed through to the app, as CI does.
+Push the tag first (both remotes) and check it out on a clean tree: only then is anything uploaded. Any other commit
+is a dry run, signed and notarized for real but never uploaded (`UPLOAD=n ./Tools/release.sh v0.7.0` on main checks the
+whole chain). `SKIP_NOTARIZE=1` builds and signs only; `UPLOAD=y` or `UPLOAD=n` answers the question. `REPORT_DSN` is
+passed through to the app, as CI does.
 
 The updater (`Sources/LuchUpdate/Verify.swift`) takes the first Developer ID release over an ad-hoc one, and from then
 on only a Developer ID build of the same team (`UpdateTests`; with `LUCH_TEST_SIGN_ID` set to an identity in the
@@ -65,7 +68,8 @@ first signed release replaces it; after that, updates keep them.
 
 1. The certificate **Developer ID Application: Anton Palgunov (MUMWZ78YDU)** with its private key in the login
    keychain (it is there on the owner's Mac; `security find-identity -v -p codesigning` lists it).
-2. The notary profile, stored in the keychain:
+2. A notary profile in the keychain. MTMR's (`MTMR`, made for its `build.sh`) is the same team's and serves as it is:
+   `release.sh` takes it when there is no `Luch` profile. One of Luch's own, if wanted:
 
    ```
    xcrun notarytool store-credentials Luch --apple-id <Apple ID e-mail> --team-id MUMWZ78YDU
@@ -73,7 +77,7 @@ first signed release replaces it; after that, updates keep them.
 
    It asks for an app-specific password (account.apple.com › Sign-In and Security › App-Specific Passwords). An App
    Store Connect API key works too: `store-credentials Luch --key AuthKey_<ID>.p8 --key-id <ID> --issuer <issuer>`.
-   Check: `xcrun notarytool history --keychain-profile Luch`.
+   Check: `xcrun notarytool history --keychain-profile MTMR` (or `Luch`).
 3. `gh auth login` with write access to Luch-stream/luch-mac, for the upload.
 
 Nothing is kept in the repository or in GitHub's secrets.

@@ -12,20 +12,21 @@
 #
 # Once, on the Mac that releases (docs/signing.md):
 #   - "Developer ID Application" certificate with its private key in the login keychain
-#   - xcrun notarytool store-credentials Luch --apple-id <apple id> --team-id MUMWZ78YDU
+#   - a notarytool keychain profile of the same team: MTMR's ("MTMR", made for MTMR's build.sh) serves, or one of
+#     Luch's own: xcrun notarytool store-credentials Luch --apple-id <apple id> --team-id MUMWZ78YDU
 #     (an app-specific password from account.apple.com; stored in the keychain, never in the repository)
 #
 # Environment:
 #   SIGN_ID          the identity (default: the first "Developer ID Application" in the keychain)
-#   NOTARY_PROFILE   notarytool keychain profile (default: Luch)
+#   NOTARY_PROFILE   notarytool keychain profile (default: "Luch" if it exists, else "MTMR")
 #   REPORT_DSN       GlitchTip's DSN, for "Send to the Developers" and crash reports (as CI passes it)
 #   SKIP_NOTARIZE=1  build and sign only (Gatekeeper then says "Unnotarized Developer ID")
-#   UPLOAD=y|n       answer the upload question without asking
+#   UPLOAD=y|n       answer the upload question without asking; with UPLOAD=n any commit may be built and notarized
+#                    (a dry run), while an upload needs the tag's commit on a clean tree
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-NOTARY_PROFILE="${NOTARY_PROFILE:-Luch}"
 REPO="Luch-stream/luch-mac"
 TAG="${1:-$(git describe --tags --match 'v[0-9]*' --abbrev=0)}"
 case "$TAG" in v[0-9]*) ;; *) TAG="v$TAG" ;; esac
@@ -41,13 +42,25 @@ fi
 case "$SIGN_ID" in "Developer ID Application"*) ;; *) die "not a Developer ID Application identity: $SIGN_ID" ;; esac
 TEAM_ID=$(echo "$SIGN_ID" | sed -E 's/.*\(([A-Z0-9]{10})\)$/\1/')
 if [ "${SKIP_NOTARIZE:-0}" != "1" ]; then
-    xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null 2>&1 \
-        || die "no notarytool profile \"$NOTARY_PROFILE\": xcrun notarytool store-credentials $NOTARY_PROFILE --apple-id <id> --team-id $TEAM_ID"
+    # Luch's own profile, else MTMR's: the same team's credentials notarize either app.
+    profile_ok() { xcrun notarytool history --keychain-profile "$1" >/dev/null 2>&1; }
+    if [ -z "${NOTARY_PROFILE:-}" ]; then
+        for p in Luch MTMR; do
+            if profile_ok "$p"; then NOTARY_PROFILE="$p"; break; fi
+        done
+        [ -n "${NOTARY_PROFILE:-}" ] \
+            || die "no notarytool profile \"Luch\" or \"MTMR\": xcrun notarytool store-credentials Luch --apple-id <id> --team-id $TEAM_ID"
+    else
+        profile_ok "$NOTARY_PROFILE" || die "notarytool profile \"$NOTARY_PROFILE\" does not answer"
+    fi
+    echo "Notarizing with the keychain profile: $NOTARY_PROFILE"
 fi
-# What is published as $TAG is $TAG: the tag's commit checked out, nothing changed (a dry run may differ).
+# What is published as $TAG is $TAG: the tag's commit checked out, nothing changed. Anything else is a dry run, never
+# uploaded.
 if [ "$(git rev-parse "$TAG^{commit}" 2>/dev/null)" != "$(git rev-parse HEAD)" ] || [ -n "$(git status --porcelain)" ]; then
-    [ "${SKIP_NOTARIZE:-0}" = "1" ] || die "check out $TAG with a clean tree first (git checkout $TAG)"
-    echo "release: warning: HEAD is not a clean $TAG (a dry run only)"
+    [ "${UPLOAD:-}" = "y" ] && die "check out $TAG with a clean tree first (git checkout $TAG)"
+    echo "release: HEAD is not a clean $TAG: a dry run, not uploaded"
+    UPLOAD=n
 fi
 echo "Signing $TAG as: $SIGN_ID"
 
