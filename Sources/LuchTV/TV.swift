@@ -303,6 +303,8 @@ public struct Media: Equatable {
     public var prepare: Prepare?
     /// Served by this Mac (a local file or relayed), so byte ranges work; otherwise the TV fetches a site itself.
     public var ours = false
+    /// An HLS playlist of fMP4 pieces (a conversion, LuchConvert): Cast's receiver is told so, it assumes MPEG-TS.
+    public var fmp4 = false
 
     public init() {}
 

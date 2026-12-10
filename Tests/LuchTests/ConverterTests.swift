@@ -10,6 +10,7 @@ import XCTest
 @testable import LuchCast
 @testable import LuchConvert
 @testable import LuchNet
+@testable import LuchTV
 
 private func media(_ name: String) -> String {
     URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("media/\(name)").path
@@ -73,6 +74,12 @@ private final class PickyReceiver: @unchecked Sendable {
         d.append(10)
         let c = lock.withLock { client }
         _ = d.withUnsafeBytes { write(c, $0.baseAddress, d.count) }
+    }
+
+    /// The TV goes away: the connection closes.
+    func hangUp() {
+        let c = lock.withLock { client }
+        if c >= 0 { shutdown(c, SHUT_RDWR) }
     }
 
     func heard(_ t: String) -> [[String: Any]] {
@@ -297,6 +304,42 @@ final class ConverterTests: XCTestCase {
         try runBlocking { await session.close() }
     }
 
+    /// The conversion a receiver plays ends with its session (the TV went away), and with a show of something else.
+    func testAConversionEndsWithTheSessionOrAnotherShow() throws {
+        let server = try files()
+        defer { server.stop() }
+        CastSession.convert = Converter.convert
+        CastSession.unconvert = { Converter.end(server: $0, client: $1) }
+        defer { (CastSession.convert, CastSession.unconvert) = (nil, nil) }
+        func playing(_ tvr: PickyReceiver) throws -> (CastSession, String) {
+            let session = try runBlocking { try await CastSession.open(tvr.receiver) }
+            _ = try runBlocking { try await session.cast([media("clip-dts.mkv")], options: CastOptions(json: [:]), server: server) }
+            let url = try XCTUnwrap(((tvr.heard("media").last?["src"] as? [[String: Any]])?.first)?["url"] as? String)
+            XCTAssertTrue(url.hasSuffix("index.m3u8"), "converted")
+            XCTAssertFalse(try get(url).isEmpty)
+            return (session, url)
+        }
+        func gone(_ url: String) -> Bool {
+            let end = Date().addingTimeInterval(5)
+            while Date() < end {
+                if (try? get(url)) == nil { return true }
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+            return false
+        }
+        let a = PickyReceiver(welcome: tv()) { _ in [["t": "media_ready"]] }
+        let (held, url) = try playing(a)
+        a.hangUp()
+        XCTAssertTrue(gone(url), "the TV went away: its conversion ended")
+        _ = held
+
+        let b = PickyReceiver(welcome: tv()) { _ in [["t": "media_ready"]] }
+        let (session, url2) = try playing(b)
+        Task { _ = try? await session.show(.stop(StopPayload(reason: "user"))) }
+        XCTAssertTrue(gone(url2), "something else shown: the conversion ended")
+        try runBlocking { await session.close() }
+    }
+
     /// While playing: the receiver's media_state error, cannot_decode, has it sent converted from where it was.
     func testCannotDecodeWhilePlayingResumesConverted() throws {
         try XCTSkipIf(Converter.Tools.here.hw.isEmpty, "no VideoToolbox encoder here")
@@ -322,5 +365,61 @@ final class ConverterTests: XCTestCase {
         XCTAssertEqual(sent.last?["start"] as? Double, 4.5)
         XCTAssertEqual(((sent.last?["src"] as? [[String: Any]])?.first)?["mime"] as? String, Convert.hls)
         try runBlocking { await session.close() }
+    }
+}
+
+/// A Cast, AirPlay or DLNA TV's file is planned for as their models play (PROTOCOL.md 4b, "Cast, AirPlay and DLNA
+/// TVs"), as luch-proto's tv_welcome; a converted playlist is loaded on Cast as fMP4. Needs no FFmpeg.
+final class TVConvertTests: XCTestCase {
+    let hevc4K = Convert.Probe(container: "video/x-matroska", dur: 60,
+                               v: .init(codec: "video/hevc", profile: "main", bits: 8, w: 3840, h: 2160, fps: 24, hdr: ""),
+                               a: [.init(codec: "audio/vnd.dts", ch: 6)])
+    let enc = Convert.Encoders(hw: ["video/hevc", "video/avc"], tenBit: [])
+
+    func plan(_ way: String, _ model: String, _ sink: [String] = []) -> Convert.Plan {
+        Convert.plan(welcome: Convert.tvWelcome(way: way, model: model, sink: sink), probe: hevc4K, encoders: enc)
+    }
+
+    func testTheirModelsSayWhatTheyPlay() {
+        let old = plan("cast", "Chromecast")
+        XCTAssertEqual(old.way, .video)
+        XCTAssertEqual(old.video.map { [$0.codec, "\($0.w)x\($0.h)"] }, ["video/avc", "1920x1080"])
+        XCTAssertEqual(old.sound?.codec, Convert.ac3, "a Cast TV passes AC-3 through")
+        XCTAssertEqual(plan("cast", "Chromecast with Google TV").way, .sound)
+        XCTAssertEqual(plan("cast", "Chromecast with Google TV HD").video.map { "\($0.w)x\($0.h)" }, "1920x1080")
+        XCTAssertEqual(plan("airplay", "AppleTV11,1").way, .sound)
+        XCTAssertEqual(plan("airplay", "AppleTV5,3").way, .video)
+        let sink = { (l: [String]) in l.map { "http-get:*:\($0):*" } }
+        XCTAssertEqual(plan("dlna", "", sink(["video/mp4", "video/x-matroska"])).way, .direct, "no HLS: as it is")
+        let dlna = plan("dlna", "", sink(["video/mp4", Convert.hls, "audio/vnd.dolby.dd-raw"]))
+        XCTAssertEqual(dlna.video?.codec, "video/avc")
+        XCTAssertEqual(dlna.sound?.codec, Convert.ac3)
+    }
+
+    func testTheTVsKindPicksItsWelcome() {
+        func device(_ kind: TVKind, _ control: Device.Control, model: String = "", screen: Bool = true) -> Device {
+            var d = Device(id: "x", kind: kind, name: "Living room TV", model: model, address: "192.168.1.30", port: 8009,
+                           control: control)
+            d.screen = screen
+            return d
+        }
+        let cast = TVs.welcome(device(.cast, .cast, model: "Chromecast Ultra"))
+        XCTAssertEqual(cast?["hw"]?.object?["display"]?.object?["output"], .string("3840x2160@60"))
+        var dlna = device(.dlna, .dlna(avTransport: "", avType: "", rendering: nil))
+        dlna.sink = ["http-get:*:video/mp4:*"]
+        XCTAssertEqual(TVs.welcome(dlna)?["media_types"], .array([.string("video/mp4")]))
+        XCTAssertNil(TVs.welcome(device(.cast, .cast, screen: false)), "a speaker takes no file")
+        XCTAssertNil(TVs.welcome(device(.miracast, .mice)))
+    }
+
+    func testAConvertedPlaylistIsLoadedOnCastAsFmp4() {
+        var m = Media()
+        m.url = "http://192.168.1.20:47810/t/index.m3u8"
+        m.mime = Convert.hls
+        XCTAssertNil((CastV2.load(m, session: "s")["media"] as? [String: Any])?["hlsSegmentFormat"])
+        m.fmp4 = true
+        let media = CastV2.load(m, session: "s")["media"] as? [String: Any]
+        XCTAssertEqual(media?["hlsSegmentFormat"] as? String, "fmp4")
+        XCTAssertEqual(media?["hlsVideoSegmentFormat"] as? String, "fmp4")
     }
 }

@@ -15,8 +15,9 @@ public final class CastSession: @unchecked Sendable {
     private let lock = NSLock()
     private var lastState: MediaStatePayload?
     /// Converts a local file the receiver cannot play as it is (PROTOCOL.md 4b): its path, the receiver's welcome, the
-    /// codec it said it cannot decode (a retry), the server, the receiver's address and ours; the `src` to send via
-    /// this Mac, or nil when the file goes as it is. Luch.app sets it (LuchConvert's Converter.convert); unset, nothing
+    /// codec it said it cannot decode (a retry), the server, the receiver's address and ours, and whether the cast is
+    /// still the last (checked before the conversion is shared, which ends the receiver's one before); the `src` to
+    /// send via this Mac, or nil when the file goes as it is. Luch.app sets it (LuchConvert's Converter.convert); unset, nothing
     /// is converted.
     nonisolated(unsafe) public static var convert: (@Sendable (_ path: String, _ welcome: [String: JSONValue],
                                                                _ failed: String?, _ server: FileServer, _ client: String,
@@ -37,7 +38,10 @@ public final class CastSession: @unchecked Sendable {
         var sent = false
     }
     private var retry: Retry?
+    /// Casts and shows so far: one that is no longer the last neither shares a conversion nor is sent.
     private var retries = 0
+    /// The server the receiver's conversion is shared on, until it ends.
+    private var convertedOn: FileServer?
     /// The error the first answer to the last show was.
     private var refused: ErrorPayload?
     private var docPages: (page: Int, pages: Int) = (0, 0)
@@ -258,7 +262,7 @@ public final class CastSession: @unchecked Sendable {
                     guard let self,
                           let again = self.takeRetry(number: number, refused: nil, pos: state.pos,
                                                      why: "cannot_decode", codec: codec) else { return }
-                    _ = try? await self.present(again)
+                    _ = try? await self.present(again, number: number)
                 }
             }
         case .mediaReady:
@@ -386,6 +390,7 @@ public final class CastSession: @unchecked Sendable {
             endGo()
             return (had, was, waited)
         }
+        endConversion()
         onMessage?(.stop(StopPayload(reason: reason)))
         if was != nil { onShowing?() }
         if had { onState?(MediaStatePayload(reason: reason, state: "stopped")) }
@@ -447,9 +452,13 @@ public final class CastSession: @unchecked Sendable {
         }
         #endif
         var msg = try Cast.build(items, o: options, server: server, client: receiver.address, me: ctl.localAddress)
-        guard case var .media(m) = msg, let path = Self.localMedia(items), let convert = Self.convert else {
-            lock.withLock { retry = nil }
-            Self.unconvert?(server, receiver.address)
+        guard case var .media(m) = msg, options.sources.isEmpty, let path = Self.localMedia(items),
+              let convert = Self.convert else {
+            lock.withLock {
+                retries += 1
+                retry = nil
+            }
+            endConversion()
             return try await present(msg)
         }
         let base = m
@@ -461,26 +470,45 @@ public final class CastSession: @unchecked Sendable {
         let src = convert(path, welcomeJSON, nil, server, receiver.address, ctl.localAddress) { [weak self] in
             self?.lock.withLock { self?.retries == number } ?? false
         }
-        if src == nil { Self.unconvert?(server, receiver.address) }
+        // Another cast or show came while this one was converted: it is not sent (nor ends the newer conversion).
+        let current = lock.withLock { () -> Bool in
+            guard retries == number else { return false }
+            retry = Retry(path: path, media: base, server: server, tried: src != nil, number: number)
+            if src != nil { convertedOn = server }
+            return true
+        }
+        guard current else { throw CastError.bad("another cast came first") }
         if let src {
             m.src = [src]
             m.via = "sender"
             msg = .media(m)
-        }
-        lock.withLock {
-            if retries == number { retry = Retry(path: path, media: base, server: server, tried: src != nil, number: number) }
+        } else {
+            endConversion()
         }
         do {
-            return try await present(msg)
+            return try await present(msg, number: number)
         } catch {
             // The receiver said at once that it cannot decode it: the same file once more, converted to fit.
             guard let again = takeRetry(number: number, refused: lock.withLock({ refused }), pos: nil) else { throw error }
-            return try await present(again)
+            return try await present(again, number: number)
         }
     }
 
+    deinit {
+        // A session let go ends its receiver's conversion too.
+        if let server = convertedOn { Self.unconvert?(server, receiver.address) }
+    }
+
+    /// Ends the receiver's conversion, if it has one (outside the lock).
+    private func endConversion() {
+        if let server = lock.withLock({ () -> FileServer? in
+            defer { convertedOn = nil }
+            return convertedOn
+        }) { Self.unconvert?(server, receiver.address) }
+    }
+
     /// The local file among a cast's items that goes as media.
-    static func localMedia(_ items: [String]) -> String? {
+    public static func localMedia(_ items: [String]) -> String? {
         guard let first = items.first(where: { Cast.kind($0) == .media || (Cast.isURL($0) && Cast.kind($0) == .unknown) }),
               !Cast.isURL(first) else { return nil }
         return try? Cast.fileURL(first).path
@@ -508,6 +536,12 @@ public final class CastSession: @unchecked Sendable {
         guard let src = convert(r.path, welcomeJSON, failed, r.server, receiver.address, ctl.localAddress, { [weak self] in
             self?.lock.withLock { self?.retry?.number == number } ?? false
         }) else { return nil }
+        // Still the last after sharing too; else a newer cast's own goes on.
+        guard lock.withLock({ () -> Bool in
+            guard retry?.number == number else { return false }
+            convertedOn = r.server
+            return true
+        }) else { return nil }
         var m = r.media
         m.src = [src]
         m.via = "sender"
@@ -521,12 +555,18 @@ public final class CastSession: @unchecked Sendable {
     /// Sends a `photo`, `media`, `doc` or `open_app` made by the caller (its links already shared), and waits for the
     /// receiver to take it. Returns "media", "photo", "doc" or "app".
     public func show(_ msg: Message) async throws -> String {
-        // Something else shown: a cannot_decode no longer concerns the file cast before.
-        lock.withLock { retry = nil }
+        // Something else shown: a cannot_decode no longer concerns the file cast before, nor its conversion.
+        lock.withLock {
+            retries += 1
+            retry = nil
+        }
+        endConversion()
         return try await present(msg)
     }
 
-    private func present(_ msg: Message) async throws -> String {
+    /// Sends `msg` and waits for its answer; `number` is the media cast it is, whose cannot_decode while playing then
+    /// counts (one coming before it was taken is the media's before).
+    private func present(_ msg: Message, number: Int? = nil) async throws -> String {
         lock.withLock { refused = nil }
         let t = msg.type
         // A new episode is the answer to the receiver's media_go.
@@ -544,12 +584,16 @@ public final class CastSession: @unchecked Sendable {
         }
         if endedWait { onWait?(.shown) }
         await ctl.send(msg)
-        if t == MessageType.media.rawValue { lock.withLock { retry?.sent = true } }
         guard let r = await answer(["media_ready", "photo_ready", "doc_ready", "app_opened"], to: t,
                                    timeout: t == MessageType.media.rawValue ? Self.mediaReadyWait : Self.firstAnswer) else {
             throw CastError.bad("\(receiver.name) did not answer")
         }
         let kind = Self.kind(of: t)
+        var taken = true
+        if case let .error(e) = r, e.code != "screen_not_shown" { taken = false }
+        if let number, taken {
+            lock.withLock { if retry?.number == number { retry?.sent = true } }
+        }
         if case let .error(e) = r, e.code == "screen_not_shown" {
             // Not a failure: the show waits on the TV until someone opens Luch there, or a minute.
             notShown(e.for ?? t)
@@ -647,7 +691,7 @@ public final class CastSession: @unchecked Sendable {
     }
 
     public func close() async {
-        if let server = lock.withLock({ retry?.server }) { Self.unconvert?(server, receiver.address) }
+        endConversion()
         await ctl.bye()
     }
 }

@@ -30,4 +30,4 @@ echo "$FFMPEG-2" > "$out/VERSION"
 rm -rf "$work"
 # SwiftPM keeps what the manifest said, with or without .ffmpeg, in its manifest caches (the shared one and
 # make-app.sh's): drop them, or a package built before keeps its stub.
-rm -rf "$HOME/Library/Caches/org.swift.swiftpm/manifests" .spm-cache/manifests
+rm -rf "$HOME/Library/Caches/org.swift.swiftpm/manifests" "$out/../.spm-cache/manifests"

@@ -327,6 +327,18 @@ public final class TVs {
         }
     }
 
+    /// What a Cast, AirPlay or DLNA TV plays, as a welcome for the conversion's plan; nil for one without a screen or a
+    /// Miracast sink, which take no file.
+    static func welcome(_ d: Device) -> [String: JSONValue]? {
+        guard d.screen else { return nil }
+        switch d.kind {
+        case .cast: return Convert.tvWelcome(way: "cast", model: d.model)
+        case .airplay: return Convert.tvWelcome(way: "airplay", model: d.model)
+        case .dlna: return Convert.tvWelcome(way: "dlna", model: d.model, sink: d.sink)
+        case .luch, .miracast: return nil
+        }
+    }
+
     /// `cast` to a TV without Luch: the same message a Luch receiver would get, played through the TV's own way.
     func cast(row: String, device d: Device, request: [String: Any], files server: FileServer,
               wake: (() throws -> Void)? = nil) throws -> String {
@@ -347,10 +359,25 @@ public final class TVs {
         // Such a TV cannot send a page's headers: a link that needs them goes through this Mac.
         if !o.headers.isEmpty && o.via == nil { o.via = "sender" }
         guard let me = localAddress(for: d.address) else { throw TVError("no way to \(d.address) from here") }
-        let msg = try Cast.build(items, o: o, server: server, client: d.address, me: me)
+        var msg = try Cast.build(items, o: o, server: server, client: d.address, me: me)
+        // A local file the TV cannot play as it is goes converted, planned from what such a TV plays (PROTOCOL.md 4b,
+        // "Cast, AirPlay and DLNA TVs").
+        var converted = false
+        if case var .media(media) = msg, o.sources.isEmpty, let path = CastSession.localMedia(items),
+           let convert = CastSession.convert, let welcome = Self.welcome(d) {
+            if let src = convert(path, welcome, nil, server, d.address, me, { true }) {
+                media.src = [src]
+                media.via = "sender"
+                msg = .media(media)
+                converted = true
+            } else {
+                CastSession.unconvert?(server, d.address)
+            }
+        }
         let kind = msg.type
         var m = try Media(message: msg)
         if kind == "photo" { m.interval = interval }
+        m.fmp4 = converted
         switch d.kind {
         case .dlna: DLNA.prepare(server, m)
         case .cast: CastV2.prepare(server, &m)

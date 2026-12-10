@@ -292,6 +292,10 @@ public enum CastV2 {
         }
         var media: [String: Any] = ["contentId": m.url, "contentUrl": m.url, "contentType": m.mimeOrDefault,
                                     "streamType": m.photo ? "NONE" : "BUFFERED", "metadata": metadata]
+        if m.fmp4 {
+            media["hlsSegmentFormat"] = "fmp4"
+            media["hlsVideoSegmentFormat"] = "fmp4"
+        }
         if !tracks.isEmpty { media["tracks"] = tracks }
         var v: [String: Any] = ["type": "LOAD", "sessionId": session, "media": media, "autoplay": !m.paused,
                                 "currentTime": m.start]

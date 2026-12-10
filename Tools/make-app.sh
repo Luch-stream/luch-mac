@@ -30,8 +30,8 @@ export CLANG_MODULE_CACHE_PATH="$PWD/.mc" SWIFT_MODULECACHE_PATH="$PWD/.mc"
 ./Tools/build-ffmpeg.sh
 swift build --disable-sandbox -c release --cache-path ./.spm-cache --scratch-path ./.build
 # A release that converts nothing (a manifest cached from before .ffmpeg) is no release.
-if ! nm "$BIN" 2>/dev/null | grep -q avformat_open_input; then
-    echo "make-app: $BIN has no FFmpeg (Tools/build-ffmpeg.sh, then swift package purge-cache)" >&2
+if ! nm "$BIN" 2>/dev/null | grep avformat_open_input >/dev/null; then
+    echo "make-app: $BIN has no FFmpeg (Tools/build-ffmpeg.sh, then rm -rf .spm-cache/manifests)" >&2
     exit 1
 fi
 
