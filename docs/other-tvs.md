@@ -158,7 +158,10 @@ The menu's line while it runs: `delay 100 ms (TV n ms) · rtt n ms · resent n �
 
 Ported from luchd's `tv/wfd/` (`LuchTV/Miracast/`). A Mac has no Wi-Fi Direct API, so only sinks that announce
 `_display._tcp` on the home network are found (Windows' "Miracast over infrastructure": many Samsung and LG TVs,
-Microsoft's adapters; most other TVs do Miracast over Wi-Fi Direct only and are not listed).
+Microsoft's adapters; most other TVs do Miracast over Wi-Fi Direct only and are not listed). Not even a search over
+Wi-Fi Direct is possible: CoreWLAN only reads Wi-Fi scan results (a TV's own group would show as a `DIRECT-…` network),
+and there is no public API to search for a P2P device, negotiate a group with it or join one. The parity tests list
+Miracast over Wi-Fi Direct as `not_supported` on the Mac for this reason.
 
 1. MS-MICE: TCP 7250 to the sink, SOURCE_READY with our RTSP port and a friendly name (the Mac's computer name);
    the sink connects back from its own address (other addresses are refused). The TV asks once to allow this Mac.

@@ -107,6 +107,15 @@ sender, how it was checked and the receiver patch.
 | Control | Unix socket + JSON, the stand-in for the Linux sender's D-Bus API |
 | Receiving | DNS-SD announcement as `_luch._tcp`, VideoToolbox decode (H.264, HEVC, AV1 where the chip has it) with honest timing, Opus or raw PCM through a jitter buffer that waits at most 30 ms for the network, stretching the sound over a stall and catching up after, without a click |
 
+Luch between two Apple devices without a shared network (AWDL, Network.framework's `includePeerToPeer`) is not done:
+AWDL carries only IPv6 link-local addresses, and the Mac's Luch path is IPv4 end to end (the DNS-SD browse keeps the
+IPv4 address and its interface, the control channel, the probe and the media are IPv4 sockets pinned with
+`IP_BOUND_IF`, the receiver's TLS listener is IPv4 only). Turning it on for the browse alone would list receivers the
+Mac then cannot reach. It needs IPv6 with scoped link-local addresses through `Discovery`, `Control`, `Probe`,
+`Transport` and the receiver first; the peer-to-peer flag would then go only on the browse and on connections to a
+receiver found on an AWDL interface, so a TV on the LAN keeps its interface. Android, Windows and Linux receivers
+have no AWDL: it would help Mac, iPad and iPhone pairs only.
+
 ## Requirements
 
 - macOS 14 or newer
