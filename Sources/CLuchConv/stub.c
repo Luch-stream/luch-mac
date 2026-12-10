@@ -40,3 +40,4 @@ int luch_conv_vtt(const char *path, const int *index, int n, const volatile int 
 }
 void luch_conv_free(void *p) {}
 void luch_conv_blend_test(int fmt, int trc, int out[4]) { out[0] = out[1] = out[2] = out[3] = 0; }
+size_t luch_conv_struct_size(int which) { return which ? sizeof(LuchConvCfg) : sizeof(LuchProbe); }

@@ -170,7 +170,7 @@ public enum Converter {
         let v: Convert.VideoTrack? = out.vindex < 0 ? nil : Convert.VideoTrack(
             codec: text(out.vcodec), profile: text(out.vprofile), bits: max(8, Int(out.bits)), w: max(0, Int(out.w)),
             h: max(0, Int(out.h)), fps: out.fps, hdr: text(out.hdr))
-        let ns = max(0, min(Int(out.ns), Int(LUCH_MAX_TRACKS)))
+        let ns = max(0, min(Int(out.ns), Int(LUCH_MAX_SUBS)))
         let subs = withUnsafeBytes(of: out.s) { Array($0.bindMemory(to: LuchSub.self).prefix(ns)) }
         let p = Convert.Probe(container: text(out.container), dur: out.dur, v: v,
                               a: tracks.map { Convert.SoundTrack(codec: text($0.codec), ch: max(0, Int($0.ch))) },
