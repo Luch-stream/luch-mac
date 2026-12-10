@@ -39,15 +39,25 @@ final class ShowControlTests: XCTestCase {
     /// Not paired: the plain port, never the TLS one (where the TV would ask for pairing).
     func testAnUnpairedTVIsAskedOnThePlainPort() throws {
         let tls = try FakeTLSReceiver(dir: try tempDir())
-        let plain = try FakeLevelsTV(welcome: ["t": "welcome", "v": 0, "id": "tv-1", "show": ["kind": "busy"]])
+        // A receiver that tells all on its plain port is not taken at its word: busy, no title, sender or buttons.
+        let plain = try FakeLevelsTV(welcome: ["t": "welcome", "v": 0, "id": "tv-1", "show": film,
+                                               "volume": ["level": 35, "muted": false]])
         defer { plain.close() }
         let connector = Connector(dir: try tempDir(), certificate: { try SenderCertificate.load(dir: tempDir()) })
         let r = Receiver(id: "tv-1", name: "Living room TV", model: "", address: "127.0.0.1", interfaceName: "lo0",
                          interfaceIndex: 0, port: plain.port, service: "", tlsPort: tls.port)
         let w = try XCTUnwrap(try runBlocking { await connector.queryWelcome(r, timeout: 1.5) })
-        XCTAssertEqual((w["show"] as? [String: Any])?["kind"] as? String, "busy")
+        XCTAssertEqual(w["show"] as? NSDictionary, ["kind": "busy"] as NSDictionary)
+        XCTAssertEqual((w["volume"] as? [String: Any])?["level"] as? Int, 35)
+        var show = TVShowing()
+        show.apply(welcome: w)
+        XCTAssertEqual(show.text(ownID: "me"), "▶ busy")
+        XCTAssertTrue(show.buttons.isEmpty)
         XCTAssertEqual(plain.heard.first?["probe"] as? Bool, true)
         XCTAssertTrue(tls.messages.isEmpty)
+        XCTAssertEqual(Connector.plainShow(["t": "welcome"]) as NSDictionary, ["t": "welcome"] as NSDictionary)
+        XCTAssertEqual(Connector.plainShow(["show": ["kind": "none"]])["show"] as? NSDictionary,
+                       ["kind": "none"] as NSDictionary)
     }
 
     /// TLS failing (here nothing listens on its port) falls back to the plain probe in the time left.

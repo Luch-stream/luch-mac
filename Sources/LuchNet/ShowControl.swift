@@ -13,8 +13,8 @@ extension Connector {
 
     /// The welcome of the short query of `r` (PROTOCOL.md 4e), in `timeout` all told: the probe hello over TLS with
     /// the pin when this Mac is paired with it and it offers TLS, else, or when that fails (no answer, another
-    /// certificate), on the plain port in the time left (whose welcome tells only busy or none). Nil when it did not
-    /// answer.
+    /// certificate), on the plain port in the time left (whose show is taken as busy or none at most, `plainShow`).
+    /// Nil when it did not answer.
     public func queryWelcome(_ r: Receiver, timeout: TimeInterval) async -> [String: Any]? {
         let start = Date()
         if r.tlsPort > 0, let pinned = Pins.fingerprint(r.id, dir: dir), let cert = try? certificate(),
@@ -31,9 +31,20 @@ extension Connector {
                 let ifindex = r.interfaceIndex != 0 ? r.interfaceIndex : interfaceFor(ip)?.index ?? 0
                 let w = probe(ip, r.port, ifindex: ifindex, me: ProbeIdentity(id: me.id, name: me.name),
                               connectTimeout: left, welcomeTimeout: left, within: left)
-                done.resume(returning: w?["t"] as? String == "welcome" ? w : nil)
+                done.resume(returning: w?["t"] as? String == "welcome" ? w.map(Self.plainShow) : nil)
             }
         }
+    }
+
+    /// A plain port's welcome as the query takes it (PROTOCOL.md 4o): its show says only busy or none, to a Mac not
+    /// paired with the TV or paired but heard only there, whatever the receiver said: no title, sender or buttons
+    /// from it. Its levels stay.
+    public static func plainShow(_ w: [String: Any]) -> [String: Any] {
+        guard let s = w["show"] else { return w }
+        var out = w
+        let kind = (s as? [String: Any])?["kind"] as? String ?? "none"
+        out["show"] = ["kind": kind == "none" ? "none" : "busy"]
+        return out
     }
 
     /// The probe over TLS with the pin, given up after exactly `budget` seconds (TLS's own timeouts are longer and

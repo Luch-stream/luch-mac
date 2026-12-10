@@ -1177,7 +1177,7 @@
   }
  },
  "query": {
-  "about": "The end to end: a fake Luch receiver whose welcome carries this show. The sender asks it with its own short query (as its menu does), says the line it shows, presses the button labelled press with its own control code, which sends on a connection of its own: hello (not a probe) with want [control], the media_cmd, bye. sent: what the fake must have got. Twice: show/query and show/control on the fake's plain port, the sender not paired with it; show/tls/query and show/tls/control with the sender paired: the fake also listens on TLS with a certificate of its own and lets in only the sender's (the runner makes both and puts the sender's where the platform keeps it), the driver pins the fake's fingerprint where its platform keeps pins, and the plain port says only busy, so only the TLS query sees the show. Both the query and the button must come over TLS with the sender's certificate.",
+  "about": "The end to end: a fake Luch receiver whose welcome carries this show. The sender asks it with its own short query (as its menu does), says the line it shows, and presses the button labelled press with its own control code, which sends on a connection of its own: hello (not a probe) with want [control], the media_cmd, bye. sent: what the fake must have got. Twice. show/unpaired: the sender is not paired with the fake, and the fake's plain port tells the whole show (as no receiver should): the sender takes a plain port's show as busy at most (text_unpaired), offers no button and sends nothing. show/paired/query and show/paired/control: the sender is paired, the fake also listens on TLS with a certificate of its own and lets in only the sender's (the runner makes both and puts the sender's where the platform keeps it), the driver pins the fake's fingerprint where its platform keeps pins, and the plain port says only busy; the query and the button must both come over TLS with the sender's certificate, and the query sees the whole show (text).",
   "welcome": {
    "t": "welcome",
    "v": 1,
@@ -1216,6 +1216,7 @@
    "t": "media_cmd",
    "do": "skip",
    "by": 10
-  }
+  },
+  "text_unpaired": "▶ busy"
  }
 }
