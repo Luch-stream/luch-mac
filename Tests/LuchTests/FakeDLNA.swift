@@ -70,6 +70,10 @@ final class FakeAV {
     /// Every action asked, in order.
     var actions: [String] = []
     var fetches: [Fetch] = []
+    /// GetProtocolInfo's Sink: what it says it plays.
+    var sink = FakeAV.tvSink
+    static let tvSink = "http-get:*:video/mp4:*,http-get:*:image/jpeg:*,http-get:*:audio/mpeg:*,"
+        + "http-get:*:audio/L16;rate=48000;channels=2:DLNA.ORG_PN=LPCM"
 
     init(dur: Double) {
         self.dur = dur
@@ -198,6 +202,8 @@ final class FakeRenderer {
         case ("GET", "/dmr.xml"): return TestResponse(status: 200, headers: xml, body: Data(desc.utf8))
         case ("POST", "/upnp/control/AVTransport1"): return soap(r, service: avt)
         case ("POST", "/upnp/control/RenderingControl1"): return soap(r, service: rcs)
+        case ("POST", "/upnp/control/ConnectionManager1"):
+            return soap(r, service: "urn:schemas-upnp-org:service:ConnectionManager:1")
         default: return TestResponse(status: 404)
         }
     }
@@ -220,6 +226,7 @@ final class FakeRenderer {
         case "GetVolume", "GetMute": return ["InstanceID", "Channel"]
         case "SetVolume": return ["InstanceID", "Channel", "DesiredVolume"]
         case "SetMute": return ["InstanceID", "Channel", "DesiredMute"]
+        case "GetProtocolInfo": return []
         default: return nil
         }
     }
@@ -244,7 +251,7 @@ final class FakeRenderer {
             at = i.lowerBound
             args[name] = XML.text(String(inner[at...]), name) ?? ""
         }
-        guard args["InstanceID"] == "0" else { return fault((718, "Invalid InstanceID")) }
+        guard want.isEmpty || args["InstanceID"] == "0" else { return fault((718, "Invalid InstanceID")) }
         switch act(action, args) {
         case .failure(let f): return fault((f.code, f.what))
         case .success(let out):
@@ -263,6 +270,7 @@ final class FakeRenderer {
 
     private func act(_ action: String, _ args: [String: String]) -> Result<[(String, String)], UPnPFault> {
         with { $0.actions.append(action) }
+        if action == "GetProtocolInfo" { return .success([("Source", ""), ("Sink", with { $0.sink })]) }
         if action == "SetAVTransportURI" {
             let uri = args["CurrentURI"]!, meta = args["CurrentURIMetaData"]!
             guard let mime = XML.attr(meta, "res", "protocolInfo")?.split(separator: ":", omittingEmptySubsequences: false)

@@ -120,7 +120,7 @@ public final class CastMirror: MirrorLink, @unchecked Sendable {
         if !want.codecs.isEmpty && v == nil {
             throw TVError("the TV took none of the pictures offered (\(want.codecs.joined(separator: ", ")))")
         }
-        if want.codecs.isEmpty && a == nil { throw TVError("the TV did not take the sound (Opus or AAC)") }
+        if want.codecs.isEmpty && a == nil { throw TVError("the TV did not take the sound (Opus or AAC)", code: "NO_SOUND") }
         let size = fitPicture(want.width, want.height, into: answer.maxSize)
         let kbps = answer.maxBps.map { min(want.kbps, $0 / 1000) } ?? want.kbps
         // At least 1 ms whatever the TV said: a sender's delay goes into unsigned times.

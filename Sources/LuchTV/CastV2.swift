@@ -243,6 +243,31 @@ public enum CastV2 {
         }
     }
 
+    /// Sets (or reads, with a step of 0) the volume of `d` itself, nothing playing for us: a speaker or a speaker group
+    /// playing this Mac's sound through Cast Streaming or a live stream.
+    public static func setVolume(_ d: Device, _ v: VolumePayload) throws -> VolumePayload {
+        let ch: Channel
+        do {
+            ch = try Channel(host: d.address, port: d.port)
+        } catch {
+            throw TVError("\(d.name) (\(d.address):\(d.port)): \(error.localizedDescription)")
+        }
+        defer { ch.stream.close() }
+        let gone = TVError("the Chromecast went away")
+        guard ch.send(platform, nsConnection, ["type": "CONNECT"]),
+              let id = ch.request(platform, nsReceiver, ["type": "GET_STATUS"]) else { throw gone }
+        var status = try ch.answer(id, within: 5)
+        let p = Player(ch: ch, transport: "", appSession: "",
+                       volume: (status["status"] as? [String: Any])?["volume"] as? [String: Any] ?? [:],
+                       session: TVSession(device: d, onState: nil))
+        if v.level != nil || (v.step ?? 0) != 0 || v.muted != nil {
+            guard let set = ch.request(platform, nsReceiver, p.volumeRequest(v)) else { throw gone }
+            status = try ch.answer(set, within: 5)
+            p.volume = (status["status"] as? [String: Any])?["volume"] as? [String: Any] ?? p.volume
+        }
+        return p.volumeNow
+    }
+
     // MARK: - playing
 
     /// What has to be done first for a Chromecast: its page reads only WebVTT, so SubRip files are served as such, and
@@ -272,6 +297,14 @@ public enum CastV2 {
                                 "currentTime": m.start]
         if !m.subs.isEmpty { v["activeTrackIds"] = [1] }
         return v
+    }
+
+    /// The LOAD of a live stream of this Mac's sound (LiveSound): LIVE, music metadata, played at once.
+    public static func loadLive(_ m: Media, session: String) -> [String: Any] {
+        let media: [String: Any] = ["contentId": m.url, "contentUrl": m.url, "contentType": m.mimeOrDefault,
+                                    "streamType": "LIVE",
+                                    "metadata": ["metadataType": 3, "title": m.title.isEmpty ? "Luch" : m.title]]
+        return ["type": "LOAD", "sessionId": session, "media": media, "autoplay": true]
     }
 
     /// App `app` in a RECEIVER_STATUS: its (sessionId, transportId).
@@ -317,7 +350,8 @@ public enum CastV2 {
                 let v = try ch.message(within: until - now())
                 switch v["type"] as? String {
                 case "LAUNCH_ERROR" where (v["requestId"] as? NSNumber)?.intValue == launch:
-                    throw TVError("the Chromecast could not start its player: \(v["reason"] as? String ?? "?")")
+                    throw TVError("the Chromecast could not start its player: \(v["reason"] as? String ?? "?")",
+                                  code: v["reason"] as? String ?? "LAUNCH_ERROR")
                 case "RECEIVER_STATUS":
                     guard let (s, t) = Self.app(app, in: v) else { continue }
                     guard ch.send(t, nsConnection, ["type": "CONNECT"]) else { throw gone }
@@ -334,28 +368,51 @@ public enum CastV2 {
 
     /// Launches the Default Media Receiver on `d` and loads `m`; returns once it plays or buffers.
     static func play(_ d: Device, _ m: Media, onState: StateSink?) throws -> TVSession {
+        try play(d, onState: onState) { load(m, session: $0) }
+    }
+
+    /// Launches the Default Media Receiver on `d` and has it play the live stream `m` (a speaker group, a speaker
+    /// without the audio mirroring app).
+    public static func playLive(_ d: Device, _ m: Media, onState: StateSink?) throws -> TVSession {
+        // A speaker that did not take it (or a stream that ended while it loaded) goes back to what it was.
+        try play(d, onState: onState, stopOnFail: true) { loadLive(m, session: $0) }
+    }
+
+    static func play(_ d: Device, onState: StateSink?, stopOnFail: Bool = false,
+                     body: (String) -> [String: Any]) throws -> TVSession {
         let l = try launch(d, app: defaultMediaReceiver)
         let ch = l.ch
         do {
-            guard let id = ch.request(l.transport, nsMedia, load(m, session: l.appSession)) else {
+            guard let id = ch.request(l.transport, nsMedia, body(l.appSession)) else {
                 throw TVError("the Chromecast went away")
             }
             let first = try ch.answer(id, within: 30)
             guard first["type"] as? String == "MEDIA_STATUS" else {
-                throw TVError("the Chromecast could not play it: \(first["reason"] as? String ?? first["type"] as? String ?? "?")")
+                throw TVError("the Chromecast could not play it: \(first["reason"] as? String ?? first["type"] as? String ?? "?")",
+                              code: first["type"] as? String)
             }
             let s = TVSession(device: d, onState: onState)
             let p = Player(ch: ch, transport: l.transport, appSession: l.appSession, volume: l.volume, session: s)
             s.noteVolume(p.volumeNow)
             if let why = p.status(first) {
-                // Over before it began (a picture shown and done, an error): the session ends with this.
+                // Over before it began (a picture shown and done, an error): the session ends with this. A live
+                // stream that did not play leaves no receiver app behind.
                 s.finish(why)
+                // Another sender's media took the receiver: its STOP would end theirs.
+                if stopOnFail, why != "replaced", let id = ch.request(platform, nsReceiver, ["type": "STOP", "sessionId": l.appSession]) {
+                    _ = try? ch.answer(id, within: 2)
+                }
                 ch.stream.close()
             } else {
                 Thread.detachNewThread { p.run() }
             }
             return s
         } catch {
+            // A LOAD cancelled by another sender's is theirs now: no STOP.
+            if stopOnFail, (error as? TVError)?.code != "LOAD_CANCELLED",
+               let id = ch.request(platform, nsReceiver, ["type": "STOP", "sessionId": l.appSession]) {
+                _ = try? ch.answer(id, within: 2)
+            }
             ch.stream.close()
             throw error
         }

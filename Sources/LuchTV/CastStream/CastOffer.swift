@@ -109,7 +109,9 @@ public enum CastOffer {
         guard v["result"] as? String == "ok" else {
             let e = v["error"]
             let why = (e as? [String: Any])?["description"] as? String ?? e as? String ?? "no reason given"
-            return .failure(TVError("the TV refused the stream: \(why)"))
+            // "No supported streams": it takes none of what was offered (for sound alone: the fallback's code).
+            return .failure(TVError("the TV refused the stream: \(why)",
+                                    code: why.lowercased().contains("no supported stream") ? "NO_SOUND" : "REFUSED"))
         }
         let a = v["answer"] as? [String: Any] ?? [:]
         guard let port = int(a["udpPort"]), (1..<65536).contains(port) else {

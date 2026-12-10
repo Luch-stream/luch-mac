@@ -340,15 +340,18 @@ public struct Play: Codable, Sendable, Equatable {
     public var extra: [String: JSONValue] = [:]
     public var v: Int?
     public var video: [String: PlayCodec]?
-    public init(v: Int? = nil, video: [String: PlayCodec]? = nil) {
+    public var audio: [String: PlaySound]?
+    public init(v: Int? = nil, video: [String: PlayCodec]? = nil, audio: [String: PlaySound]? = nil) {
         self.v = v
         self.video = video
+        self.audio = audio
     }
-    private static let known: Set<String> = ["v", "video"]
+    private static let known: Set<String> = ["v", "video", "audio"]
     public var dictionary: [String: JSONValue] {
         var d = extra
         if let v = v { d["v"] = .int(v) }
         if let v = video { d["video"] = .object(v.mapValues { .object($0.dictionary) }) }
+        if let v = audio { d["audio"] = .object(v.mapValues { .object($0.dictionary) }) }
         return d
     }
     public init(from decoder: Decoder) throws {
@@ -357,6 +360,7 @@ public struct Play: Codable, Sendable, Equatable {
         extra = [:]
         self.v = d["v"]?.decode(Int.self).flatMap { $0 == 1 ? $0 : nil }
         self.video = d["video"]?.object?.compactMapValues { $0.decode(PlayCodec.self) }.filter { $0.key.range(of: "^video/[a-z0-9.+-]+$", options: .regularExpression) != nil }
+        self.audio = d["audio"]?.object?.compactMapValues { $0.decode(PlaySound.self) }.filter { $0.key.range(of: "^audio/[a-z0-9.+-]+$", options: .regularExpression) != nil }
     }
     public func encode(to encoder: Encoder) throws {
         var c = encoder.singleValueContainer()
@@ -468,6 +472,34 @@ public struct PlayDecoder: Codable, Sendable, Equatable {
         self.fps = d["fps"]?.object?.compactMapValues { $0.decode(Int.self) }.filter { ["2160", "1440", "1080", "720", "480"].contains($0.key) && [0, 24, 25, 30, 50, 60].contains($0.value) }
         guard self.decoder != nil, self.hw != nil, self.max != nil, self.max_fps != nil, self.fps != nil else {
             throw DecodingError.dataCorrupted(.init(codingPath: c.codingPath, debugDescription: "PlayDecoder without one of its required fields"))
+        }
+    }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(dictionary)
+    }
+}
+
+/// A nested structure of the protocol (protocol/schema): `PlaySound`.
+public struct PlaySound: Codable, Sendable, Equatable {
+    public var extra: [String: JSONValue] = [:]
+    public var `by`: String?
+    public init(`by`: String? = nil) {
+        self.`by` = `by`
+    }
+    private static let known: Set<String> = ["by"]
+    public var dictionary: [String: JSONValue] {
+        var d = extra
+        if let v = `by` { d["by"] = .string(v) }
+        return d
+    }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        let d = try c.decode([String: JSONValue].self)
+        extra = [:]
+        self.`by` = d["by"]?.decode(String.self).flatMap { ["decoder", "ext", "passthrough"].contains($0) ? $0 : nil }
+        guard self.`by` != nil else {
+            throw DecodingError.dataCorrupted(.init(codingPath: c.codingPath, debugDescription: "PlaySound without one of its required fields"))
         }
     }
     public func encode(to encoder: Encoder) throws {

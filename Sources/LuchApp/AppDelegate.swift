@@ -222,6 +222,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         setUpPresenting { [weak self] id in self?.currentReceiverID == id ? self?.engine : nil }
         wireTogether()
         caster.tvs.onChange = { [weak self] in DispatchQueue.main.async { self?.refreshReceivers() } }
+        tvMirroring.files = { [caster] in try caster.files() }
+        tvMirroring.soundRow = { [caster] row, yes in caster.tvs.playsSound(row, yes) }
         // Other TVs (DLNA, Chromecast, AirPlay screens) are real ones: not for a test instance.
         if !Home.isolated {
             caster.tvs.browse(AirPlayDNS.browser())
@@ -343,6 +345,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                  "mirroring": (engine != nil && currentReceiverID == receiver.id) || tvMirroring.row == receiver.id,
                  "media_types": caster.mediaTypes(receiver.id) ?? finding.finder.cachedWelcome(receiver.id)?["media_types"] ?? NSNull(),
                  "levels": levels.known[receiver.id]?.dictionary ?? [:], "show": levels.showText(receiver.id)]
+                    .merging(speakerFields(receiver)) { a, _ in a }
             }]
         case "levels":
             // The TVs' volume and battery as known now, every TV listed ({} when nothing is known); with "refresh",
@@ -501,7 +504,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
             menu.addItem(.label("Open Luch on the TV: it shows up here"))
             menu.addItem(finding.searchHarderItem())
         }
+        var speakersShown = false
         for receiver in receivers {
+            if !speakersShown, caster.isSpeakerRow(receiver.id, luch: receivers) {
+                speakersShown = true
+                menu.addItem(.label("Speakers"))
+            }
             let item = NSMenuItem(title: receiver.name, action: nil, keyEquivalent: "")
             // The menu follows the way in use: a Luch receiver's, or a TV's without Luch when that way is taken.
             let way = wayRow(receiver)
