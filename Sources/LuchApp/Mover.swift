@@ -33,8 +33,11 @@ enum MoveStart: Equatable {
     case waits
     /// It shows already (a mirror whose session is up).
     case shows
-    /// Refused, in words.
+    /// Refused before the new TV took the request (the request itself refused, or the TV not reached), in words:
+    /// nothing of the move plays there, so it is not stopped (spec/move.json).
     case refused(String)
+    /// Taken, then failed there (a session that failed on it), in words: it is stopped.
+    case failed(String)
     /// Taken, then not started within the time.
     case late
 }
@@ -121,7 +124,10 @@ final class Move: @unchecked Sendable {
                 if steps.oldIsGone() { todo += h.oldGone() }
                 switch started {
                 case .shows: todo += h.newState("playing")
-                case let .refused(why): todo += h.failed(why)
+                // The same words, but no stop for a start never taken: it would end what the TV shows for
+                // someone else (or our own other show there).
+                case let .refused(why): todo += h.failed(why).filter { $0 != .stopNew }
+                case let .failed(why): todo += h.failed(why)
                 case .late: todo += h.timedOut()
                 case .waits:
                     // The time counts from when the new TV took the request, not from the ask.
@@ -365,7 +371,7 @@ final class MirrorMove: MoveSteps, @unchecked Sendable {
 
     func startNew() -> MoveStart {
         if let why = hooks.probe() { return .refused(why) }
-        // The time counts from the probe's yes: the new TV took it.
+        // The time counts from the probe's yes: the new TV took it, so a failure from here on stops it.
         let started = DispatchSemaphore(value: 0)
         let why = Handoff<String>()
         hooks.start { w in
@@ -373,7 +379,7 @@ final class MirrorMove: MoveSteps, @unchecked Sendable {
             started.signal()
         }
         guard started.wait(timeout: .now() + within) == .success else { return .late }
-        return why.value.map { .refused($0) } ?? .shows
+        return why.value.map { .failed($0) } ?? .shows
     }
 
     func oldIsGone() -> Bool { hooks.oldGone() }
