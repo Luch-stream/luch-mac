@@ -491,7 +491,7 @@ public final class CastSession: @unchecked Sendable {
         if let src {
             m.src = [src]
             m.via = "sender"
-            Convert.startedLater(&m, took: Date().timeIntervalSince(began))
+            if options.moved { Convert.startedLater(&m, took: Date().timeIntervalSince(began)) }
             msg = .media(m)
         } else {
             endConversion()

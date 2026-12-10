@@ -373,7 +373,7 @@ public final class TVs {
            let src = convert(path, welcome, nil, server, d.address, me, { true }) {
             media.src = [src]
             media.via = "sender"
-            Convert.startedLater(&media, took: Date().timeIntervalSince(began))
+            if o.moved { Convert.startedLater(&media, took: Date().timeIntervalSince(began)) }
             msg = .media(media)
             converted = src.url
         }
@@ -384,7 +384,10 @@ public final class TVs {
         if kind == "photo" { m.interval = interval }
         m.fmp4 = converted != nil
         // A DLNA TV is told the playlist under the name its sink gave HLS (x-mpegurl or Apple's).
-        if converted != nil, d.kind == .dlna, let name = DLNA.hlsName(d.sink) { m.mime = name }
+        if converted != nil, d.kind == .dlna,
+           let name = DLNA.hlsName(d.sink, video: !(CastSession.localMedia(items).map { Cast.mime($0).hasPrefix("audio/") } ?? false)) {
+            m.mime = name
+        }
         switch d.kind {
         case .dlna: DLNA.prepare(server, m)
         case .cast: CastV2.prepare(server, &m)

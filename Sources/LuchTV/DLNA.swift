@@ -90,14 +90,16 @@ public enum DLNA {
         return "srt"
     }
 
-    /// How a DLNA sink names HLS among its `http-get` entries: Apple's name or one of the x-mpegurl ones, in its
-    /// own spelling folded to lower case. luchd's tv::dlna::hls_name.
-    public static func hlsName(_ sink: [String]) -> String? {
-        sink.lazy.compactMap { e -> String? in
+    /// How a DLNA sink names HLS among its `http-get` entries, in its own spelling folded to lower case: Apple's name
+    /// first, then application/x-mpegurl, then any other x-mpegurl; an audio/ one only for a playlist without a
+    /// picture (`video` false), since a TV takes an audio/ item for music. luchd's tv::dlna::hls_name.
+    public static func hlsName(_ sink: [String], video: Bool) -> String? {
+        let names = sink.compactMap { e -> String? in
             let f = e.split(separator: ":", omittingEmptySubsequences: false)
             guard f.count > 2, f[0] == "http-get" else { return nil }
             return f[2].lowercased()
-        }.first { $0.hasSuffix("mpegurl") }
+        }.filter { $0.hasSuffix("mpegurl") && !(video && $0.hasPrefix("audio/")) }
+        return ["application/vnd.apple.mpegurl", "application/x-mpegurl"].first { names.contains($0) } ?? names.first
     }
 
     /// What the file server has to add for a DLNA TV: Samsung asks the video's response for `CaptionInfo.sec`, the

@@ -342,20 +342,20 @@ public enum Convert {
     }
 
     /// The RFC 6381 names of the tracks in an fMP4 init piece, in its order (`avc1.64001F`, `hvc1.2.4.L153.B0`,
-    /// `av01.0.08M.10`, `mp4a.40.2`, `ac-3`, `ec-3`, `opus`, `flac`, `alac`): a master playlist's CODECS, which a Cast
-    /// receiver reads (PROTOCOL.md 4b). A track of another kind, or a box that does not parse, is left out.
-    /// luch-proto's convert::init_codecs.
+    /// `av01.0.08M.10`, `vp09.00.31.08`, `mp4a.40.2`, `ac-3`, `ec-3`, `Opus`, `fLaC`, `alac`): a master playlist's
+    /// CODECS, which a Cast receiver reads (PROTOCOL.md 4b). None at all when a track cannot be named (an entry of
+    /// another kind, a box that does not parse): a CODECS without one of its tracks would tell the receiver the variant
+    /// has no picture, or no sound. luch-proto's convert::init_codecs.
     public static func initCodecs(_ initPiece: Data) -> [String] {
         var out: [String] = []
-        walk([UInt8](initPiece), &out)
-        return out
+        return walk([UInt8](initPiece)[...], &out) ? out : []
     }
 
     /// The boxes in `d`, as (type, body).
     private static func boxes(_ d: ArraySlice<UInt8>) -> [(String, ArraySlice<UInt8>)] {
         var out: [(String, ArraySlice<UInt8>)] = []
         var i = d.startIndex
-        while i + 8 <= d.endIndex {
+        while d.endIndex - i >= 8 {
             var size = Int(d[i]) << 24 | Int(d[i + 1]) << 16 | Int(d[i + 2]) << 8 | Int(d[i + 3])
             let kind = String(decoding: d[(i + 4)..<(i + 8)], as: UTF8.self)
             var head = 8
@@ -363,30 +363,35 @@ public enum Convert {
                 size = d.endIndex - i
             } else if size == 1 {
                 guard i + 16 <= d.endIndex else { break }
-                size = d[(i + 8)..<(i + 16)].reduce(0) { $0 << 8 | Int($1) }
+                let big = d[(i + 8)..<(i + 16)].reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
+                guard big <= UInt64(d.endIndex - i) else { break }
+                size = Int(big)
                 head = 16
             }
-            guard size >= head, i + size <= d.endIndex else { break }
+            guard size >= head, size <= d.endIndex - i else { break }
             out.append((kind, d[(i + head)..<(i + size)]))
             i += size
         }
         return out
     }
 
-    private static func walk(_ d: [UInt8], _ out: inout [String]) { walk(d[...], &out) }
-
-    private static func walk(_ d: ArraySlice<UInt8>, _ out: inout [String]) {
+    /// The tracks' names into `out`; false when one cannot be named.
+    private static func walk(_ d: ArraySlice<UInt8>, _ out: inout [String]) -> Bool {
         for (kind, body) in boxes(d) {
             switch kind {
-            case "moov", "trak", "mdia", "minf", "stbl": walk(body, &out)
+            case "moov", "trak", "mdia", "minf", "stbl":
+                if !walk(body, &out) { return false }
             // Its version and flags, its count, then the sample entries.
-            case "stsd" where body.count > 8:
+            case "stsd":
+                guard body.count >= 8 else { return false }
                 for (entry, e) in boxes(body.dropFirst(8)) {
-                    if let c = entryCodec(entry, e) { out.append(c) }
+                    guard let c = entryCodec(entry, e) else { return false }
+                    out.append(c)
                 }
             default: break
             }
         }
+        return true
     }
 
     /// A sample entry's name, from its configuration box where the name carries the profile and level.
@@ -420,14 +425,21 @@ public enum Convert {
             let depth = b2 & 0x40 != 0 ? (b2 & 0x20 != 0 ? 12 : 10) : 8
             let tier = b2 & 0x80 != 0 ? "H" : "M"
             return String(format: "av01.%d.%02d%@.%02d", Int(b1 >> 5), Int(b1 & 0x1f), tier, depth)
+        case "vp09":
+            // A FullBox: version and flags, then profile, level, and the bit depth in the next byte's top 4 bits.
+            guard let c = child(78, "vpcC"), c.count > 6 else { return nil }
+            return String(format: "vp09.%02d.%02d.%02d", Int(c[4]), Int(c[5]), Int(c[6] >> 4))
         case "mp4a":
             // Version and flags, then the descriptors: the decoder config (4) has the object type, its specific info
             // (5) the audio object type in its first 5 bits.
             guard let esds = child(28, "esds"), esds.count > 4, let (oti, aot) = esdsTypes(esds[4...]) else { return nil }
             let o = String(oti, radix: 16, uppercase: true)
-            return aot.map { "mp4a.\(o).\($0)" } ?? "mp4a.\(o)"
+            // The audio object type is said for MPEG-4 audio (0x40) only.
+            if let a = aot, oti == 0x40 { return "mp4a.\(o).\(a)" }
+            return "mp4a.\(o)"
+        // By their sample entries' codes, as RFC 6381 and HLS name them.
         case "ac-3", "ec-3", "Opus", "fLaC", "alac":
-            return kind.lowercased()
+            return kind
         default:
             return nil
         }
@@ -463,19 +475,28 @@ public enum Convert {
         guard i < es.endIndex, let (t, dc) = desc(es[i...]), t == 4, let oti = dc.first else { return nil }
         // The object type, stream type, buffer size, max and average rates: 13 bytes, then the specific info.
         var aot: UInt8?
-        if dc.count > 13, let (t5, dsi) = desc(dc.dropFirst(13)), t5 == 5, let b = dsi.first { aot = b >> 3 }
+        if dc.count > 13, let (t5, dsi) = desc(dc.dropFirst(13)), t5 == 5, let b = dsi.first {
+            // 5 bits; 31 says 32 more than the 6 bits after them (xHE-AAC: 42).
+            if b >> 3 == 31 {
+                guard dsi.count > 1 else { return nil }
+                aot = 32 + ((b & 0x07) << 3 | dsi[dsi.startIndex + 1] >> 5)
+            } else {
+                aot = b >> 3
+            }
+        }
         return (oti, aot)
     }
 
-    /// A master playlist of one variant, `media` (the media playlist's name, relative), with its CODECS, its
     /// A moved show's `start` (where the old TV was when it was asked) moved on by `took` seconds, the time its
     /// conversion took to open: the old TV played on meanwhile. Not when it was paused, nor when it starts from the
-    /// beginning (luchd's started_later).
+    /// beginning; to the millisecond (PROTOCOL.md 4p). Only for a moved show (CastOptions.moved). luchd's
+    /// started_later.
     public static func startedLater(_ m: inout MediaPayload, took: Double) {
         guard m.paused != true, let at = m.start, at > 0 else { return }
-        m.start = at + took * (m.rate ?? 1)
+        m.start = ((at + took * (m.rate ?? 1)) * 1000).rounded() / 1000
     }
 
+    /// A master playlist of one variant, `media` (the media playlist's name, relative), with its CODECS, its
     /// BANDWIDTH in bits a second and its RESOLUTION when it has a picture. luch-proto's convert::master_playlist.
     public static func masterPlaylist(media: String, codecs: [String], bandwidth: Int, size: (Int, Int)?) -> String {
         var inf = "BANDWIDTH=\(bandwidth)"

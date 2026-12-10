@@ -445,9 +445,14 @@ final class TVConvertTests: XCTestCase {
 
     /// A converted playlist goes to a DLNA TV under its sink's own name for HLS, without byte seeks (PROTOCOL.md 4b).
     func testADlnaTvIsToldTheConvertedPlaylistItsOwnWay() {
-        XCTAssertEqual(DLNA.hlsName(["http-get:*:video/mp4:*", "http-get:*:application/x-mpegURL:*"]),
+        XCTAssertEqual(DLNA.hlsName(["http-get:*:video/mp4:*", "http-get:*:application/x-mpegURL:*"], video: true),
                        "application/x-mpegurl")
-        XCTAssertNil(DLNA.hlsName(["rtsp-rtp-udp:*:application/x-mpegurl:*"]))
+        XCTAssertNil(DLNA.hlsName(["rtsp-rtp-udp:*:application/x-mpegurl:*"], video: true))
+        // An audio/ name listed first is passed over for a video (a TV would take it for music), kept for sound.
+        XCTAssertEqual(DLNA.hlsName(["http-get:*:audio/x-mpegurl:*", "http-get:*:application/x-mpegurl:*"], video: true),
+                       "application/x-mpegurl")
+        XCTAssertNil(DLNA.hlsName(["http-get:*:audio/mpegurl:*"], video: true))
+        XCTAssertEqual(DLNA.hlsName(["http-get:*:audio/mpegurl:*"], video: false), "audio/mpegurl")
         var m = Media()
         m.url = "http://192.168.1.20:47810/t/index.m3u8"
         m.mime = "application/x-mpegurl"
@@ -464,12 +469,29 @@ final class TVConvertTests: XCTestCase {
     }
 }
 
+final class InitCodecsTests: XCTestCase {
+    /// VP9 by its vpcC; Opus and FLAC by their entries' own codes; xHE-AAC's escaped audio object type; and a track
+    /// that cannot be named names none at all (as luch-proto's every_track_is_named_or_none_is; spec/codecs.json).
+    func testEveryTrackIsNamedOrNoneIs() {
+        func codecs(_ b64: String) -> [String] { Convert.initCodecs(Data(base64Encoded: b64)!) }
+        XCTAssertEqual(codecs("AAAAEGZ0eXBpc282AAAAAAAAAPVtb292AAAAZ3RyYWsAAABfbWRpYQAAAFdtaW5mAAAAT3N0YmwAAABHc3RzZAAAAAAAAAABAAAAN09wdXMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE2RPcHMAAAAAAAAAAAAAAAAAAIZ0cmFrAAAAfm1kaWEAAAB2bWluZgAAAG5zdGJsAAAAZnN0c2QAAAAAAAAAAQAAAFZmTGFDAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADJkZkxhAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"), ["Opus", "fLaC"])
+        XCTAssertEqual(codecs("AAAAEGZ0eXBpc282AAAAAAAAAQltb292AAAAmnRyYWsAAACSbWRpYQAAAIptaW5mAAAAgnN0YmwAAAB6c3RzZAAAAAAAAAABAAAAanZwMDkAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAUdnBjQwEAAAAAH4IBAQEAAAAAAGd0cmFrAAAAX21kaWEAAABXbWluZgAAAE9zdGJsAAAAR3N0c2QAAAAAAAAAAQAAADdPcHVzAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABNkT3BzAAAAAAAAAAAAAAA="), ["vp09.00.31.08", "Opus"])
+        XCTAssertEqual(codecs("AAAAEGZ0eXBpc282AAAAAAAAAPVtb292AAAAhnRyYWsAAAB+bWRpYQAAAHZtaW5mAAAAbnN0YmwAAABmc3RzZAAAAAAAAAABAAAAVnZwMDkAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABndHJhawAAAF9tZGlhAAAAV21pbmYAAABPc3RibAAAAEdzdHNkAAAAAAAAAAEAAAA3T3B1cwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAATZE9wcwAAAAAAAAAAAAAA"), [], "a picture that cannot be named: no CODECS rather than a sound-only one")
+        XCTAssertEqual(codecs("AAAAEGZ0eXBpc282AAAAAAAAAIBtb292AAAAeHRyYWsAAABwbWRpYQAAAGhtaW5mAAAAYHN0YmwAAABYc3RzZAAAAAAAAAABAAAASG1wNGEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJGVzZHMAAAAAAxYAAQAEEUAVAAAAAAAAAAAAAAAFAvlA"), ["mp4a.40.42"])
+    }
+}
+
 final class StartedLaterTests: XCTestCase {
     /// A moved show converted starts where the old TV is by then, not where it was asked: unless it was paused.
     func testAMovedShowStartsLaterByItsConversion() {
         var m = MediaPayload(start: 100)
         Convert.startedLater(&m, took: 3)
         XCTAssertEqual(m.start, 103)
+        m = MediaPayload(start: 100)
+        Convert.startedLater(&m, took: 0.00049)
+        XCTAssertEqual(m.start, 100, "to the millisecond")
+        XCTAssertTrue(try CastOptions(json: ["moved": true]).moved)
+        XCTAssertFalse(try CastOptions(json: ["start": 5]).moved, "a plain cast starts where it was asked")
         m = MediaPayload(rate: 2, start: 100)
         Convert.startedLater(&m, took: 3)
         XCTAssertEqual(m.start, 106)
