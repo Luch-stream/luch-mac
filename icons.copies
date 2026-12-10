@@ -1,6 +1,6 @@
 # Luch's symbolic icons, copied from luch-linux assets/transports by its sync.py: do not edit the copies, run it again.
 # Tools/gen-ways.py makes Sources/LuchWays/WaysData.swift of them (template images, no resource bundle).
-source luch-linux 2b06309b99f24e437ae75f53af22fbd8d7ef7731
+source luch-linux e4a3c99077dd704de327668dbacfe636e4dce706
 cf5d036cc38cf12b3ba6943e470456bbd07e3de560ddfdbc652045f59aca3f18 symbolic/badge-audio-symbolic.svg Tools/icons/badge-audio-symbolic.svg
 161b5ffbf3ba734c210ec2663744caf015e63cdc5387b9e2df463ec8016cc40d symbolic/badge-fast-symbolic.svg Tools/icons/badge-fast-symbolic.svg
 b460dbf906380d344e1594c5cc4107ca6a768982b9292c97b38934ce6fd8a71a symbolic/badge-media-symbolic.svg Tools/icons/badge-media-symbolic.svg
@@ -16,17 +16,17 @@ ccc34af1d21801b7f37343ea92a6acd69a2c94db065a72d5abcf2384cd20cb6e symbolic/kind-p
 c18f8d6c765f18c6e87303f2dec153e416919a66d2b4dbe93af07ff68f6a5203 symbolic/state-asleep-symbolic.svg Tools/icons/state-asleep-symbolic.svg
 90f260f96582e6ae949f695381fa68c3dd237a59fa807876fc1103697d0224d4 symbolic/state-paused-symbolic.svg Tools/icons/state-paused-symbolic.svg
 298bf2cfeb29f2b98e1feaa4f464776610d9d919cca46c936fed80b92bc13a49 symbolic/state-showing-symbolic.svg Tools/icons/state-showing-symbolic.svg
-569c31b377929d9ac2120097e1d191301bf0d91943cf3f3f9c7a9a222513f02c symbolic/tray-attention-symbolic.svg Tools/icons/tray-attention-symbolic.svg
-98f66ac4a86e2142e78de388f0e96c4a2c0e4ca43e37e7992567f28af40b87de symbolic/tray-busy-symbolic.svg Tools/icons/tray-busy-symbolic.svg
-019d95c05df3165dd9aae595d9570ace94a119d466fd59fd3c854d0ad348a313 symbolic/tray-idle-symbolic.svg Tools/icons/tray-idle-symbolic.svg
-f36dea9101728d65a3ca788a671d7a304c52ab74745502931f96aecae1fa0f69 symbolic/tray-paused-symbolic.svg Tools/icons/tray-paused-symbolic.svg
-cf0cffe81596f98122d7e060fe41e4c1baf7be39154e1c2e258b924ea91f1003 symbolic/tray-receiving-symbolic.svg Tools/icons/tray-receiving-symbolic.svg
-954dc6da37912645d48004eefb3ae1f504ba44bb4d989526c6449adbe87273c8 symbolic/tray-showing-symbolic.svg Tools/icons/tray-showing-symbolic.svg
+96642bbc352bbd202803a6463cd1a7062d25edbbddebd422ba577083135ec3df symbolic/tray-attention-symbolic.svg Tools/icons/tray-attention-symbolic.svg
+6c14a25fd63e2cfe58534fafa81eaea99c2b3eb7e8d428818c619295cbcdf546 symbolic/tray-busy-symbolic.svg Tools/icons/tray-busy-symbolic.svg
+6fba51b9e2bc7b1e722407484d9b805ff0d5fbd1f327cd7c09f6b363dc5e59c3 symbolic/tray-idle-symbolic.svg Tools/icons/tray-idle-symbolic.svg
+6d7eaba9a27808824b63939c75010fd0f186c09b00ec5e5054086e5274095289 symbolic/tray-paused-symbolic.svg Tools/icons/tray-paused-symbolic.svg
+d9e5097c104c593fa3f713044d6f28880d6f51185ef35d563aaecb6d3208f29e symbolic/tray-receiving-symbolic.svg Tools/icons/tray-receiving-symbolic.svg
+3e653f2cc6b0916c0cfdc8935b3f2c8be3e7c657f776f53c0719bbee7853d978 symbolic/tray-showing-symbolic.svg Tools/icons/tray-showing-symbolic.svg
 0c2affd9a89f837fa0594f25025b464741dfd1383a52c9080c4f9359258574d8 symbolic/way-airplay-symbolic.svg Tools/icons/way-airplay-symbolic.svg
 9ea9082aaaaed54ba373555e6fa927f142e98923d11bd39fc41600871fca9013 symbolic/way-browser-symbolic.svg Tools/icons/way-browser-symbolic.svg
 2ff3da4c6ab5587ab33c497f1957556d87d689b4fc3d7c00cfada11ff2751fe3 symbolic/way-cast-symbolic.svg Tools/icons/way-cast-symbolic.svg
 d0455a56c7935082cf19e61183a9bef22d7c7120358d654e1bc6c11f9fc90c15 symbolic/way-dlna-symbolic.svg Tools/icons/way-dlna-symbolic.svg
-d8d57fcb5a86bc407c355ed26cc76c366b6fdbab222b47c703b28ddb7ce044ea symbolic/way-luch-symbolic.svg Tools/icons/way-luch-symbolic.svg
+2559543727d11fb0f4d03f84160bec323530eb9090c6b8ecda9f47f7a86e180e symbolic/way-luch-symbolic.svg Tools/icons/way-luch-symbolic.svg
 3ba1af983aa36157d566947658449f2f58c4571d0e76d8686c2f678227dcc58d symbolic/way-mice-symbolic.svg Tools/icons/way-mice-symbolic.svg
 2d3686d0c9fd4a777d73c0737444781b3485538b5035a1edcac2ec348fd47be5 symbolic/way-miracast-symbolic.svg Tools/icons/way-miracast-symbolic.svg
 d965acda7bc0e290d27f63a3e22d4b87ffb18d8975f14ec714334901ce0a7b23 ways.json Tools/icons/ways.json
