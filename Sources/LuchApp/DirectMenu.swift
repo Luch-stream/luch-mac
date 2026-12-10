@@ -3,6 +3,7 @@
 // receiver heard over Bluetooth and in a receiver's menu, and a notice when it goes back to its network.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import AppKit
+import LuchWays
 import LuchFind
 import LuchNet
 import UserNotifications
@@ -72,7 +73,7 @@ final class DirectUI: @unchecked Sendable {
             let item = NSMenuItem(title: name, action: nil, keyEquivalent: "")
             item.attributedTitle = NSAttributedString(string: name + " · Bluetooth only",
                                                       attributes: [.foregroundColor: NSColor.secondaryLabelColor])
-            item.image = NSImage(systemSymbolName: "tv", accessibilityDescription: nil)
+            item.image = Ways.image(Icons.kind(name: name, model: n["model"] as? String ?? ""))
             let sub = NSMenu()
             sub.addItem(.label("Heard nearby, not on this network"))
             sub.addItem(.run("Connect Directly (Wi-Fi Direct)…", symbol: "wifi") { [weak self] in self?.connect(id) })

@@ -3,6 +3,7 @@
 // that are off, with Turn On.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import AppKit
+import LuchWays
 import LuchEngine
 import LuchFind
 import LuchProto
@@ -96,7 +97,7 @@ final class Finding: @unchecked Sendable {
             let item = NSMenuItem(title: name, action: nil, keyEquivalent: "")
             item.attributedTitle = NSAttributedString(string: name + " · off",
                                                       attributes: [.foregroundColor: NSColor.secondaryLabelColor])
-            item.image = NSImage(systemSymbolName: "tv", accessibilityDescription: nil)
+            item.image = Ways.image(Icons.row(way: nil, asleep: true))
             item.submenu = asleepMenu(id: id, name: name, r)
             menu.addItem(item)
         }

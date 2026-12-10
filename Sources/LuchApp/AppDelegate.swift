@@ -124,6 +124,8 @@ final class Preferences: @unchecked Sendable {
 /// starts hop back with `DispatchQueue.main.async` before touching the menu or a window.
 final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
     private var statusItem: NSStatusItem!
+    /// What the menu-bar mark shows now (updateTrayIcon).
+    private var trayLook: TrayState = .idle
     let menu = NSMenu()
     let discovery = Discovery()
     /// Receivers past mDNS, the ones talked to before, waking them (Finding.swift).
@@ -131,7 +133,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
     /// Do-not-disturb follows a mirroring session (sound only does not count).
     private(set) var engine: Engine? { didSet { caster.presenter.mirroring(engine.map { !$0.options.soundOnly } ?? false) } }
     /// What is happening now, first in the menu; "Idle" shows nothing.
-    var state = "Idle"
+    var state = "Idle" {
+        didSet { if Thread.isMainThread { updateTrayIcon() } }  // elsewhere the next rebuildMenu does it
+    }
     /// Who waits for a mirror's start: a move of the mirror (one attempt on one TV).
     let mirrorWaiters = MirrorWaiters()
     private var statsLine = ""
@@ -174,7 +178,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         NSApp.setActivationPolicy(.accessory)
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         // Luch's own mark, the screen lit by its beams; a template image, so it takes the menu bar's colour.
-        statusItem.button?.image = Ways.image(Way.luch.icon, size: 18)
+        statusItem.button?.image = Ways.image(TrayState.idle.icon, size: 18)
         statusItem.button?.image?.accessibilityDescription = "Luch"
         statusItem.button?.toolTip = "Luch"
         statusItem.menu = menu
@@ -483,6 +487,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
     }
 
     func rebuildMenu() {
+        updateTrayIcon()
         // Rebuilt under the pointer, an open menu would close its submenus: wait for it to close.
         if menuOpen {
             pendingMenuRefresh = true
@@ -531,8 +536,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
             decorate(item, for: receiver, menu: sub, row: way)
             levels.show(item, row: receiver.id)
             item.submenu = sub
-            if caster.existing(receiver.id)?.showing != nil || currentReceiverID == receiver.id
-                || caster.tvs.session(receiver.id) != nil || tvMirroring.row == receiver.id { item.state = .on }
+            let shown = caster.existing(receiver.id)?.showing != nil || currentReceiverID == receiver.id
+                || caster.tvs.session(receiver.id) != nil || tvMirroring.row == receiver.id
+            if shown { item.state = .on }
+            // Showing now, or paused: the row's state in place of its way's icon (luch-parity spec/icons.json).
+            item.image = Ways.image(Icons.row(way: way.way, showing: shown,
+                                              paused: caster.existing(receiver.id)?.state?.state == "paused"))
             menu.addItem(item)
         }
         finding.addMenu(to: menu, online: receivers)
@@ -549,6 +558,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         menu.addItem(updates.checkItem())
         let quit = NSMenuItem(title: "Quit Luch", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.addItem(quit)
+    }
+
+    /// The menu-bar mark for what is going on (luch-parity spec/icons.json): Luch's way mark at rest, with a sign in
+    /// its corner while it shows, receives, starts, waits for the person or is paused.
+    static func trayNow(line: String, mirroring: Bool, showing: Bool, receiving: Bool, paused: Bool,
+                        needsScreenRecording: Bool) -> TrayNow {
+        let progress = line.contains("…")
+        let asks = line.hasPrefix("Pairing with") || line.hasPrefix("Press Allow")
+        // A line that is neither Idle, nor progress, nor about a show going on is what went wrong last.
+        let problem = line != "Idle" && !progress && !mirroring && !showing && !receiving
+        return TrayNow(showing: mirroring || showing, receiving: receiving, busy: progress,
+                       attention: needsScreenRecording || asks || problem, paused: paused)
+    }
+
+    func updateTrayIcon() {
+        let paused = receivers.contains { caster.existing($0.id)?.state?.state == "paused" }
+        let tvShowing = caster.showing || tvMirroring.row != nil || together.currentGroup() != nil
+        let now = Self.trayNow(line: state, mirroring: engine != nil, showing: tvShowing,
+                               receiving: MainActor.assumeIsolated { receiving.sender != nil }, paused: paused,
+                               needsScreenRecording: needsScreenRecording)
+        let look = Icons.tray(now)
+        guard look != trayLook, let button = statusItem?.button else { return }
+        trayLook = look
+        button.image = Ways.image(look.icon, size: 18)
+        button.image?.accessibilityDescription = look == .idle ? "Luch" : "Luch: " + look.rawValue
     }
 
     /// The picture and sound, how the app starts, and the expert's knobs, out of the first level.

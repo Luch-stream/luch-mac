@@ -3,6 +3,7 @@ import CryptoKit
 import Foundation
 import XCTest
 import LuchWays
+@testable import LuchApp
 
 /// Which symbolic icon the Mac draws for the tray's states, a device's kind and a row, as every other platform does it:
 /// luch-parity's spec/icons.json (Tests/Fixtures/icons_cases.json is a copy). The drawings are luch-linux's
@@ -104,5 +105,26 @@ final class IconsTests: XCTestCase {
         let inputs = SHA256.hash(data: Data(lines.utf8)).map { String(format: "%02x", $0) }.joined()
         let swift = try String(contentsOf: repo.appendingPathComponent("Sources/LuchWays/WaysData.swift"), encoding: .utf8)
         XCTAssertTrue(swift.contains("// inputs sha256 \(inputs)"), "run Tools/gen-ways.py")
+    }
+
+    /// The menu bar's state from what Luch.app knows: its status line, a mirror, a show, a receiver, a paused video.
+    func testTheMenuBarReadsTheAppsState() {
+        func now(_ line: String, mirroring: Bool = false, showing: Bool = false, receiving: Bool = false,
+                 paused: Bool = false, screenRecording: Bool = false) -> String {
+            Icons.tray(AppDelegate.trayNow(line: line, mirroring: mirroring, showing: showing, receiving: receiving,
+                                           paused: paused, needsScreenRecording: screenRecording)).icon
+        }
+        XCTAssertEqual(now("Idle"), "tray-idle")
+        XCTAssertEqual(now("Mirroring to TV · HEVC", mirroring: true), "tray-showing")
+        XCTAssertEqual(now("Idle", showing: true), "tray-showing", "a file or a link on a TV")
+        XCTAssertEqual(now("Idle", receiving: true), "tray-receiving")
+        XCTAssertEqual(now("Connecting to TV… the first time, choose Extend in the macOS dialog"), "tray-busy")
+        XCTAssertEqual(now("Switching TV to fast…", mirroring: true), "tray-busy")
+        XCTAssertEqual(now("Pairing with TV: type the code the TV shows"), "tray-attention")
+        XCTAssertEqual(now("Press Allow on TV: left, then OK on its remote"), "tray-attention")
+        XCTAssertEqual(now("TV: the TV did not answer"), "tray-attention", "a problem left in the status line")
+        XCTAssertEqual(now("Idle", screenRecording: true), "tray-attention")
+        XCTAssertEqual(now("Idle", showing: true, paused: true), "tray-paused")
+        XCTAssertEqual(now("Playing sound on TV", mirroring: true), "tray-showing")
     }
 }
