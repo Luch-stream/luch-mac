@@ -114,8 +114,7 @@ extension AppDelegate {
             }
             return
         }
-        startMirror(r)
-        askedBy = (tv, name)
+        startMirror(r, asked: (tv, name))
         rebuildMenu()
     }
 

@@ -739,14 +739,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
     }
 
     /// `attempt`: the move waiting for this start (MirrorWaiters); any other start ends that wait.
+    /// `asked`: the TV that asked for this screen (PROTOCOL.md 4n), said in the menu while the show it started lasts
+    /// (a restart of that show passes it on); any other start or a Stop is no longer it.
     func startMirror(_ receiver: Receiver, soundOnly: Bool = false, extend: Bool? = nil,
                      ultra: UltraPriority? = nil, window: CGWindowID? = nil, displayID: CGDirectDisplayID? = nil,
-                     attempt: UUID? = nil) {
+                     attempt: UUID? = nil, asked: (id: String, name: String)? = nil) {
         mirrorWaiters.startingOther(except: attempt)
-        // Started here: no longer the show a TV asked for (showAsked says so again after this).
-        askedBy = nil
         // A TV without Luch (or one picked to be reached another way) goes its own way (TVMirroring.swift).
         if let way = tvMirrorWay(receiver) {
+            askedBy = nil
             startTVMirror(receiver, way: way, soundOnly: soundOnly)
             return
         }
@@ -766,12 +767,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                 Thread.sleep(forTimeInterval: 0.8)
                 DispatchQueue.main.async { [weak self] in
                     self?.beginMirror(receiver, soundOnly: soundOnly, extend: extend, ultra: ultra, window: window,
-                                      displayID: displayID)
+                                      displayID: displayID, asked: asked)
                 }
             }
             return
         }
-        beginMirror(receiver, soundOnly: soundOnly, extend: extend, ultra: ultra, window: window, displayID: displayID)
+        beginMirror(receiver, soundOnly: soundOnly, extend: extend, ultra: ultra, window: window, displayID: displayID,
+                    asked: asked)
     }
 
     /// Whether this Mac may record its screen; asks (with our words first) when it was never asked. False when it may
@@ -814,10 +816,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
     }
 
     private func beginMirror(_ receiver: Receiver, soundOnly: Bool, extend: Bool, ultra: UltraPriority?,
-                             window: CGWindowID?, displayID: CGDirectDisplayID?) {
+                             window: CGWindowID?, displayID: CGDirectDisplayID?, asked: (id: String, name: String)?) {
         guard screenRecordingAllowed(for: receiver) else { return mirrorWaiters.result(row: receiver.id, state) }
 
         stopMirror()
+        askedBy = asked
         DispatchQueue.global(qos: .userInitiated).async { [together] in together.stop() }
         var options = MirrorOptions()
         options.bitrate = Preferences.shared.bitrate
@@ -910,7 +913,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                         let attempt = self?.mirrorWaiters.token(for: receiver.id)
                         self?.pairPrompt.after(receiver.id) {
                             self?.startMirror(receiver, soundOnly: soundOnly, extend: extend, ultra: ultra,
-                                              attempt: attempt)
+                                              attempt: attempt, asked: asked)
                         }
                         self?.state = "Pairing with \(receiver.name): type the code the TV shows"
                     } else {
@@ -1042,9 +1045,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
             return
         }
         log("app: setting changed while streaming, restarting (engine=\(engine != nil), receiver=\(receiver.name))")
-        // A window shown stays shown.
-        if let window = engine?.options.window { startMirror(receiver, extend: false, window: window) }
-        else { startMirror(receiver) }
+        // A window shown stays shown; a show a TV asked for stays said as one.
+        if let window = engine?.options.window { startMirror(receiver, extend: false, window: window, asked: askedBy) }
+        else { startMirror(receiver, asked: askedBy) }
     }
 
     @objc private func toggleWatchDevice() {
