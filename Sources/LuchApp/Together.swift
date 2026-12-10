@@ -33,6 +33,8 @@ final class Together: @unchecked Sendable {
         var restart: (String) -> Void = { _ in }
         /// Something here changed: the menu follows.
         var changed: () -> Void = {}
+        /// What a member TV shows (PROTOCOL.md 4o), into the menu's per-TV store; nil: forgotten (its part ended).
+        var show: (String, TVShowing?) -> Void = { _, _ in }
     }
 
     var hooks = Hooks()
@@ -155,6 +157,9 @@ final class Together: @unchecked Sendable {
         let s = GroupSession(members: members, mode: mode, soundOnly: soundOnly, options: options, store: store)
         s.onWaitingForAllow = { [weak self] name in self?.show("Press Allow on \(name) (left, then OK on its remote)") }
         s.onStats = { [weak self] stats in self?.showDelay(stats) }
+        s.onShow = { [weak self] id, show in
+            DispatchQueue.main.async { self?.hooks.show(id, show) }
+        }
         s.onStopped = { [weak self, weak s] reason in
             guard let self else { return }
             self.lock.lock()

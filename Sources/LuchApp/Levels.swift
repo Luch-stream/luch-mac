@@ -72,6 +72,12 @@ final class LevelsBoard: @unchecked Sendable {
         asked[id].map { now.timeIntervalSince($0) }
     }
 
+    /// The Volume submenu's own title: its level, "muted", or nothing known yet.
+    static func volumeTitle(level: Int?, muted: Bool) -> String {
+        guard let level else { return "Volume" }
+        return muted ? "Volume · muted" : "Volume · \(level)%"
+    }
+
     /// The row's title with its levels after it, small and grey: "Living room TV  🔊 35% · 🔋 80%", and what the TV
     /// shows on a line under it.
     static func title(_ base: NSAttributedString, _ levels: TVLevels?, show: String = "") -> NSAttributedString {

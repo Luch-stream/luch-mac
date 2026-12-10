@@ -132,6 +132,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
     private(set) var engine: Engine? { didSet { caster.presenter.mirroring(engine.map { !$0.options.soundOnly } ?? false) } }
     /// What is happening now, first in the menu; "Idle" shows nothing.
     var state = "Idle"
+    /// Who waits for a mirror's start: a move of the mirror (one attempt on one TV).
+    let mirrorWaiters = MirrorWaiters()
     private var statsLine = ""
     private var statsItem: NSMenuItem?
     /// macOS refused Screen Recording: the menu shows the way to the switch and a restart, which it needs.
@@ -265,8 +267,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
     let receiving = MacReceiver()
     /// Updating the app by itself (Updates.swift).
     let updates = AppUpdates()
-    /// Where a paired TV says it started a problem report (PROTOCOL.md 4n, 6d; AppDelegate+Report.swift).
+    /// Where a paired TV asks for this screen or says it started a problem report (PROTOCOL.md 4n, 6d;
+    /// AppDelegate+Report.swift, AppDelegate+ScreenAsk.swift).
     var askPort: AskPort?
+    /// When the ask port was announced, and how its failures are retried. On the main thread.
+    var askPortUp: Date?
+    var askRetry = AskPortRetry()
+    /// The TV showing this screen because it asked (4n), while it does.
+    var askedBy: (id: String, name: String)?
+    /// The questions up, by key (AppDelegate+ScreenAsk.swift).
+    var screenQuestions: [String: ScreenQuestion] = [:]
 
     /// Whether this Mac shows or plays something anywhere, or shows another sender's screen: an update waits for it.
     /// On the main thread.
@@ -489,6 +499,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                 statsItem = stats
                 menu.addItem(stats)
             }
+            askedStatusItems().forEach(menu.addItem)
             menu.addItem(.run("Stop Mirroring", symbol: "stop.circle") { [weak self] in self?.stopMirror() })
         }
         addTVMirrorStatus(to: menu)
@@ -727,10 +738,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         startMirror(receivers[0])
     }
 
+    /// `attempt`: the move waiting for this start (MirrorWaiters); any other start ends that wait.
+    /// `asked`: the TV that asked for this screen (PROTOCOL.md 4n), said in the menu while the show it started lasts
+    /// (a restart of that show passes it on); any other start or a Stop is no longer it.
     func startMirror(_ receiver: Receiver, soundOnly: Bool = false, extend: Bool? = nil,
-                     ultra: UltraPriority? = nil, window: CGWindowID? = nil, displayID: CGDirectDisplayID? = nil) {
+                     ultra: UltraPriority? = nil, window: CGWindowID? = nil, displayID: CGDirectDisplayID? = nil,
+                     attempt: UUID? = nil, asked: (id: String, name: String)? = nil) {
+        mirrorWaiters.startingOther(except: attempt)
         // A TV without Luch (or one picked to be reached another way) goes its own way (TVMirroring.swift).
         if let way = tvMirrorWay(receiver) {
+            askedBy = nil
             startTVMirror(receiver, way: way, soundOnly: soundOnly)
             return
         }
@@ -750,12 +767,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                 Thread.sleep(forTimeInterval: 0.8)
                 DispatchQueue.main.async { [weak self] in
                     self?.beginMirror(receiver, soundOnly: soundOnly, extend: extend, ultra: ultra, window: window,
-                                      displayID: displayID)
+                                      displayID: displayID, asked: asked)
                 }
             }
             return
         }
-        beginMirror(receiver, soundOnly: soundOnly, extend: extend, ultra: ultra, window: window, displayID: displayID)
+        beginMirror(receiver, soundOnly: soundOnly, extend: extend, ultra: ultra, window: window, displayID: displayID,
+                    asked: asked)
     }
 
     /// Whether this Mac may record its screen; asks (with our words first) when it was never asked. False when it may
@@ -798,10 +816,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
     }
 
     private func beginMirror(_ receiver: Receiver, soundOnly: Bool, extend: Bool, ultra: UltraPriority?,
-                             window: CGWindowID?, displayID: CGDirectDisplayID?) {
-        guard screenRecordingAllowed(for: receiver) else { return }
+                             window: CGWindowID?, displayID: CGDirectDisplayID?, asked: (id: String, name: String)?) {
+        guard screenRecordingAllowed(for: receiver) else { return mirrorWaiters.result(row: receiver.id, state) }
 
         stopMirror()
+        askedBy = asked
         DispatchQueue.global(qos: .userInitiated).async { [together] in together.stop() }
         var options = MirrorOptions()
         options.bitrate = Preferences.shared.bitrate
@@ -878,6 +897,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                 let codec = engine.plan?.codec.label ?? ""
                 let batteryNote = engine.deviceOnBattery ? " · 🔋 on battery" : ""
                 DispatchQueue.main.async {
+                    self?.mirrorWaiters.result(row: receiver.id, nil)
                     self?.state = soundOnly ? "Playing sound on \(receiver.name)"
                         : extend ? "\(receiver.name) is a second screen · \(codec)"
                         : ultra != nil ? "Mirroring to \(receiver.name) at its \(engine.ultraMode.map { "\($0)" } ?? "") · \(codec)"
@@ -889,13 +909,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                 DispatchQueue.main.async {
                     // The TV shows a code: the window for it comes with the pairing, and the mirror starts after.
                     if case ConnectError.pairingNeeded = error {
+                        // A move waiting for this start goes on waiting through the pairing.
+                        let attempt = self?.mirrorWaiters.token(for: receiver.id)
                         self?.pairPrompt.after(receiver.id) {
-                            self?.startMirror(receiver, soundOnly: soundOnly, extend: extend, ultra: ultra)
+                            self?.startMirror(receiver, soundOnly: soundOnly, extend: extend, ultra: ultra,
+                                              attempt: attempt, asked: asked)
                         }
                         self?.state = "Pairing with \(receiver.name): type the code the TV shows"
                     } else {
                         ShownFailure.report("session", "start failed: \(error.localizedDescription)")
                         self?.state = Plain.problem(error.localizedDescription).map { "\(receiver.name): \($0)" } ?? "Idle"
+                        self?.mirrorWaiters.result(row: receiver.id,
+                                                   Plain.problem(error.localizedDescription) ?? error.localizedDescription)
                     }
                     self?.engine = nil
                     self?.rebuildMenu()
@@ -915,6 +940,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
     }
 
     @objc func stopMirror() {
+        askedBy = nil
         if tvMirroring.active {
             tvMirroring.stop()
             state = "Idle"
@@ -1019,9 +1045,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
             return
         }
         log("app: setting changed while streaming, restarting (engine=\(engine != nil), receiver=\(receiver.name))")
-        // A window shown stays shown.
-        if let window = engine?.options.window { startMirror(receiver, extend: false, window: window) }
-        else { startMirror(receiver) }
+        // A window shown stays shown; a show a TV asked for stays said as one.
+        if let window = engine?.options.window { startMirror(receiver, extend: false, window: window, asked: askedBy) }
+        else { startMirror(receiver, asked: askedBy) }
     }
 
     @objc private func toggleWatchDevice() {
@@ -1099,12 +1125,18 @@ extension AppDelegate {
         }
 
         addShowControls(to: m, receiver: r)
+        // Last among the show's controls (PROTOCOL.md 4p).
+        if let move = moveItem(r) {
+            m.addItem(.separator())
+            m.addItem(move)
+        }
 
         m.addItem(.separator())
         m.addItem(volumeItem(r))
         m.addItem(.run("Turn Off the TV", symbol: "power") { [weak self] in self?.send(["cmd": "sleep"], to: r) })
         m.addItem(.separator())
         pairPrompt.menuItems(for: r) { [weak self] in self?.send(["cmd": "connect"], to: r) }.forEach(m.addItem)
+        if let ask = screenAskItem(r) { m.addItem(ask) }
         return m
     }
 
@@ -1196,13 +1228,27 @@ extension AppDelegate {
         m.addItem(.run("Stop Showing", symbol: "xmark.circle") { [weak self] in self?.send(["cmd": "stop_cast"], to: r) })
     }
 
-    /// Volume: a slider (sent when let go), a step either way and mute; the level the TV last said.
+    /// Volume: a slider (sent when let go), a step either way and mute; the level the TV last said. The submenu is
+    /// filled each time it opens: the levels asked for when the menu opens come after the menu was built.
     private func volumeItem(_ r: Receiver) -> NSMenuItem {
         let parent = NSMenuItem(title: "Volume", action: nil, keyEquivalent: "")
         parent.image = NSImage(systemSymbolName: "speaker.wave.2", accessibilityDescription: nil)
         let menu = NSMenu()
+        let filler = MenuFiller { [weak self, weak parent] menu in
+            guard let self, let parent else { return }
+            self.fillVolume(menu, parent: parent, r)
+        }
+        menu.delegate = filler
+        parent.representedObject = filler
+        fillVolume(menu, parent: parent, r)
+        parent.submenu = menu
+        return parent
+    }
+
+    private func fillVolume(_ menu: NSMenu, parent: NSMenuItem, _ r: Receiver) {
+        menu.removeAllItems()
         let (level, muted) = TVLevels.menuVolume(session: caster.existing(r.id)?.currentVolume, known: levels.known[r.id])
-        if let level { parent.title = muted ? "Volume · muted" : "Volume · \(level)%" }
+        parent.title = LevelsBoard.volumeTitle(level: level, muted: muted)
 
         let row = NSView(frame: NSRect(x: 0, y: 0, width: 220, height: 26))
         let slider = NSSlider(value: Double(level ?? 0), minValue: 0, maxValue: 100, target: nil, action: nil)
@@ -1230,8 +1276,6 @@ extension AppDelegate {
             menu.addItem(.separator())
             menu.addItem(.label("The level shows once the TV has been talked to"))
         }
-        parent.submenu = menu
-        return parent
     }
 
     /// Off the main thread (it waits for the TV); a refusal is shown, not swallowed.
@@ -1434,5 +1478,8 @@ extension AppDelegate {
         }
         together.hooks.restart = { [weak self] _ in self?.restartIfStreaming() }
         together.hooks.changed = { [weak self] in self?.rebuildMenu() }
+        together.hooks.show = { [weak self] id, show in
+            if let show { self?.levels.setShow(id, show) } else { self?.levels.forgetShow(id) }
+        }
     }
 }

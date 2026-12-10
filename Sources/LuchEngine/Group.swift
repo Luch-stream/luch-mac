@@ -103,6 +103,10 @@ public final class GroupSession: @unchecked Sendable {
     public var onWaitingForAllow: ((String) -> Void)?
     /// A member's other messages, with its receiver id: a calibration's probe_done or error.
     public var onMessage: ((String, Message) async -> Void)?
+    /// What a member shows (PROTOCOL.md 4o) when it moved, with its receiver id: its welcome's show, then every
+    /// show_state, as Engine's onShow; nil when the member's part ended here (left, removed, the group stopped), so
+    /// what it said is forgotten as a single session's end forgets it. Called on the group's tasks.
+    public var onShow: ((String, TVShowing?) -> Void)?
     /// The attached speaker (this Mac) gave up by itself, and why: the group plays on without it.
     public var onSpeakerEnded: ((String) -> Void)?
 
@@ -165,6 +169,10 @@ public final class GroupSession: @unchecked Sendable {
         var waitAudio = false
         /// The correction in use and the route it was chosen for.
         var offset: (ms: Double, route: String?)
+        /// What it shows, as its connection hears it (PROTOCOL.md 4o).
+        var show = TVShowing()
+        /// Its part ended and what it showed was forgotten: nothing it says later brings it back.
+        var forgotten = false
 
         init(_ m: GroupMember, offset: Double) {
             receiver = m.receiver
@@ -205,6 +213,7 @@ public final class GroupSession: @unchecked Sendable {
                 await p.control?.send(.stop(StopPayload()))
                 await p.control?.bye()
             }
+            for k in locked(lock, { parts.indices.filter { parts[$0].control != nil } }) { forgetShow(k) }
             throw error
         }
         running = true
@@ -227,6 +236,7 @@ public final class GroupSession: @unchecked Sendable {
         }
         guard wasRunning else { return }
         log("group: finishing: \(reason)")
+        for k in locked(lock, { parts.indices.filter { parts[$0].control != nil } }) { forgetShow(k) }
         for p in parts {
             await p.control?.send(.stop(StopPayload()))
             await p.control?.bye()
@@ -394,9 +404,11 @@ public final class GroupSession: @unchecked Sendable {
         // Each member over TLS and paired when it offers that (Connector), asked for its code as any connection is.
         let c = try await Connector.shared.open(r, hello: HelloPayload(app: Proto.app, id: identity.id,
                                                                       name: identity.name, v: Int(Proto.version),
-                                                                      want: ["mirror", "reports"]))
+                                                                      want: ["mirror", "reports", "show"]))
         let ctl = c.channel
         p.control = ctl
+        // "show": the TV pushes what it shows (PROTOCOL.md 4o) only to a connection that asks; its welcome says it now.
+        noteShow(k) { $0.apply(welcome: c.welcome.dictionary.jsonObject) }
         let stream = await ctl.eventStream()
         p.events = Task { [weak self] in
             for await event in stream { await self?.handle(k, event) }
@@ -576,6 +588,7 @@ public final class GroupSession: @unchecked Sendable {
         } catch {
             await p.control?.send(.stop(StopPayload()))
             await p.control?.bye()
+            forgetShow(k)
             throw error
         }
         answerClock(p)
@@ -600,6 +613,7 @@ public final class GroupSession: @unchecked Sendable {
             return (p, !parts.contains(where: \.present))
         }
         guard let p = part else { return nil }
+        if let k = locked(lock, { parts.firstIndex { $0 === p } }) { forgetShow(k) }
         // Its clock responders (a thread on each of its sockets) end with it, not with the group.
         let gone = locked(lock) { () -> [ClockResponder] in
             let c = clocks.filter { $0.part === p }.map(\.clock)
@@ -650,7 +664,7 @@ public final class GroupSession: @unchecked Sendable {
         var told = false
         while Date() < until {
             await ctl.send(start)
-            guard let r = await ctl.waitFor(["ready", "error"], timeout: 5) else {
+            guard let r = await startAnswer(ctl, within: 5) else {
                 throw EngineError.refused("\(name) did not answer start")
             }
             if case let .ready(ready) = r { return ready }
@@ -667,6 +681,17 @@ public final class GroupSession: @unchecked Sendable {
             if await ctl.isClosed { throw EngineError.refused("refused on \(name)") }
         }
         throw EngineError.refused("nobody pressed Allow on \(name)")
+    }
+
+    /// The answer to a start: its ready, or an error for it. An error for something else (another connection's
+    /// media_cmd refused, PROTOCOL.md 4o) is not taken for it, as CastSession's; a show_state is no answer either.
+    private func startAnswer(_ ctl: AsyncControlChannel, within timeout: TimeInterval) async -> Message? {
+        let until = Date().addingTimeInterval(timeout)
+        while let m = await ctl.waitFor(["ready", "error"], timeout: max(0, until.timeIntervalSinceNow)) {
+            if case let .error(e) = m, let about = e.for, about != "start" { continue }
+            return m
+        }
+        return nil
     }
 
     // MARK: - media: one capture, one encode, a send per member
@@ -792,6 +817,11 @@ public final class GroupSession: @unchecked Sendable {
         case let .mediaKey(key):
             // The TV's remote, for the player on this Mac (PROTOCOL.md 4d).
             MediaKeys.post(key.key ?? "")
+        case .showState:
+            noteShow(k) { $0.apply(message: msg) }
+        case let .error(e) where e.for == "media_cmd":
+            // Another connection's command refused (PROTOCOL.md 4o): not this group's, nor a calibration's.
+            break
         case let .stop(s) where s.reason == "stopped_elsewhere":
             // Another paired device stopped the show (PROTOCOL.md 4o): when the last one goes, its person is told who.
             await left(k, TVShowing.stoppedElsewhere + OneLine.text(s.extra["who"]?.string ?? "", limit: TVShowing.maxText))
@@ -801,6 +831,31 @@ public final class GroupSession: @unchecked Sendable {
             let id = locked(lock) { parts[k].receiver.id }
             await onMessage?(id, msg)
         }
+    }
+
+    /// Changes what member `k` shows and tells `onShow` when it moved.
+    private func noteShow(_ k: Int, _ change: (inout TVShowing) -> Void) {
+        let (id, now, moved) = locked(lock) { () -> (String, TVShowing, Bool) in
+            let p = parts[k]
+            guard !p.forgotten else { return (p.receiver.id, p.show, false) }
+            let before = p.show
+            change(&p.show)
+            return (p.receiver.id, p.show, p.show != before)
+        }
+        if moved { onShow?(id, now) }
+    }
+
+    /// Member `k`'s part ended here: what it showed is forgotten (`onShow` with nil), once; a show_state it sends
+    /// after that is not taken.
+    private func forgetShow(_ k: Int) {
+        let id = locked(lock) { () -> String? in
+            let p = parts[k]
+            guard !p.forgotten else { return nil }
+            p.forgotten = true
+            p.show = TVShowing()
+            return p.receiver.id
+        }
+        if let id { onShow?(id, nil) }
     }
 
     /// A member that left: the others play on; the last one out ends the group.
@@ -814,6 +869,7 @@ public final class GroupSession: @unchecked Sendable {
             return (wasRunning, present, p.receiver.name, !parts.contains(where: \.present))
         }
         guard wasRunning, present else { return }
+        forgetShow(k)
         if nowEmpty {
             await stop(reason: why.hasPrefix(TVShowing.stoppedElsewhere) ? why : "\(name) stopped")
         } else {
