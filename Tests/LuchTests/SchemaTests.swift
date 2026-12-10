@@ -11,7 +11,7 @@ import XCTest
 
 final class SchemaTests: XCTestCase {
     private static let messages = ["welcome", "hello", "display", "start", "error", "screen_request", "screen_answer",
-                                   "report_started", "show_state", "media_cmd"]
+                                   "report_started", "show_state", "media_cmd", "sender_stats"]
 
     private func files(_ kind: String, _ message: String) throws -> [(String, JSONValue)] {
         let dir = SchemaValidator.protocolDir.appendingPathComponent(kind).appendingPathComponent(message)
@@ -74,6 +74,7 @@ final class SchemaTests: XCTestCase {
                 case let .error(e): left = e.extra.keys.sorted() + (e.format?.extra.keys.map { "format.\($0)" } ?? [])
                 case let .showState(s): left = s.extra.keys.sorted() + (s.show.map(Self.leftOver) ?? [])
                 case let .mediaCmd(c): left = c.extra.keys.sorted()
+                case let .senderStats(s): left = s.extra.keys.sorted()
                 case let .start(s):
                     left = s.extra.keys.sorted() + (s.video?.extra.keys.map { "video.\($0)" } ?? [])
                         + (s.audio?.extra.keys.map { "audio.\($0)" } ?? [])

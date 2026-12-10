@@ -1235,7 +1235,7 @@ public final class Engine: @unchecked Sendable {
         onStats?(snapshot)
         await control?.send(.senderStats(SenderStatsPayload(
             encoder: rung?.name ?? "h264_videotoolbox",
-            fps: Int(df), host_ms: (hostMs * 10).rounded() / 10, mbps: (mbps * 10).rounded() / 10,
+            fps: Double(df), host_ms: (hostMs * 10).rounded() / 10, mbps: (mbps * 10).rounded() / 10,
             res: "\(plan?.width ?? options.width)x\(plan?.height ?? options.height)",
             rtt_ms: (rtt * 10).rounded() / 10)))
     }
