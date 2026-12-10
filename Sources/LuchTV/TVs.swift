@@ -386,6 +386,8 @@ public final class TVs {
         // A DLNA TV is told the playlist under the name its sink gave HLS (x-mpegurl or Apple's).
         if converted != nil, d.kind == .dlna,
            let name = DLNA.hlsName(d.sink, video: !(CastSession.localMedia(items).map { Cast.mime($0).hasPrefix("audio/") } ?? false)) {
+            // Served under the name it is told, which some TVs compare.
+            server.setMime(url: m.url, mime: name)
             m.mime = name
         }
         switch d.kind {

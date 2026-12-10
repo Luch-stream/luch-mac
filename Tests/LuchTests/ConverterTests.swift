@@ -163,6 +163,34 @@ final class ConverterTests: XCTestCase {
         return (try Converter.probe(f.path), pieces)
     }
 
+    /// A converted playlist is served as HLS, and under the name a DLNA TV was told in its DIDL once it is set
+    /// (FileServer.setMime); the master playlist too, through the file server. Its pieces keep their own type.
+    func testThePlaylistsAreServedUnderTheNameTold() throws {
+        let server = try files()
+        defer { server.stop() }
+        guard let (job, _) = try Converter.prepare(path: media("clip-dts.mkv"), welcome: JSONValue.values(tv())) else {
+            return XCTFail("DTS plays nowhere here")
+        }
+        defer { job.stop() }
+        let t = Converter.share(job, server: server, client: "127.0.0.1")
+        let url = server.url(host: "127.0.0.1", token: t, name: "index.m3u8")
+        func kind(_ u: String) throws -> String {
+            var out = ""
+            let done = DispatchSemaphore(value: 0)
+            URLSession.shared.dataTask(with: URL(string: u)!) { _, r, _ in
+                out = (r as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type") ?? ""
+                done.signal()
+            }.resume()
+            done.wait()
+            return out
+        }
+        XCTAssertEqual(try kind(url), "application/vnd.apple.mpegurl")
+        server.setMime(url: url, mime: "application/x-mpegurl")
+        XCTAssertEqual(try kind(url), "application/x-mpegurl")
+        XCTAssertEqual(try kind(url.replacingOccurrences(of: "index.m3u8", with: "master.m3u8")), "application/x-mpegurl")
+        XCTAssertEqual(try kind(url.replacingOccurrences(of: "index.m3u8", with: "init.mp4")), "video/mp4")
+    }
+
     /// A conversion made for a cast that is no longer the last is not shared: the last one's stays served. Ending a
     /// receiver's conversion stops serving it; a piece past the end is none.
     func testAStaleConversionLeavesTheCurrentOne() throws {
