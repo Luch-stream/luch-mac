@@ -7,7 +7,7 @@ import Foundation
 
 /// The show next to a TV's name (the gallery's TVShow is a slideshow sent to the TV: another thing).
 public struct TVShowing: Equatable, Sendable {
-    /// none, busy, mirror, audio, media, photo or doc; nil when nothing is known (or an older receiver said nothing).
+    /// none, busy, mirror, audio, media, photo, doc or app (one of the TV's own apps a sender opened); nil when nothing is known (or an older receiver said nothing).
     public var kind: String?
     public var fromID: String?
     public var fromName: String?
@@ -22,9 +22,10 @@ public struct TVShowing: Equatable, Sendable {
 
     public init() {}
 
-    static let kinds: Set<String> = ["none", "busy", "mirror", "audio", "media", "photo", "doc"]
+    static let kinds: Set<String> = ["none", "busy", "mirror", "audio", "media", "photo", "doc", "app"]
     /// What a show without a title is called, by kind.
-    static let unnamed = ["mirror": "screen", "audio": "sound", "media": "video", "photo": "photos", "doc": "document"]
+    static let unnamed = ["mirror": "screen", "audio": "sound", "media": "video", "photo": "photos", "doc": "document",
+                          "app": "an app"]
     /// Why a session of this sender ended when another device stopped its show (a stop with reason
     /// stopped_elsewhere), the stopper's name after it.
     public static let stoppedElsewhere = "stopped_elsewhere: "

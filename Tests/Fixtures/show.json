@@ -563,6 +563,102 @@
    ]
   },
   {
+   "name": "an app opened on the TV",
+   "in": [
+    {
+     "welcome": {
+      "t": "welcome",
+      "volume": {
+       "level": 35,
+       "muted": false
+      },
+      "show": {
+       "kind": "app",
+       "from": {
+        "id": "5f0c3a52-8d7e-4c1b-9a51-2b7d0e9f4c10",
+        "name": "Linux Laptop"
+       },
+       "title": "YouTube",
+       "can": [
+        "stop"
+       ]
+      }
+     }
+    }
+   ],
+   "text": "▶ showing YouTube from Linux Laptop",
+   "buttons": [
+    {
+     "do": "stop",
+     "label": "Stop the show"
+    }
+   ]
+  },
+  {
+   "name": "an app without a name",
+   "in": [
+    {
+     "welcome": {
+      "t": "welcome",
+      "volume": {
+       "level": 35,
+       "muted": false
+      },
+      "show": {
+       "kind": "app",
+       "from": {
+        "id": "11111111-2222-4333-8444-555555555555"
+       },
+       "can": [
+        "stop"
+       ]
+      }
+     }
+    }
+   ],
+   "text": "▶ showing an app from this device",
+   "buttons": [
+    {
+     "do": "stop",
+     "label": "Stop the show"
+    }
+   ]
+  },
+  {
+   "name": "an app has no pages",
+   "in": [
+    {
+     "welcome": {
+      "t": "welcome",
+      "volume": {
+       "level": 35,
+       "muted": false
+      },
+      "show": {
+       "kind": "app",
+       "from": {
+        "id": "5f0c3a52-8d7e-4c1b-9a51-2b7d0e9f4c10",
+        "name": "Linux Laptop"
+       },
+       "title": "YouTube",
+       "at": 0,
+       "of": 3,
+       "can": [
+        "stop"
+       ]
+      }
+     }
+    }
+   ],
+   "text": "▶ showing YouTube from Linux Laptop",
+   "buttons": [
+    {
+     "do": "stop",
+     "label": "Stop the show"
+    }
+   ]
+  },
+  {
    "name": "no name for the sender",
    "in": [
     {
@@ -1081,7 +1177,7 @@
   }
  },
  "query": {
-  "about": "The end to end: a fake Luch receiver whose welcome carries this show. The sender asks it with its own short query (as its menu does; a paired TV over TLS with its pin, here the fake's plain port), says the line it shows, presses the button labelled press with its own control code, which sends on a connection of its own: hello (not a probe) with want [control], the media_cmd, bye. sent: what the fake must have got.",
+  "about": "The end to end: a fake Luch receiver whose welcome carries this show. The sender asks it with its own short query (as its menu does), says the line it shows, presses the button labelled press with its own control code, which sends on a connection of its own: hello (not a probe) with want [control], the media_cmd, bye. sent: what the fake must have got. Twice: show/query and show/control on the fake's plain port, the sender not paired with it; show/tls/query and show/tls/control with the sender paired: the fake also listens on TLS with a certificate of its own and lets in only the sender's (the runner makes both and puts the sender's where the platform keeps it), the driver pins the fake's fingerprint where its platform keeps pins, and the plain port says only busy, so only the TLS query sees the show. Both the query and the button must come over TLS with the sender's certificate.",
   "welcome": {
    "t": "welcome",
    "v": 1,
