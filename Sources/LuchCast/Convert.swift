@@ -529,6 +529,22 @@ public enum Convert {
         })
     }
 
+    /// Each sound track's rendition of a converted film (`plan` with that track chosen): nil copies it. A track the TV
+    /// plays as it is but an fMP4 piece does not carry goes as AAC; and when the renditions would not all be of one
+    /// codec, every one not AAC goes as AAC stereo. luch-proto's convert::rendition_sounds.
+    public static func renditionSounds(welcome: [String: JSONValue], probe: Probe, encoders: Encoders) -> [SoundOut?] {
+        let aacOut = SoundOut(codec: aac, ch: 2, kbps: 192)
+        var out: [SoundOut?] = probe.a.indices.map { k in
+            let p = plan(welcome: welcome, probe: probe, track: k, encoders: encoders)
+            return p.way == .direct && !mp4Sound.contains(probe.a[k].codec) ? aacOut : p.sound
+        }
+        let codec = { (k: Int, s: SoundOut?) in s?.codec ?? probe.a[k].codec }
+        if Set(out.enumerated().map { codec($0.offset, $0.element) }).count > 1 {
+            for k in out.indices where codec(k, out[k]) != aac { out[k] = aacOut }
+        }
+        return out
+    }
+
     /// A master playlist whose one variant, `video` (the picture alone), takes its sound from `alts`, each its own
     /// media playlist (EXT-X-MEDIA, TYPE=AUDIO, GROUP-ID "a"). With no `alts`, masterPlaylist. luch-proto's
     /// convert::master_playlist_alts.
@@ -536,9 +552,17 @@ public enum Convert {
                                           alts: [AudioAlt]) -> String {
         if alts.isEmpty { return masterPlaylist(media: video, codecs: codecs, bandwidth: bandwidth, size: size) }
         var out = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n"
-        for a in alts {
-            out += "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"\(a.name)\","
-            if !a.lang.isEmpty { out += "LANGUAGE=\"\(a.lang)\"," }
+        var names: [String] = []
+        for (k, a) in alts.enumerated() {
+            // Every name in the group its own (RFC 8216 4.3.4.1.1): a repeated one gets its place, "eng (2)".
+            let name = names.contains(a.name) ? "\(a.name) (\(k + 1))" : a.name
+            names.append(name)
+            out += "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"\(name)\","
+            // A language tag is letters, digits and hyphens: any other is left out.
+            let tag = !a.lang.isEmpty && a.lang.unicodeScalars.allSatisfy {
+                $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "-")
+            }
+            if tag { out += "LANGUAGE=\"\(a.lang)\"," }
             out += "DEFAULT=\(a.isDefault ? "YES" : "NO"),AUTOSELECT=YES,CHANNELS=\"\(a.channels)\",URI=\"\(a.uri)\"\n"
         }
         var inf = "BANDWIDTH=\(bandwidth)"

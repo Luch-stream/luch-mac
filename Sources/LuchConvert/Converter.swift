@@ -270,10 +270,9 @@ public enum Converter {
             if let welcome, several {
                 let enc = Convert.Encoders(hw: tools.hw.map(\.mime), tenBit: [])
                 alts = Alts(path: path, probed: probed, plan: plan, tools: tools,
-                            sounds: probed.probe.a.indices.map {
-                                Convert.plan(welcome: welcome, probe: probed.probe, track: $0, encoders: enc).sound
-                            },
-                            def: audio ?? 0)
+                            sounds: Convert.renditionSounds(welcome: welcome, probe: probed.probe, encoders: enc),
+                            // The track the whole has (the first when the one asked for is none).
+                            def: audio.flatMap { probed.streams.indices.contains($0) ? $0 : nil } ?? 0)
             } else {
                 alts = nil
             }
@@ -293,7 +292,9 @@ public enum Converter {
                     job = try Job(path: a.path, probed: a.probed, plan: a.plan, audio: nil, novideo: false,
                                   tools: a.tools, at: at, welcome: nil)
                 } else {
-                    guard name.hasPrefix("a"), let k = Int(name.dropFirst()), a.sounds.indices.contains(k) else {
+                    // Only its one name ("a1", not "a01" nor "a+1"): each name is a job of its own.
+                    guard name.hasPrefix("a"), let k = Int(name.dropFirst()), "a\(k)" == name,
+                          a.sounds.indices.contains(k) else {
                         return nil
                     }
                     var plan = a.plan
@@ -352,7 +353,13 @@ public enum Converter {
             if let e = one("v") { return .failure(e) }
             var list: [Convert.AudioAlt] = []
             for (k, sound) in a.probed.probe.a.enumerated() {
-                if let e = one("a\(k)") { return .failure(e) }
+                // A track that will not convert is left out (the film still plays with the others); only the one
+                // chosen is needed.
+                if let e = one("a\(k)") {
+                    if k == a.def { return .failure(e) }
+                    NSLog("[luch] conversion: sound track %d left out: %@", k, "\(e)")
+                    continue
+                }
                 let (lang, title) = k < a.probed.names.count ? a.probed.names[k] : ("", "")
                 let ch = a.sounds[k].map { s in
                     s.codec == Convert.ac3 && luch_conv_has_encoder("ac3") != 0 ? s.ch : 2
