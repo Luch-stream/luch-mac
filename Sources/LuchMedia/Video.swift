@@ -296,7 +296,11 @@ public final class VideoEncoder {
             guard health.broken == nil else { return (nil, true) }
             return (health.fed(at: ProcessInfo.processInfo.systemUptime), breaksAfter.map { packets >= $0 } ?? false)
         }
-        if let fed { return broke(fed) }
+        if let fed {
+            broke(fed)
+            // Fed on when nobody steps down: this frame too (it may carry the keyframe asked for).
+            if onBroken != nil { return }
+        }
         if faulty {
             // The test switch: as if the session had been invalidated under it (a GPU reset).
             return failed(kVTInvalidSessionErr)

@@ -95,6 +95,10 @@ final class KnownTests: XCTestCase {
         let off = KnownReceivers.asleep(all, online: online)
         XCTAssertEqual(off.map(\.id), ["moved", "emu-b", "mogo-2"],
                        "one row per TV that is off, the latest id; loopback tells nothing apart")
+        // Of one TV's ids, the one that can be woken is kept, though seen before the other.
+        try? KnownReceivers.set(&all, id: "mogo-1", kind: "mac", value: "aa:bb:cc:dd:ee:01")
+        XCTAssertEqual(KnownReceivers.asleep(all, online: online).map(\.id), ["moved", "emu-b", "mogo-1"])
+        all["mogo-1"]?["mac"] = nil
         XCTAssertEqual(KnownReceivers.asleep(all, online: []).map(\.id),
                        ["moved", "emu-a", "emu-b", "luch-old", "luch-dev", "on", "mogo-2"])
     }

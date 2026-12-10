@@ -102,7 +102,7 @@ public final class KnownReceivers {
 
     /// The known receivers that are off, for the menu, by name: not one that is on under another row (a row at the
     /// same address: a Cast, AirPlay or DLNA way to it, the Luch app under a new id or its dev build), and one row per
-    /// TV known under several ids (the one seen last). Not by name: two projectors keep their maker's name, and the
+    /// TV known under several ids (one that can be woken, else the one seen last). Not by name: two projectors keep their maker's name, and the
     /// one that is off must still be woken. Loopback (emulators through adb) tells nothing apart by address.
     public static func asleep(_ all: [String: [String: Any]], online: [(id: String, name: String, address: String)])
         -> [(id: String, info: [String: Any])] {
@@ -115,7 +115,9 @@ public final class KnownReceivers {
             if tellsApart(address) && addresses.contains(address) { continue }
             let key = tellsApart(address) ? name + "\u{0}" + address : "id\u{0}" + id
             let seen = { (r: [String: Any]) in (r["seen"] as? Int) ?? 0 }
-            if let had = one[key], (seen(had.info), had.id) > (seen(r), id) { continue }
+            // The one that can be woken first (Turn On reads its own entry), then the one seen last.
+            let rank = { (id: String, r: [String: Any]) in (methods(r).isEmpty ? 0 : 1, seen(r), id) }
+            if let had = one[key], rank(had.id, had.info) > rank(id, r) { continue }
             one[key] = (id, r)
         }
         return one.values.sorted { ($0.info["name"] as? String ?? $0.id, $0.id) < ($1.info["name"] as? String ?? $1.id, $1.id) }
