@@ -139,6 +139,11 @@ final class EncoderStepDownTests: XCTestCase {
         h.answered()
         for i in 0..<4 { XCTAssertNil(h.fed(at: 10 + Double(i))) }
         XCTAssertNotNil(h.fed(at: 14))
+
+        // The software encoder, slowed by a busy Mac, gets longer.
+        h = EncoderHealth(software: true)
+        for i in 0..<6 { XCTAssertNil(h.fed(at: Double(i)), "\(i) s") }
+        XCTAssertEqual(h.fed(at: 6), "no frame out for 6.0 s while 7 went in")
     }
 
     func testTheTestSwitch() {
@@ -191,10 +196,14 @@ final class EncoderStepDownTests: XCTestCase {
         let run = try show(codec: .h264, fault: "fail-after:20:h264_videotoolbox", input: true)
         defer { run.end() }
         let input = try XCTUnwrap(run.engine.input)
-        run.waitUntil { input.token != nil && input.granted }
+        // The grant out, and come to the TV: what it shows then is what must not change.
+        run.waitUntil {
+            input.token != nil && input.granted && ![.idle, .unavailable].contains(run.receiver.input.status)
+        }
         let token = try XCTUnwrap(input.token, "the grant went out with the picture")
         XCTAssertTrue(input.granted)
         let status = run.receiver.input.status
+        XCTAssertEqual(status, .paused, "granted unasked: it waits for the person")
         try run.waitFor("no new start, a keyframe first")
         let before = run.sink.count
         run.waitUntil { run.sink.count >= before + 15 }
@@ -286,8 +295,9 @@ final class EncoderStepDownTests: XCTestCase {
 
         func log() -> String { (try? String(contentsOfFile: path, encoding: .utf8)) ?? "" }
 
+        /// Waits for `done`, a minute at most: a busy Mac is slow, not wrong.
         func waitUntil(_ done: () -> Bool) {
-            let until = Date().addingTimeInterval(15)
+            let until = Date().addingTimeInterval(60)
             while !done(), Date() < until { RunLoop.current.run(until: Date().addingTimeInterval(0.1)) }
         }
 
@@ -339,7 +349,7 @@ final class EncoderStepDownTests: XCTestCase {
             try? runBlocking { try await engine.start(receiver: target) }
             started.fulfill()
         }
-        wait(for: [started], timeout: 15)
+        wait(for: [started], timeout: 60)
         return run
     }
 }

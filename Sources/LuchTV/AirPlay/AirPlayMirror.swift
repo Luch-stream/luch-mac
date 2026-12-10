@@ -59,9 +59,18 @@ public final class AirPlayMirror: MirrorLink, @unchecked Sendable {
 
     public let picture: MirrorPicture?
     public let sound: MirrorSound?
+    /// A keyframe the TV asked for before anyone listened (its events come as soon as the session is set up, before
+    /// `start` returns) is asked for again of the first listener, once.
     public var onKeyframe: (() -> Void)? {
         get { lock.withLock { keyframe } }
-        set { lock.withLock { keyframe = newValue } }
+        set {
+            let missed = lock.withLock { () -> Bool in
+                keyframe = newValue
+                defer { if newValue != nil { keyframeMissed = false } }
+                return newValue != nil && keyframeMissed
+            }
+            if missed { newValue?() }
+        }
     }
     public var onEnd: ((String) -> Void)? {
         get { lock.withLock { end } }
@@ -89,6 +98,7 @@ public final class AirPlayMirror: MirrorLink, @unchecked Sendable {
 
     private let lock = NSLock()
     private var keyframe: (() -> Void)?
+    private var keyframeMissed = false
     private var end: ((String) -> Void)?
     private var ended: (reason: String, detail: String)?
     private var packer: AirPlayScreen.Packer
@@ -507,6 +517,7 @@ public final class AirPlayMirror: MirrorLink, @unchecked Sendable {
                         if kind == "forceKeyFrame" {
                             let k = self.lock.withLock { () -> (() -> Void)? in
                                 self.n.askedIDR += 1
+                                if self.keyframe == nil { self.keyframeMissed = true }
                                 return self.keyframe
                             }
                             k?()

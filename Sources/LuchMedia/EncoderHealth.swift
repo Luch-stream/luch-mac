@@ -10,6 +10,9 @@ public struct EncoderHealth {
     public static let failuresInARow = 3
     /// No frame out for this long, while frames went in, is a stuck encoder...
     public static let quiet: TimeInterval = 2
+    /// ...or this long for the software encoder: on the CPU it is slowed by a busy Mac, not stuck as a hardware
+    /// session whose GPU or media server reset under it.
+    public static let softwareQuiet: TimeInterval = 6
     /// ...once at least this many went in unanswered: a still screen feeds about a frame a second.
     public static let unanswered = 5
 
@@ -18,8 +21,12 @@ public struct EncoderHealth {
     private var firstUnanswered: TimeInterval?
     /// What broke it, once it broke; it stays broken.
     public private(set) var broken: String?
+    /// How long no frame out is a stuck encoder (`quiet`, `softwareQuiet`).
+    private let quietFor: TimeInterval
 
-    public init() {}
+    public init(software: Bool = false) {
+        quietFor = software ? Self.softwareQuiet : Self.quiet
+    }
 
     /// A frame went in at `t`; returns why the encoder is broken when this frame shows it (nothing came out for long).
     public mutating func fed(at t: TimeInterval) -> String? {
@@ -27,7 +34,7 @@ public struct EncoderHealth {
         fedSince += 1
         let since = firstUnanswered ?? t
         firstUnanswered = since
-        if fedSince >= Self.unanswered, t - since >= Self.quiet {
+        if fedSince >= Self.unanswered, t - since >= quietFor {
             return breaks(String(format: "no frame out for %.1f s while %d went in", t - since, fedSince))
         }
         return nil

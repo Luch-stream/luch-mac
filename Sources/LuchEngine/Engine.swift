@@ -1246,6 +1246,10 @@ public final class Engine: @unchecked Sendable {
     /// The original capture-to-send latency travels with it, so the receiver's average stays honest.
     private func keepalive() {
         guard let last = lastAU, let tx = videoTx else { return }
+        // Frames still in the encoder (a slow one: in software on a busy Mac) come out with their own, earlier pts:
+        // a repeat stamped now would go ahead of them in time. They are on their way; nothing is repeated. One held
+        // for 8 s is stuck, not slow: the repeats go on, as the receiver ends a show without a packet for 15 s.
+        if encoder?.holdsFrames(within: 8) == true { return }
         let idle = Date().timeIntervalSince(lastSentAt)
         let interval = Self.keepaliveInterval(isIDR: last.flags.contains(.idr))
         guard idle > interval else { return }

@@ -97,6 +97,18 @@ public final class VideoEncoder {
     private var paramSets: [Data] = []
     private var nalLengthSize: Int32 = 4
     private var packets = 0
+    /// Whether the session encodes in software (asked for, or what `.any` opened).
+    private var software = false
+    /// When each frame given to the session and not yet out went in, oldest first (under `healthLock`; it gives them
+    /// back in order: no reordering).
+    private var inFlight: [TimeInterval] = []
+    /// Whether frames given to it less than `within` ago have not come out yet: a slow encoder (in software, on a
+    /// busy Mac) still holds pictures captured earlier, and anything sent meanwhile stamped "now" would put them back
+    /// in time. One held longer is taken for stuck, not slow.
+    public func holdsFrames(within: TimeInterval) -> Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        return healthLock.withLock { inFlight.first.map { now - $0 < within } ?? false }
+    }
     private var health = EncoderHealth()
     private let healthLock = NSLock()
     /// After how many frames out the test switch breaks this encoder (EncoderFault).
@@ -192,9 +204,22 @@ public final class VideoEncoder {
             session = nil
             log("encoder: \(codec.label) \(m.rawValue) would not prepare, trying the next")
         }
-        guard session != nil else { return nil }
+        guard let opened = session else { return nil }
+        // What opened, not what was asked: `.any` opens the software encoder on a Mac without one in hardware.
+        software = mode == .software || !Self.usesHardware(opened)
+        health = EncoderHealth(software: software)
         breaksAfter = fault?.breaks(codec, name)
         log("encoder: \(codec.label) \(mode.rawValue) encoder \(encoderID ?? "?")")
+    }
+
+    /// Whether the session encodes in hardware (false when it cannot say).
+    private static func usesHardware(_ session: VTCompressionSession) -> Bool {
+        var value: CFTypeRef?
+        let status = withUnsafeMutablePointer(to: &value) {
+            VTSessionCopyProperty(session, key: kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder,
+                                  allocator: kCFAllocatorDefault, valueOut: UnsafeMutableRawPointer($0))
+        }
+        return status == noErr && (value as? Bool) == true
     }
 
     private static func open(codec: VideoCodec, width: Int, height: Int, attrs: CFDictionary,
@@ -310,16 +335,21 @@ public final class VideoEncoder {
             props[kVTEncodeFrameOptionKey_ForceKeyFrame] = true
         }
         var flagsOut = VTEncodeInfoFlags()
+        healthLock.withLock { inFlight.append(ProcessInfo.processInfo.systemUptime) }
         let status = VTCompressionSessionEncodeFrame(
             session, imageBuffer: buffer, presentationTimeStamp: pts, duration: .invalid,
             frameProperties: props.isEmpty ? nil : (props as CFDictionary), infoFlagsOut: &flagsOut
         ) { [weak self] status, _, sampleBuffer in
             guard let self else { return }
+            // Out once it is handed on (emit): until then a repeat would still go ahead of it.
+            defer { self.healthLock.withLock { if !self.inFlight.isEmpty { self.inFlight.removeFirst() } } }
             guard status == noErr else { return self.failed(status) }
             self.healthLock.withLock { self.health.answered() }
             if let sampleBuffer { self.emit(sampleBuffer) }
         }
         if status != noErr {
+            // Refused: no callback comes for it.
+            healthLock.withLock { if !inFlight.isEmpty { inFlight.removeLast() } }
             failed(status)
         }
     }
@@ -338,7 +368,7 @@ public final class VideoEncoder {
         // a picture frozen for good with the show still on.
         guard let onBroken else {
             log("encoder: \(name) encode failed: \(why)")
-            healthLock.withLock { health = EncoderHealth() }
+            healthLock.withLock { health = EncoderHealth(software: software) }
             return
         }
         logFailure("encoder", "\(name) broke: \(why)")

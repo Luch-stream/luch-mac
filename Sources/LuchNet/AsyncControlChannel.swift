@@ -313,6 +313,11 @@ public actor AsyncControlChannel {
             close(s)
             return nil
         }
+        // A receiver may close the channel between our `stop` and `bye`: a write then fails with EPIPE instead of
+        // raising SIGPIPE, which ends a process that did not ignore it (Engine.run and the app do; a test, a host
+        // embedding the engine may not).
+        var noSigPipe: Int32 = 1
+        setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
         if interfaceIndex != 0 {
             var idx = interfaceIndex
             if setsockopt(s, IPPROTO_IP, IP_BOUND_IF, &idx, socklen_t(MemoryLayout<UInt32>.size)) != 0 {

@@ -25,10 +25,13 @@ final class AirPlaySessionTests: XCTestCase {
     }
 
     /// Feeds a mirroring session for about `seconds`: 30 pictures a second, 5 ms sound chunks.
-    func feed(_ m: MirrorLink, seconds: Double) {
+    /// Feeds pictures and sound for `seconds`, then on until `until` holds (a minute at most): what a session does
+    /// over time (heartbeats, syncs, timing) takes longer on a busy Mac.
+    func feed(_ m: MirrorLink, seconds: Double, until: (() -> Bool)? = nil) {
         let start = Date()
         var k = 0
-        while Date().timeIntervalSince(start) < seconds {
+        while Date().timeIntervalSince(start) < seconds
+            || (until.map { !$0() } ?? false) && Date().timeIntervalSince(start) < 60 {
             if k % 7 == 0 { m.video(Self.unit(idr: k == 0, n: UInt8(k & 0xff)), key: k == 0, ptsUS: hostMicros()) }
             m.audio(Self.pcm48(k), ptsUS: hostMicros())
             k += 1
@@ -49,8 +52,11 @@ final class AirPlaySessionTests: XCTestCase {
         let keyframe = expectation(description: "the TV asked for a keyframe")
         keyframe.assertForOverFulfill = false
         m.onKeyframe = { keyframe.fulfill() }
-        feed(m, seconds: 2.3)
-        wait(for: [keyframe], timeout: 2)
+        let seen: (FakeAppleTV.Log) -> Bool = {
+            $0.heartbeats >= 1 && $0.syncs.count >= 2 && !$0.resent.isEmpty && $0.eventAnswered && $0.timingAnswered >= 3
+        }
+        feed(m, seconds: 2.3, until: { tv.log.with(seen) && tv.pcm.count > 30 * 1408 })
+        wait(for: [keyframe], timeout: 60)
         XCTAssertTrue(tv.wait { $0.heartbeats >= 1 && $0.syncs.count >= 2 && !$0.resent.isEmpty && $0.eventAnswered })
         XCTAssertTrue(tv.wait { $0.timingAnswered >= 3 })
         tv.log.with { l in
