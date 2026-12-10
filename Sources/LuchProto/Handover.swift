@@ -66,8 +66,10 @@ public struct Handover: Sendable {
 
     /// The new TV refused, or could not be reached.
     public mutating func failed(_ detail: String? = nil) -> [Did] {
-        let why = detail.map { OneLine.text($0, limit: 200) } ?? ""
-        return giveUp(why.isEmpty ? "it did not start" : why)
+        // The TV's own full stop is not doubled by the sentence's.
+        var why = Substring(detail.map { OneLine.text($0, limit: 200) } ?? "")
+        while let last = why.last, ".!… ".contains(last) { why = why.dropLast() }
+        return giveUp(why.isEmpty ? "it did not start" : String(why))
     }
 
     /// `timeout` went by without the new TV playing.
@@ -84,7 +86,8 @@ public struct Handover: Sendable {
     private mutating func giveUp(_ why: String) -> [Did] {
         guard !over else { return [] }
         over = true
-        return [.stopNew, .say("Could not move to \(to): \(why). Still playing on \(from).")]
+        // "Still on" only while the old show is there.
+        return [.stopNew, .say("Could not move to \(to): \(why)." + (oldIsGone ? "" : " Still on \(from)."))]
     }
 }
 
