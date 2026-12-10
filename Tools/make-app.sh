@@ -26,6 +26,8 @@ VERSION="${VERSION#v}"
 BUILD="${BUILD:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}"
 
 export CLANG_MODULE_CACHE_PATH="$PWD/.mc" SWIFT_MODULECACHE_PATH="$PWD/.mc"
+# The converter's FFmpeg (once; kept in .ffmpeg).
+"$(dirname "$0")/build-ffmpeg.sh"
 swift build --disable-sandbox -c release --cache-path ./.spm-cache --scratch-path ./.build
 
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"

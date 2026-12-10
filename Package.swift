@@ -1,10 +1,26 @@
 // swift-tools-version:6.0
+import Foundation
 import PackageDescription
 
 // Every target is in the Swift 6 language mode, the default this tools version gives a package. The receiver's modules
 // (LuchReceive, LuchAudio, LuchViewer, also built into the iOS app) say so explicitly: they were written for Swift 6
 // and keep its data-race checking.
 let receiver: [SwiftSetting] = [.swiftLanguageMode(.v6)]
+
+// The FFmpeg Tools/build-ffmpeg.sh makes (static, LGPL, macOS's own encoders): with it the converter (CLuchConv's
+// conv.c, luch-linux's) converts a file a TV cannot play (PROTOCOL.md 4b); without it, stub.c, and files go as they are.
+let ffmpeg = Context.packageDirectory + "/.ffmpeg"
+let hasFFmpeg = FileManager.default.fileExists(atPath: ffmpeg + "/lib/libavformat.a")
+let convC: Target = .target(
+    name: "CLuchConv", path: "Sources/CLuchConv", exclude: [hasFFmpeg ? "stub.c" : "conv.c"],
+    cSettings: hasFFmpeg ? [.unsafeFlags(["-I" + ffmpeg + "/include"])] : [],
+    linkerSettings: hasFFmpeg
+        ? [.unsafeFlags(["-L" + ffmpeg + "/lib"]),
+           .linkedLibrary("avformat"), .linkedLibrary("avcodec"), .linkedLibrary("swscale"),
+           .linkedLibrary("swresample"), .linkedLibrary("avutil"),
+           .linkedFramework("VideoToolbox"), .linkedFramework("AudioToolbox"), .linkedFramework("CoreMedia"),
+           .linkedFramework("CoreVideo"), .linkedFramework("CoreFoundation"), .linkedFramework("CoreServices")]
+        : [])
 
 let package = Package(
     name: "Luch",
@@ -49,6 +65,9 @@ let package = Package(
         // Finding receivers past mDNS and waking them (PROTOCOL.md 1, luchd's find/ and wake.rs).
         .target(name: "LuchFind", dependencies: ["LuchProto", "LuchNet"], path: "Sources/LuchFind"),
         .target(name: "LuchCast", dependencies: ["LuchProto", "LuchNet"], path: "Sources/LuchCast"),
+        // Converting what a TV cannot play, for Luch.app (FFmpeg: not in the iOS app, which links LuchCast).
+        convC,
+        .target(name: "LuchConvert", dependencies: ["LuchProto", "LuchCast", "CLuchConv"], path: "Sources/LuchConvert"),
         // A phone's photos and videos on a TV (the iOS gallery): what goes when, in which format, and following the TV.
         .target(name: "LuchGallery", dependencies: ["LuchProto"], path: "Sources/LuchGallery"),
         // A phone's screen on a TV (the iOS broadcast extension): the Mac's connection (TLS, pairing, sealed media)
@@ -88,7 +107,7 @@ let package = Package(
         .executableTarget(name: "LuchApp",
                           dependencies: ["LuchProto", "LuchNet", "LuchMedia", "LuchEngine", "LuchLocal", "LuchCast",
                                          "LuchPresent", "LuchFind", "LuchTV", "LuchWeb", "LuchReport", "LuchReceiveUI",
-                                         "LuchCrash", "LuchUpdate", "LuchWays"],
+                                         "LuchCrash", "LuchUpdate", "LuchWays", "LuchConvert"],
                           path: "Sources/LuchApp"),
         .executableTarget(name: "luchctl", dependencies: ["LuchLocal"], path: "Sources/luchctl"),
         // The receiver alone, as its own app (Tools/make-viewer.sh).
@@ -98,7 +117,10 @@ let package = Package(
                     dependencies: ["LuchProto", "LuchNet", "LuchMedia", "LuchEngine", "LuchCast", "LuchLocal",
                                    "LuchPresent", "LuchFind", "LuchTV", "LuchWeb", "LuchReport", "LuchReceive",
                                    "LuchCrash", "LuchCrashProbe", "LuchUpdate", "LuchApp", "LuchPlayout", "LuchAudio",
-                                   "COpus", "LuchWays", "LuchGallery", "LuchReceiveUI", "LuchScreenSend"],
-                    path: "Tests/LuchTests"),
+                                   "COpus", "LuchWays", "LuchGallery", "LuchReceiveUI", "LuchScreenSend",
+                                   "LuchConvert"],
+                    path: "Tests/LuchTests",
+                    // Small films for the converter's tests (ConverterTests), luch-linux's luchd/tests/media.
+                    exclude: ["media"]),
     ]
 )

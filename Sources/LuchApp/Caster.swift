@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
 import LuchCast
+import LuchConvert
 import LuchEngine
 import LuchNet
 import LuchProto
@@ -232,6 +233,9 @@ final class Caster {
         defer { lock.unlock() }
         if let server { return server }
         let s = FileServer()
+        // A local file a Luch receiver cannot play as it is goes converted (PROTOCOL.md 4b, LuchConvert).
+        Converter.serve(on: s)
+        CastSession.convert = Converter.convert
         try s.start()
         server = s
         return s

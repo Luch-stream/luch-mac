@@ -1,0 +1,308 @@
+// Converting a file a TV cannot play as it is (PROTOCOL.md 4b, LuchConvert): the pieces' grid and playlist as
+// luchd's, a DTS film's sound converted and served, a remux's pieces the same in order and after a seek, and a receiver
+// that says cannot_decode getting the film once more, converted, once. Skipped in a build without FFmpeg
+// (Tools/build-ffmpeg.sh not run).
+// SPDX-License-Identifier: GPL-3.0-or-later
+import Darwin
+import Foundation
+import LuchProto
+import XCTest
+@testable import LuchCast
+@testable import LuchConvert
+@testable import LuchNet
+
+private func media(_ name: String) -> String {
+    URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("media/\(name)").path
+}
+
+/// A receiver that answers each `media` from `replies` (by how many came before), then says what it is told to.
+private final class PickyReceiver: @unchecked Sendable {
+    let port: UInt16
+    private let listener: Int32
+    private var client: Int32 = -1
+    private let lock = NSLock()
+    private var got: [[String: Any]] = []
+
+    init(welcome: [String: Any], replies: @escaping (Int) -> [[String: Any]]) {
+        let listener = socket(AF_INET, SOCK_STREAM, 0)
+        self.listener = listener
+        var a = sockaddr_in()
+        a.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        a.sin_family = sa_family_t(AF_INET)
+        a.sin_addr.s_addr = inet_addr("127.0.0.1")
+        withUnsafePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { _ = bind(listener, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
+        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+        withUnsafeMutablePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { _ = getsockname(listener, $0, &len) } }
+        port = UInt16(bigEndian: a.sin_port)
+        listen(listener, 1)
+        Thread.detachNewThread { [self] in
+            let c = accept(listener, nil, nil)
+            guard c >= 0 else { return }
+            lock.withLock { client = c }
+            let input = FileHandle(fileDescriptor: c, closeOnDealloc: false)
+            var buffer = Data()
+            var medias = 0
+            while true {
+                let more = input.availableData
+                if more.isEmpty { return }
+                buffer.append(more)
+                while let nl = buffer.firstIndex(of: 10) {
+                    let one = buffer[buffer.startIndex..<nl]
+                    buffer.removeSubrange(buffer.startIndex...nl)
+                    guard let m = (try? JSONSerialization.jsonObject(with: one)) as? [String: Any] else { continue }
+                    lock.withLock { got.append(m) }
+                    switch m["t"] as? String {
+                    case "hello": say(["t": "welcome", "v": 1, "name": "Living room TV", "modes": ["media"]].merging(welcome) { $1 })
+                    case "media":
+                        for r in replies(medias) { say(r) }
+                        medias += 1
+                    default: break
+                    }
+                }
+            }
+        }
+    }
+
+    deinit {
+        close(listener)
+        if client >= 0 { close(client) }
+    }
+
+    func say(_ o: [String: Any]) {
+        var d = try! JSONSerialization.data(withJSONObject: o)
+        d.append(10)
+        let c = lock.withLock { client }
+        _ = d.withUnsafeBytes { write(c, $0.baseAddress, d.count) }
+    }
+
+    func heard(_ t: String) -> [[String: Any]] {
+        lock.withLock { got.filter { $0["t"] as? String == t } }
+    }
+
+    var receiver: Receiver {
+        Receiver(id: "test", name: "Living room TV", model: "", address: "127.0.0.1", interfaceName: "",
+                 interfaceIndex: 0, port: port, service: "")
+    }
+}
+
+/// The converter's C, and the films its tests read, are luch-linux's (luchd/src/conv.c, luchd/tests/media): the same.
+final class ConverterCopyTests: XCTestCase {
+    func testTheConverterIsLuchdsOwn() throws {
+        let here = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()
+        for (mine, theirs) in [("Sources/CLuchConv/conv.c", "luchd/src/conv.c"),
+                               ("Sources/CLuchConv/include/conv.h", "luchd/src/conv.h"),
+                               ("Tests/LuchTests/media/clip-dts.mkv", "luchd/tests/media/clip-dts.mkv"),
+                               ("Tests/LuchTests/media/clip-vp9.webm", "luchd/tests/media/clip-vp9.webm"),
+                               ("Tests/LuchTests/media/clip-ts.ts", "luchd/tests/media/clip-ts.ts")] {
+            let a = try Data(contentsOf: here.appendingPathComponent(mine))
+            let b = try Data(contentsOf: try LuchLinux.file(theirs))
+            XCTAssertEqual(a, b, "\(mine) differs from luch-linux's \(theirs)")
+        }
+    }
+}
+
+final class ConverterTests: XCTestCase {
+    let avc = "video/avc", hevc = "video/hevc"
+
+    override func setUpWithError() throws {
+        try XCTSkipUnless(Converter.available, "a build without FFmpeg converts nothing")
+    }
+
+    /// A TV that plays H.264 and HEVC to 1080p, AAC (and Opus) in MP4 or HLS.
+    func tv(_ extra: [String: Any] = [:]) -> [String: Any] {
+        let rate: [String: Any] = ["1080": 60, "720": 60, "480": 60]
+        return ["media_types": ["video/mp4", Convert.hls],
+                "hw": ["display": ["current": "1920x1080@60"],
+                       "play": ["v": 1, "video": [avc: ["decoder": "a", "hw": true, "max": "1920x1080", "max_fps": 60, "fps": rate],
+                                                 hevc: ["decoder": "h", "hw": true, "max": "1920x1080", "max_fps": 60, "fps": rate]],
+                                "audio": [Convert.aac: ["by": "decoder"], "audio/opus": ["by": "decoder"]]]]]
+            .merging(extra) { $1 }
+    }
+
+    func files() throws -> FileServer {
+        let s = FileServer()
+        try s.start(port: 0, address: "127.0.0.1")
+        Converter.serve(on: s)
+        return s
+    }
+
+    func get(_ url: String) throws -> Data {
+        var out: Result<Data, Error> = .failure(CastError.bad("no answer"))
+        let done = DispatchSemaphore(value: 0)
+        URLSession.shared.dataTask(with: URL(string: url)!) { d, r, e in
+            let code = (r as? HTTPURLResponse)?.statusCode ?? 0
+            out = code == 200 ? .success(d ?? Data()) : .failure(e ?? CastError.bad("HTTP \(code)"))
+            done.signal()
+        }.resume()
+        done.wait()
+        return try out.get()
+    }
+
+    /// The playlist, init and every piece of `job`, fetched in `order` through `server`; read back.
+    func fetchAll(_ job: Converter.Job, _ server: FileServer, order: [Int]) throws -> (Converter.Probed, [Data]) {
+        let t = Converter.share(job, server: server, client: "127.0.0.1")
+        let base = server.url(host: "127.0.0.1", token: t, name: "")
+        let list = String(decoding: try get(base + "index.m3u8"), as: UTF8.self)
+        XCTAssertTrue(list.hasPrefix("#EXTM3U"))
+        var pieces = [Data](repeating: Data(), count: job.starts.count)
+        for i in order { pieces[i] = try get(base + "\(i).m4s") }
+        var all = try get(base + "init.mp4")
+        for p in pieces { all.append(p) }
+        let f = FileManager.default.temporaryDirectory.appendingPathComponent("luch-conv-\(UUID().uuidString).mp4")
+        try all.write(to: f)
+        defer { try? FileManager.default.removeItem(at: f) }
+        server.unshare(t)
+        return (try Converter.probe(f.path), pieces)
+    }
+
+    func testPiecesStartAtKeyframesOrEveryFourSeconds() {
+        let (s, tol) = Converter.starts(dur: 10, keys: nil)
+        XCTAssertEqual(s, [0, 4, 8])
+        XCTAssertEqual(tol, 0.25)
+        let (k, ktol) = Converter.starts(dur: 10, keys: [0, 1, 2, 3, 4.1, 5, 9])
+        XCTAssertEqual(k, [0, 4.1, 9])
+        XCTAssertEqual(ktol, 0.25)
+        let list = Converter.playlist(starts: [0, 4.1], dur: 10)
+        XCTAssertTrue(list.contains("#EXT-X-TARGETDURATION:6\n"))
+        XCTAssertTrue(list.contains("#EXTINF:4.100,\n0.m4s\n#EXTINF:5.900,\n1.m4s\n#EXT-X-ENDLIST\n"))
+    }
+
+    func testDtsIsConvertedToAacAndServed() throws {
+        let server = try files()
+        defer { server.stop() }
+        guard let (job, probed) = try Converter.prepare(path: media("clip-dts.mkv"), welcome: JSONValue.values(tv())) else {
+            return XCTFail("DTS plays nowhere here")
+        }
+        XCTAssertEqual(probed.probe.a.first?.codec, "audio/vnd.dts")
+        XCTAssertEqual(job.plan.way, .sound)
+        let (back, pieces) = try fetchAll(job, server, order: Array(job.starts.indices))
+        XCTAssertEqual(back.probe.a.first?.codec, Convert.aac)
+        XCTAssertEqual(back.probe.v?.codec, avc)
+        XCTAssertTrue(pieces.allSatisfy { !$0.isEmpty })
+        job.stop()
+    }
+
+    /// The boxes of an MP4 piece: mdat's bytes and each tfdt, which a piece made after a seek has the same.
+    func samples(_ d: Data) -> (Data, [Data]) {
+        var mdat = Data(), tfdt: [Data] = []
+        func walk(_ d: Data, _ from: Int, _ to: Int) {
+            var at = from
+            while at + 8 <= to {
+                let size = Int(d[at]) << 24 | Int(d[at + 1]) << 16 | Int(d[at + 2]) << 8 | Int(d[at + 3])
+                let type = String(decoding: d[(at + 4)..<(at + 8)], as: UTF8.self)
+                guard size >= 8, at + size <= to else { return }
+                if type == "mdat" { mdat.append(d[(at + 8)..<(at + size)]) }
+                if type == "tfdt" { tfdt.append(d[(at + 8)..<(at + size)]) }
+                if type == "moof" || type == "traf" { walk(d, at + 8, at + size) }
+                at += size
+            }
+        }
+        walk(d, d.startIndex, d.endIndex)
+        return (mdat, tfdt)
+    }
+
+    func testRemuxPiecesAreTheSameWhicheverOrder() throws {
+        let server = try files()
+        defer { server.stop() }
+        var w = tv()
+        var hw = w["hw"] as! [String: Any], play = hw["play"] as! [String: Any], video = play["video"] as! [String: Any]
+        video["video/x-vnd.on2.vp9"] = video[avc]
+        play["video"] = video
+        hw["play"] = play
+        w["hw"] = hw
+        for clip in ["clip-vp9.webm", "clip-ts.ts"] {
+            var tvw = w
+            if clip.hasSuffix(".ts") {
+                var p = (tvw["hw"] as! [String: Any])["play"] as! [String: Any]
+                var a = p["audio"] as! [String: Any]
+                a[Convert.ac3] = ["by": "passthrough"]
+                p["audio"] = a
+                var h = tvw["hw"] as! [String: Any]
+                h["play"] = p
+                tvw["hw"] = h
+            }
+            let welcome = JSONValue.values(tvw)
+            guard let (job, _) = try Converter.prepare(path: media(clip), welcome: welcome) else { return XCTFail(clip) }
+            XCTAssertEqual(job.plan.way, .remux, clip)
+            let n = job.starts.count
+            XCTAssertGreaterThanOrEqual(n, 2, clip)
+            let (_, inOrder) = try fetchAll(job, server, order: Array(0..<n))
+            job.stop()
+            guard let (again, _) = try Converter.prepare(path: media(clip), welcome: welcome) else { return XCTFail(clip) }
+            let (_, seeked) = try fetchAll(again, server, order: Array((0..<n).reversed()) + [0])
+            again.stop()
+            for i in 0..<n {
+                XCTAssertEqual(samples(seeked[i]).0, samples(inOrder[i]).0, "\(clip): piece \(i)'s samples")
+                XCTAssertEqual(samples(seeked[i]).1, samples(inOrder[i]).1, "\(clip): piece \(i)'s start")
+            }
+        }
+    }
+
+    /// The receiver says at once that it cannot decode the film: it gets it once more, converted (re-encoded by
+    /// VideoToolbox), and a second cannot_decode while playing is not answered again.
+    func testCannotDecodeHasItSentOnceMoreConverted() throws {
+        try XCTSkipIf(Converter.Tools.here.hw.isEmpty, "no VideoToolbox encoder here")
+        // The TV plays this film's H.264 and DTS (by its extension) as they are, it says.
+        var w = tv(["media_types": ["video/x-matroska", "video/mp4", Convert.hls]])
+        var hw = w["hw"] as! [String: Any], play = hw["play"] as! [String: Any], audio = play["audio"] as! [String: Any]
+        audio["audio/vnd.dts"] = ["by": "ext"]
+        play["audio"] = audio
+        hw["play"] = play
+        w["hw"] = hw
+        let tvr = PickyReceiver(welcome: w) { n in
+            n == 0 ? [["t": "error", "for": "media", "code": "media_failed", "why": "cannot_decode",
+                       "format": ["codec": "video/avc", "w": 320, "h": 180]]]
+                   : [["t": "media_ready"]]
+        }
+        let server = try files()
+        defer { server.stop() }
+        CastSession.convert = Converter.convert
+        defer { CastSession.convert = nil }
+        let session = try runBlocking { try await CastSession.open(tvr.receiver) }
+        let kind = try runBlocking { try await session.cast([media("clip-dts.mkv")], options: CastOptions(json: [:]), server: server) }
+        XCTAssertEqual(kind, "media")
+        let sent = tvr.heard("media")
+        XCTAssertEqual(sent.count, 2)
+        let first = (sent[0]["src"] as? [[String: Any]])?.first
+        XCTAssertNotEqual(first?["mime"] as? String, Convert.hls, "as it is first")
+        let second = (sent[1]["src"] as? [[String: Any]])?.first
+        XCTAssertEqual(second?["mime"] as? String, Convert.hls)
+        XCTAssertEqual(second?["codec"] as? String, "hevc", "another codec than the one that failed")
+        XCTAssertEqual(sent[1]["via"] as? String, "sender")
+        let url = try XCTUnwrap(second?["url"] as? String)
+        XCTAssertFalse(try get(url.replacingOccurrences(of: "index.m3u8", with: "0.m4s")).isEmpty)
+        // Once only.
+        tvr.say(["t": "media_state", "state": "error", "why": "cannot_decode", "pos": 3.0])
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertEqual(tvr.heard("media").count, 2)
+        try runBlocking { await session.close() }
+    }
+
+    /// While playing: the receiver's media_state error, cannot_decode, has it sent converted from where it was.
+    func testCannotDecodeWhilePlayingResumesConverted() throws {
+        try XCTSkipIf(Converter.Tools.here.hw.isEmpty, "no VideoToolbox encoder here")
+        var w = tv(["media_types": ["video/x-matroska", "video/mp4", Convert.hls]])
+        var hw = w["hw"] as! [String: Any], play = hw["play"] as! [String: Any], audio = play["audio"] as! [String: Any]
+        audio["audio/vnd.dts"] = ["by": "ext"]
+        play["audio"] = audio
+        hw["play"] = play
+        w["hw"] = hw
+        let tvr = PickyReceiver(welcome: w) { _ in [["t": "media_ready"]] }
+        let server = try files()
+        defer { server.stop() }
+        CastSession.convert = Converter.convert
+        defer { CastSession.convert = nil }
+        let session = try runBlocking { try await CastSession.open(tvr.receiver) }
+        _ = try runBlocking { try await session.cast([media("clip-dts.mkv")], options: CastOptions(json: [:]), server: server) }
+        tvr.say(["t": "media_state", "state": "error", "why": "cannot_decode", "pos": 4.5,
+                 "format": ["codec": "video/avc"]])
+        let end = Date().addingTimeInterval(10)
+        while tvr.heard("media").count < 2 && Date() < end { Thread.sleep(forTimeInterval: 0.05) }
+        let sent = tvr.heard("media")
+        XCTAssertEqual(sent.count, 2)
+        XCTAssertEqual(sent.last?["start"] as? Double, 4.5)
+        XCTAssertEqual(((sent.last?["src"] as? [[String: Any]])?.first)?["mime"] as? String, Convert.hls)
+        try runBlocking { await session.close() }
+    }
+}
