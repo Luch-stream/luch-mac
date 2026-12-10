@@ -13,6 +13,11 @@ extension XCTestCase {
     /// Settings that start empty, are this test's alone and are gone, file and all, when it ends. Call it from
     /// setUp() or from the test itself.
     func scratchDefaults(file: StaticString = #filePath, line: UInt = #line) -> UserDefaults {
+        scratchSettings(file: file, line: line).defaults
+    }
+
+    /// The same, and the one file they are kept in.
+    func scratchSettings(file: StaticString = #filePath, line: UInt = #line) -> (defaults: UserDefaults, file: URL) {
         let fm = FileManager.default
         let dir = fm.temporaryDirectory.appendingPathComponent("luch-defaults-\(UUID().uuidString)", isDirectory: true)
         do {
@@ -20,17 +25,18 @@ extension XCTestCase {
         } catch {
             XCTFail("no folder for the test's settings: \(error)", file: file, line: line)
         }
-        let path = dir.appendingPathComponent("settings.plist").path
+        let plist = dir.appendingPathComponent("settings.plist")
+        let path = plist.path
         guard let defaults = UserDefaults(suiteName: path) else {
             XCTFail("no settings at \(path)", file: file, line: line)
-            return UserDefaults()
+            return (UserDefaults(), plist)
         }
         addTeardownBlock {
             try? fm.removeItem(at: dir)
             XCTAssertFalse(fm.fileExists(atPath: dir.path), "the test's settings are left at \(dir.path)",
                            file: file, line: line)
         }
-        return defaults
+        return (defaults, plist)
     }
 }
 
@@ -47,7 +53,7 @@ final class DefaultsLeakTests: XCTestCase {
         for url in files {
             let text = try String(contentsOf: url, encoding: .utf8)
             for (n, line) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated()
-            where line.contains("UserDefaults(suiteName") || line.contains("removePersistentDomain") {
+            where line.contains("suiteName:") || line.contains("addSuite(named") || line.contains("removePersistentDomain") {
                 XCTFail("\(url.lastPathComponent):\(n + 1) opens settings of its own; use scratchDefaults(), "
                         + "a named suite stays in ~/Library/Preferences after the run")
             }
@@ -55,11 +61,11 @@ final class DefaultsLeakTests: XCTestCase {
     }
 
     func testScratchSettingsLiveOutsideThePreferencesFolder() throws {
-        let defaults = scratchDefaults()
+        let (defaults, file) = scratchSettings()
         defaults.set(42, forKey: "probe")
-        XCTAssertEqual(defaults.integer(forKey: "probe"), 42)
-        let prefs = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Preferences")
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: prefs.path)) ?? []
-        XCTAssertFalse(names.contains { $0.contains("luch-defaults-") }, "a scratch suite landed in \(prefs.path)")
+        defaults.synchronize()
+        XCTAssertEqual(UserDefaults(suiteName: file.path)?.integer(forKey: "probe"), 42)
+        XCTAssertTrue(file.path.hasPrefix(FileManager.default.temporaryDirectory.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path), "kept in its own file, not ~/Library/Preferences")
     }
 }

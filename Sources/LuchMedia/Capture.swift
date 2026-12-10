@@ -325,7 +325,7 @@ public enum CaptureError: Error, LocalizedError, Equatable {
         guard e.domain == SCStreamErrorDomain else { return error }
         switch e.code {
         case SCStreamError.Code.userDeclined.rawValue: return CaptureError.notAllowed
-        case -3817: return CaptureError.stoppedInMenuBar  // SCStreamError.Code.userStopped, macOS 14 and later
+        case SCStreamError.Code.userStopped.rawValue: return CaptureError.stoppedInMenuBar
         default: return error
         }
     }

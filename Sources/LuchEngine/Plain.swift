@@ -131,7 +131,7 @@ public enum Plain {
                 if ["screenRecording", "stoppedInMenuBar"].contains(kind(why)), let words = problem(why) {
                     return "Stopped: " + words
                 }
-                return "Stopped: macOS ended the screen recording (\(reason.dropFirst("capture: ".count)))"
+                return "Stopped: macOS ended the screen recording (\(why))"
             }
             return "Stopped: " + (problem(reason) ?? reason)
         }

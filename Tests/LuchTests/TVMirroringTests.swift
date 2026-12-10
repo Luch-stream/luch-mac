@@ -7,6 +7,8 @@ import XCTest
 import LuchNet
 import LuchTV
 import LuchWays
+import LuchMedia
+import LuchEngine
 
 final class TVMirroringTests: XCTestCase {
     let groups = group([
@@ -70,5 +72,13 @@ final class TVMirroringTests: XCTestCase {
         XCTAssertEqual(MicePIN.words("Living room TV", typed: "1234"), "The PIN is 8 digits, as Living room TV shows it.")
         XCTAssertEqual(Mice.cleanPin("1234-5678"), "12345678")
         XCTAssertNil(Mice.cleanPin("1234 567"))
+    }
+
+    /// A TV without Luch whose show macOS's capture ended: told in Plain's words, not "capture: …" as it came.
+    func testACaptureRefusedMidShowIsToldInPlainWords() {
+        let why = "capture: \(CaptureError.notAllowed.localizedDescription)"
+        XCTAssertEqual(AppDelegate.tvEnded(why, name: "Kitchen"), "Kitchen: " + (Plain.stopped(why) ?? ""))
+        XCTAssertTrue(AppDelegate.tvEnded(why, name: "Kitchen").contains("Screen & System Audio Recording"))
+        XCTAssertEqual(AppDelegate.tvEnded("gone", name: "Kitchen"), "Kitchen went away")
     }
 }

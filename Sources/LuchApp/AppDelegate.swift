@@ -818,12 +818,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         return true
     }
 
-    /// A capture macOS refused: the menu keeps the way to allow it (Settings, then a restart) until a show starts.
-    func noteScreenRecordingRefused(_ why: String) {
+    /// How a show went for Screen Recording, on the main thread; the caller rebuilds the menu. `why`: the failure or
+    /// the end of a show; a capture macOS refused keeps the way to allow it (Settings, then a restart) in the menu.
+    /// nil: a show started, so the screen may be recorded and that way goes.
+    func noteScreenRecording(_ why: String?) {
+        guard let why else { return needsScreenRecording = false }
         guard Plain.kind(why) == "screenRecording" else { return }
         log("screen recording: refused by macOS (\(why)); preflight says \(CGPreflightScreenCaptureAccess())")
         needsScreenRecording = true
-        rebuildMenu()
     }
 
     private func beginMirror(_ receiver: Receiver, soundOnly: Bool, extend: Bool, ultra: UltraPriority?,
@@ -890,7 +892,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                 ShownFailure.stopped("session", reason)
                 self.state = Plain.stopped(reason) ?? "Idle"
                 // macOS took the permission away during the show: its way back stays in the menu.
-                self.noteScreenRecordingRefused(reason)
+                self.noteScreenRecording(reason)
                 self.statsLine = ""
                 self.rebuildMenu()
             }
@@ -911,7 +913,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                 let batteryNote = engine.deviceOnBattery ? " · 🔋 on battery" : ""
                 DispatchQueue.main.async {
                     self?.mirrorWaiters.result(row: receiver.id, nil)
-                    self?.needsScreenRecording = false
+                    self?.noteScreenRecording(nil)
                     self?.state = soundOnly ? "Playing sound on \(receiver.name)"
                         : extend ? "\(receiver.name) is a second screen · \(codec)"
                         : ultra != nil ? "Mirroring to \(receiver.name) at its \(engine.ultraMode.map { "\($0)" } ?? "") · \(codec)"
@@ -935,7 +937,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                         self?.state = Plain.problem(error.localizedDescription).map { "\(receiver.name): \($0)" } ?? "Idle"
                         // Allowed by the preflight, refused by macOS at the capture (the periodic question, a
                         // switch turned off since, a grant made for another build of Luch).
-                        self?.noteScreenRecordingRefused(error.localizedDescription)
+                        self?.noteScreenRecording(error.localizedDescription)
                         self?.mirrorWaiters.result(row: receiver.id,
                                                    Plain.problem(error.localizedDescription) ?? error.localizedDescription)
                     }
@@ -1495,6 +1497,7 @@ extension AppDelegate {
         }
         together.hooks.restart = { [weak self] _ in self?.restartIfStreaming() }
         together.hooks.changed = { [weak self] in self?.rebuildMenu() }
+        together.hooks.screenRecording = { [weak self] why in self?.noteScreenRecording(why) }
         together.hooks.show = { [weak self] id, show in
             if let show { self?.levels.setShow(id, show) } else { self?.levels.forgetShow(id) }
         }

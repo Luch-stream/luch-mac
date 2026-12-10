@@ -350,18 +350,20 @@ extension AppDelegate {
                               case .success(let line):
                                   self?.mirrorWaiters.result(row: r.id, nil)
                                   self?.state = line
+                                  self?.noteScreenRecording(nil)
                               case .failure(let e):
                                   self?.mirrorWaiters.result(row: r.id,
                                                              Plain.problem(e.localizedDescription) ?? e.localizedDescription)
                                   ShownFailure.report("tv-mirror", "start failed: \(e.localizedDescription)")
                                   self?.state = "\(r.name): \(Plain.problem(e.localizedDescription) ?? e.localizedDescription)"
-                                  self?.noteScreenRecordingRefused(e.localizedDescription)
+                                  self?.noteScreenRecording(e.localizedDescription)
                               }
                               self?.rebuildMenu()
                           },
                           ended: { [weak self] why in
                               ShownFailure.stopped("tv-mirror", why)
                               self?.state = Self.tvEnded(why, name: r.name)
+                              self?.noteScreenRecording(why)
                               self?.rebuildMenu()
                           })
     }
@@ -372,6 +374,7 @@ extension AppDelegate {
         case "receiver": return "Stopped on \(name)"
         case "replaced": return "\(name) shows something else now"
         case "gone": return "\(name) went away"
+        case _ where why.hasPrefix("capture: "): return "\(name): " + (Plain.stopped(why) ?? why)
         default: return "\(name): \(why)"
         }
     }

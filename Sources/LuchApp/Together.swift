@@ -35,6 +35,9 @@ final class Together: @unchecked Sendable {
         var changed: () -> Void = {}
         /// What a member TV shows (PROTOCOL.md 4o), into the menu's per-TV store; nil: forgotten (its part ended).
         var show: (String, TVShowing?) -> Void = { _, _ in }
+        /// How the group's capture went (AppDelegate.noteScreenRecording): a failure's or an end's reason, nil once
+        /// it runs.
+        var screenRecording: (String?) -> Void = { _ in }
     }
 
     var hooks = Hooks()
@@ -166,6 +169,7 @@ final class Together: @unchecked Sendable {
             if self.group === s { self.group = nil }
             self.lock.unlock()
             ShownFailure.stopped("group", reason)
+            DispatchQueue.main.async { self.hooks.screenRecording(reason) }
             self.show(Plain.stopped(reason) ?? "")
         }
         show("Connecting to \(members.map(\.receiver.name).joined(separator: ", "))…")
@@ -173,9 +177,12 @@ final class Together: @unchecked Sendable {
             try runBlocking { try await s.start() }
         } catch {
             ShownFailure.report("group", "start failed: \(error.localizedDescription)")
+            let why = error.localizedDescription
+            DispatchQueue.main.async { [weak self] in self?.hooks.screenRecording(why) }
             show(Plain.problem(error.localizedDescription) ?? "")
             throw error
         }
+        DispatchQueue.main.async { [weak self] in self?.hooks.screenRecording(nil) }
         lock.lock()
         group = s
         let labID = lab?.id
