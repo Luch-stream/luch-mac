@@ -2,6 +2,7 @@
 import XCTest
 @testable import LuchEngine
 import LuchMedia
+import ScreenCaptureKit
 
 /// The menu's plain words: the same kinds of trouble as GNOME's plain.js (gnome-extension/tests/problems.json),
 /// why a session ended, and the line about a running session.
@@ -70,6 +71,31 @@ final class PlainTests: XCTestCase {
         XCTAssertTrue(Plain.problem(tv)?.contains("Extend") == true)
         XCTAssertFalse(Plain.theirs(tv), "reported: the virtual screen itself may have failed")
     }
+    /// macOS refusing the capture (Screen Recording off, turned off during the show, or its periodic question not
+    /// answered with Allow) says where to turn it on and that Luch needs a restart, at the start and mid-show; the
+    /// person's own Stop in macOS's menu bar is told as theirs. Neither is an error report.
+    func testScreenRecordingRefusedSaysWhereToAllowItAtTheStartAndMidShow() {
+        let declined = NSError(domain: SCStreamErrorDomain, code: SCStreamError.Code.userDeclined.rawValue,
+                               userInfo: [NSLocalizedDescriptionKey: "Der Benutzer hat TCCs abgelehnt"])
+        let stopped = NSError(domain: SCStreamErrorDomain, code: -3817)
+        XCTAssertEqual(CaptureError.said(declined) as? CaptureError, .notAllowed, "whatever the system's language")
+        XCTAssertEqual(CaptureError.said(stopped) as? CaptureError, .stoppedInMenuBar)
+        let other = NSError(domain: SCStreamErrorDomain, code: -3805)
+        XCTAssertEqual((CaptureError.said(other) as NSError).code, -3805, "anything else as it is")
+
+        let start = "start failed: \(CaptureError.said(declined).localizedDescription)"
+        XCTAssertEqual(Plain.kind(start), "screenRecording")
+        XCTAssertTrue(Plain.theirs(start))
+        let words = Plain.problem(start) ?? ""
+        XCTAssertTrue(words.contains("Screen & System Audio Recording") && words.contains("restart Luch"), words)
+
+        let midShow = Plain.stopped("capture: \(CaptureError.said(declined).localizedDescription)") ?? ""
+        XCTAssertTrue(midShow.hasPrefix("Stopped: macOS does not let Luch record the screen"), midShow)
+        XCTAssertEqual(Plain.stopped("capture: \(CaptureError.said(stopped).localizedDescription)"),
+                       "Stopped: The show was stopped from macOS's screen sharing item in the menu bar.")
+        XCTAssertTrue(Plain.theirs(CaptureError.stoppedInMenuBar.localizedDescription))
+    }
+
     func testWhySessionEnded() {
         XCTAssertNil(Plain.stopped("menu"))
         XCTAssertNil(Plain.stopped("switch"))
@@ -127,6 +153,8 @@ final class PlainTests: XCTestCase {
             "update": "this receiver version cannot sleep yet: update it", "unreachable": "receiver went away",
             "localNetwork": "NWError error 50 - Network is down", "screenOff": "no displays to capture",
             "tvScreen": "the TV's screen did not come up", "screenNotShown": "screen_not_shown",
+            "screenRecording": CaptureError.notAllowed.localizedDescription,
+            "stoppedInMenuBar": CaptureError.stoppedInMenuBar.localizedDescription,
         ][kind] ?? kind
     }
 }

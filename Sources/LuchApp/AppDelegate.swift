@@ -806,7 +806,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         if !CGPreflightScreenCaptureAccess() {
             // Once refused, macOS shows no dialog again: only the switch in Settings can allow it, and the
             // app sees the change only after it restarts.
-            state = "Luch may not record the screen yet: allow it in System Settings, then restart Luch"
+            state = "Luch may not record the screen yet: in System Settings › Privacy & Security › Screen & System Audio "
+                + "Recording turn Luch on, then restart Luch"
             needsScreenRecording = true
             rebuildMenu()
             if let pane = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
@@ -815,6 +816,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
             return false
         }
         return true
+    }
+
+    /// A capture macOS refused: the menu keeps the way to allow it (Settings, then a restart) until a show starts.
+    func noteScreenRecordingRefused(_ why: String) {
+        guard Plain.kind(why) == "screenRecording" else { return }
+        log("screen recording: refused by macOS (\(why)); preflight says \(CGPreflightScreenCaptureAccess())")
+        needsScreenRecording = true
+        rebuildMenu()
     }
 
     private func beginMirror(_ receiver: Receiver, soundOnly: Bool, extend: Bool, ultra: UltraPriority?,
@@ -880,6 +889,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                 self.levels.forgetShow(receiver.id)
                 ShownFailure.stopped("session", reason)
                 self.state = Plain.stopped(reason) ?? "Idle"
+                // macOS took the permission away during the show: its way back stays in the menu.
+                self.noteScreenRecordingRefused(reason)
                 self.statsLine = ""
                 self.rebuildMenu()
             }
@@ -900,6 +911,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                 let batteryNote = engine.deviceOnBattery ? " · 🔋 on battery" : ""
                 DispatchQueue.main.async {
                     self?.mirrorWaiters.result(row: receiver.id, nil)
+                    self?.needsScreenRecording = false
                     self?.state = soundOnly ? "Playing sound on \(receiver.name)"
                         : extend ? "\(receiver.name) is a second screen · \(codec)"
                         : ultra != nil ? "Mirroring to \(receiver.name) at its \(engine.ultraMode.map { "\($0)" } ?? "") · \(codec)"
@@ -921,6 +933,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                     } else {
                         ShownFailure.report("session", "start failed: \(error.localizedDescription)")
                         self?.state = Plain.problem(error.localizedDescription).map { "\(receiver.name): \($0)" } ?? "Idle"
+                        // Allowed by the preflight, refused by macOS at the capture (the periodic question, a
+                        // switch turned off since, a grant made for another build of Luch).
+                        self?.noteScreenRecordingRefused(error.localizedDescription)
                         self?.mirrorWaiters.result(row: receiver.id,
                                                    Plain.problem(error.localizedDescription) ?? error.localizedDescription)
                     }

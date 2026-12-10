@@ -194,7 +194,11 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
         if audio {
             try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue)
         }
-        try await stream.startCapture()
+        do {
+            try await stream.startCapture()
+        } catch {
+            throw CaptureError.said(error)
+        }
         self.stream = stream
         log("capture: started")
     }
@@ -220,7 +224,7 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
         try await withCheckedThrowingContinuation { cont in
             SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { content, error in
                 if let error {
-                    cont.resume(throwing: error)
+                    cont.resume(throwing: CaptureError.said(error))
                 } else if let content {
                     cont.resume(returning: content)
                 } else {
@@ -250,6 +254,7 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
     }
 
     public func stream(_ stream: SCStream, didStopWithError error: Error) {
+        let error = CaptureError.said(error)
         log("capture: stream stopped: \(error.localizedDescription)")
         onStop?(error.localizedDescription)
     }
@@ -297,7 +302,7 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
     }
 }
 
-public enum CaptureError: Error, LocalizedError {
+public enum CaptureError: Error, LocalizedError, Equatable {
     case noDisplays
     /// The TV's own (virtual) screen never appeared to capture.
     case tvScreenNotUp
@@ -306,6 +311,24 @@ public enum CaptureError: Error, LocalizedError {
     case noContent
     case badDisplay(Int, Int)
     case noWindow
+    /// macOS refused the capture: Screen Recording is off for Luch, was turned off during the show, or its periodic
+    /// question (macOS 15 and later) was not answered with Allow. ScreenCaptureKit's userDeclined.
+    case notAllowed
+    /// The person ended the capture from macOS's own screen-sharing item in the menu bar. ScreenCaptureKit's
+    /// userStopped.
+    case stoppedInMenuBar
+
+    /// ScreenCaptureKit's refusals as the kinds above, with words that do not depend on the system's language;
+    /// anything else as it is.
+    public static func said(_ error: Error) -> Error {
+        let e = error as NSError
+        guard e.domain == SCStreamErrorDomain else { return error }
+        switch e.code {
+        case SCStreamError.Code.userDeclined.rawValue: return CaptureError.notAllowed
+        case -3817: return CaptureError.stoppedInMenuBar  // SCStreamError.Code.userStopped, macOS 14 and later
+        default: return error
+        }
+    }
 
     public var errorDescription: String? {
         switch self {
@@ -315,6 +338,8 @@ public enum CaptureError: Error, LocalizedError {
         case .noWindow: return "the window is gone (closed or minimized)"
         case .noContent: return "ScreenCaptureKit returned no content (screen recording permission?)"
         case let .badDisplay(index, count): return "display \(index) does not exist (\(count) available)"
+        case .notAllowed: return "macOS does not allow Luch to record the screen"
+        case .stoppedInMenuBar: return "the screen sharing was stopped from macOS's menu bar"
         }
     }
 }

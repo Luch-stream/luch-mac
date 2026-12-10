@@ -37,6 +37,11 @@ public enum Plain {
         ("codec", "cannot decode (HEVC|AV1)"),
         ("already", "already (mirroring|connected)"),
         ("update", ": update it\\b|cannot \\w+ yet: update"),
+        // macOS refused the capture (CaptureError.notAllowed): Screen Recording off for Luch, turned off during the
+        // show, or macOS's periodic question not answered with Allow.
+        ("screenRecording", "does not allow Luch to record the screen"),
+        // The person stopped it from macOS's own screen-sharing item in the menu bar (CaptureError.stoppedInMenuBar).
+        ("stoppedInMenuBar", "screen sharing was stopped from macOS's menu bar"),
         // ScreenCaptureKit lists no screen: this Mac is locked or asleep (Capture.swift).
         ("screenOff", "no displays to capture"),
         // The TV's virtual screen did not come up: Extend/Mirror not answered, or Mirror chosen (Capture.swift).
@@ -63,6 +68,9 @@ public enum Plain {
         "codec": "This TV cannot show the picture the way the others already get it. Stop, then start again with it ticked too: a way for all is chosen then.",
         "already": "Already mirroring to this TV.",
         "update": "Luch on the TV is too old for this: update it.",
+        "screenRecording": "macOS does not let Luch record the screen. Open System Settings › Privacy & Security › "
+            + "Screen & System Audio Recording, turn Luch on (off and on again if it is on), then restart Luch.",
+        "stoppedInMenuBar": "The show was stopped from macOS's screen sharing item in the menu bar.",
         "screenOff": "This Mac's screen is locked or asleep. Unlock it, then try again.",
         "tvScreen": "The TV's screen did not come up on this Mac. When macOS asks, choose Extend (not Mirror), then try again.",
         "screenNotShown": screenNotShown,
@@ -74,7 +82,7 @@ public enum Plain {
     /// refusal, a wrong code, a busy TV): told in the menu, never sent as error reports.
     public static let theirKinds: Set<String> = ["cancelled", "refused", "busy", "wrongCode", "codeDigits", "codeLate",
                                                  "already", "playingHere", "sleepOff", "sleepOld", "localNetwork",
-                                                 "screenOff", "screenNotShown"]
+                                                 "screenOff", "screenNotShown", "screenRecording", "stoppedInMenuBar"]
 
     /// A TV that takes no connection at all: off, or not on this network; refused, or a connection that never came up
     /// in time (AsyncControlChannel's and TLSLink's connect). The TV's doing, as luch-win and the phone decide too; a
@@ -119,6 +127,10 @@ public enum Plain {
             return (who.isEmpty ? "Another device" : who) + " stopped the show"
         default:
             if reason.hasPrefix("capture: ") {
+                let why = String(reason.dropFirst("capture: ".count))
+                if ["screenRecording", "stoppedInMenuBar"].contains(kind(why)), let words = problem(why) {
+                    return "Stopped: " + words
+                }
                 return "Stopped: macOS ended the screen recording (\(reason.dropFirst("capture: ".count)))"
             }
             return "Stopped: " + (problem(reason) ?? reason)

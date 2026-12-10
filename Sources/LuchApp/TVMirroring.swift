@@ -355,6 +355,7 @@ extension AppDelegate {
                                                              Plain.problem(e.localizedDescription) ?? e.localizedDescription)
                                   ShownFailure.report("tv-mirror", "start failed: \(e.localizedDescription)")
                                   self?.state = "\(r.name): \(Plain.problem(e.localizedDescription) ?? e.localizedDescription)"
+                                  self?.noteScreenRecordingRefused(e.localizedDescription)
                               }
                               self?.rebuildMenu()
                           },
