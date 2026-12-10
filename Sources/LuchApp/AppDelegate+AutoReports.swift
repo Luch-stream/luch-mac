@@ -122,7 +122,7 @@ enum ShownFailure {
     /// Why a session ended, when neither the person here nor the one at the TV ended it.
     static func stopped(_ component: String, _ reason: String) {
         guard Plain.stopped(reason) != nil, reason != "receiver stopped", reason != "the last receiver left",
-              !reason.hasPrefix("timer "), !reason.hasSuffix(" stopped"),
+              !reason.hasPrefix("timer "), !reason.hasSuffix(" stopped"), !reason.hasPrefix(Plain.stoppedElsewhere),
               !(reason.range(of: "user", options: .caseInsensitive) != nil && reason.contains("stop")) else { return }
         report(component, "stopped: " + reason)
     }

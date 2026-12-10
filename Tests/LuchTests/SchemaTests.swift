@@ -11,7 +11,7 @@ import XCTest
 
 final class SchemaTests: XCTestCase {
     private static let messages = ["welcome", "hello", "display", "start", "error", "screen_request", "screen_answer",
-                                   "report_started"]
+                                   "report_started", "show_state", "media_cmd"]
 
     private func files(_ kind: String, _ message: String) throws -> [(String, JSONValue)] {
         let dir = SchemaValidator.protocolDir.appendingPathComponent(kind).appendingPathComponent(message)
@@ -30,7 +30,8 @@ final class SchemaTests: XCTestCase {
     func testTheValidatorAgreesWithCheckPy() throws {
         let v = try SchemaValidator()
         var seen = 0
-        for m in Self.messages {
+        // report_started has a schema but no place in this Mac's model yet: only the validator reads it.
+        for m in Self.messages + ["report_started"] {
             for (name, example) in try files("examples", m) {
                 XCTAssertEqual(v.errors(m, example), [], "examples/\(m)/\(name)")
                 seen += 1
@@ -71,6 +72,8 @@ final class SchemaTests: XCTestCase {
                 case let .screenAnswer(a): left = a.extra.keys.sorted()
                 case let .reportStarted(r): left = r.extra.keys.sorted()
                 case let .error(e): left = e.extra.keys.sorted() + (e.format?.extra.keys.map { "format.\($0)" } ?? [])
+                case let .showState(s): left = s.extra.keys.sorted() + (s.show.map(Self.leftOver) ?? [])
+                case let .mediaCmd(c): left = c.extra.keys.sorted()
                 case let .start(s):
                     left = s.extra.keys.sorted() + (s.video?.extra.keys.map { "video.\($0)" } ?? [])
                         + (s.audio?.extra.keys.map { "audio.\($0)" } ?? [])
@@ -258,7 +261,12 @@ final class SchemaTests: XCTestCase {
         keys += w.limits?.extra.keys.map { "limits.\($0)" } ?? []
         keys += w.sync?.extra.keys.map { "sync.\($0)" } ?? []
         keys += w.volume?.extra.keys.map { "volume.\($0)" } ?? []
+        keys += w.show.map(leftOver) ?? []
         return keys.sorted()
+    }
+
+    private static func leftOver(_ s: Show) -> [String] {
+        s.extra.keys.map { "show.\($0)" } + (s.from?.extra.keys.map { "show.from.\($0)" } ?? [])
     }
 
     /// What Mac and Windows receivers before 0.7 sent (`hdr: false`) and Android before 0.7 (`volume: null`) reads as

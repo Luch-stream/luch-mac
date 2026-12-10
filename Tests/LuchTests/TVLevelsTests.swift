@@ -161,7 +161,11 @@ final class FakeLevelsTV: @unchecked Sendable {
     private var clients: [Int32] = []
     var heard: [[String: Any]] { lock.withLock { lines } }
 
-    init(welcome: [String: Any]?) throws {
+    /// Sent back on a media_cmd (an error); nil: nothing, as when the command was done.
+    private let commandAnswer: [String: Any]?
+
+    init(welcome: [String: Any]?, commandAnswer: [String: Any]? = nil) throws {
+        self.commandAnswer = commandAnswer
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         self.fd = fd
         var on: Int32 = 1
@@ -207,8 +211,9 @@ final class FakeLevelsTV: @unchecked Sendable {
                 data = Data(data[(nl + 1)...])
                 guard let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { continue }
                 lock.withLock { lines.append(obj) }
-                if obj["t"] as? String == "hello", let welcome,
-                   var out = try? JSONSerialization.data(withJSONObject: welcome) {
+                let answer = obj["t"] as? String == "hello" ? welcome
+                    : obj["t"] as? String == "media_cmd" ? commandAnswer : nil
+                if let answer, var out = try? JSONSerialization.data(withJSONObject: answer) {
                     out.append(0x0a)
                     _ = out.withUnsafeBytes { send(c, $0.baseAddress, $0.count, 0) }
                 }

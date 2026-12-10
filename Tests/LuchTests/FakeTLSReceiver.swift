@@ -21,6 +21,10 @@ final class FakeTLSReceiver: @unchecked Sendable {
     var id = "tv-1"
     /// Its own log, handed over on {"t":"logs"} in gzip slices (the welcome then lists "logs"); nil: an older one.
     var log: String?
+    /// What it shows (PROTOCOL.md 4o), in the welcome; nil: an older one, which says nothing of it.
+    var show: [String: Any]?
+    /// What it answers a media_cmd with (an error); nil: nothing, as when the command was done.
+    var commandAnswer: [String: Any]?
 
     private let listener: NWListener
     private let queue = DispatchQueue(label: "fake.tls.receiver")
@@ -81,9 +85,13 @@ final class FakeTLSReceiver: @unchecked Sendable {
                 lock.unlock()
                 link.send(["t": "paired"])
             }
-            link.send(["t": "welcome", "v": 1, "id": id, "name": "Living room TV", "decoders": ["video/avc"],
-                       "modes": ["mirror", "audio"] + (directAnswer == nil ? [] : ["direct"]) + (log == nil ? [] : ["logs"]),
-                       "hw": ["audio": ["audio/opus"]], "sdk": 34])
+            var welcome: [String: Any] = [
+                "t": "welcome", "v": 1, "id": id, "name": "Living room TV", "decoders": ["video/avc"],
+                "modes": ["mirror", "audio"] + (directAnswer == nil ? [] : ["direct"]) + (log == nil ? [] : ["logs"]),
+                "hw": ["audio": ["audio/opus"]], "sdk": 34,
+            ]
+            if let show { welcome["show"] = show }
+            link.send(welcome)
             if !reports.isEmpty, (hello["want"] as? [String])?.contains("reports") == true {
                 link.send(["t": "reports", "items": reports])
             }
@@ -91,6 +99,7 @@ final class FakeTLSReceiver: @unchecked Sendable {
                 // A session's media goes to `mediaPort`, sealed with `mediaKey` (PROTOCOL.md 4).
                 if m["t"] as? String == "direct", let a = directAnswer { link.send(a) }
                 if m["t"] as? String == "logs", let log { logSlices(log).forEach(link.send) }
+                if m["t"] as? String == "media_cmd", let a = commandAnswer { link.send(a) }
                 if m["t"] as? String == "start" {
                     link.send(["t": "ready", "video_port": Int(mediaPort), "audio_port": Int(mediaPort),
                                "crypt": "aes-128-gcm", "key": Data(mediaKey).base64EncodedString()])

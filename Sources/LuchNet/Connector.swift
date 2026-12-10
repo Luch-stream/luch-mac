@@ -43,7 +43,7 @@ public final class Connector: @unchecked Sendable {
 
     /// Where the pins live (tests use their own).
     let dir: URL
-    private let certificate: () throws -> SenderCertificate
+    let certificate: () throws -> SenderCertificate
     private let lock = NSLock()
 
     /// The state under `lock`, taken from an async function: `NSLock` itself must not be locked across a suspension.

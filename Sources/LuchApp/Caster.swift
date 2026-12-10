@@ -49,7 +49,11 @@ final class Caster {
         let s = try runBlocking { try await CastSession.open(r) }
         onOpen?(r)
         s.onShowing = { [weak self] in self?.onChange?() }
-        s.onMessage = { [weak self] m in self?.presenter.heard(r.id, m) }
+        s.onMessage = { [weak self] m in
+            self?.presenter.heard(r.id, m)
+            self?.heardShow(r, m)
+        }
+        onShow?(r.id, .welcome(s.welcome))
         s.onWait = { [weak self] w in self?.onWait?(r, w) }
         lock.lock()
         sessions[r.id] = s
@@ -63,6 +67,26 @@ final class Caster {
     /// A show waits on a receiver whose screen did not come up, came up late, or nobody opened it (the menu tells the
     /// person). Called on any thread.
     var onWait: ((Receiver, ScreenWait) -> Void)?
+    /// What the TV shows, as a session heard it (PROTOCOL.md 4o): its welcome, then every show_state. Any thread.
+    var onShow: ((String, Message) -> Void)?
+    /// This Mac's show there ended: what its session heard of the show is old. Any thread.
+    var onShowEnded: ((String) -> Void)?
+    /// Another paired device stopped this Mac's show there: who, in words (Plain.stopped). Any thread.
+    var onStoppedElsewhere: ((Receiver, String) -> Void)?
+
+    private func heardShow(_ r: Receiver, _ m: Message) {
+        switch m {
+        case .showState:
+            onShow?(r.id, m)
+        case let .stop(s):
+            onShowEnded?(r.id)
+            if s.reason?.hasPrefix(TVShowing.stoppedElsewhere) == true, let words = Plain.stopped(s.reason ?? "") {
+                onStoppedElsewhere?(r, words)
+            }
+        default:
+            break
+        }
+    }
 
     /// Something shown on a receiver started, ended or changed (the menu follows it). Called on any thread.
     var onChange: (() -> Void)?

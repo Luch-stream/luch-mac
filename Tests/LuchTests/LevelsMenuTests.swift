@@ -18,7 +18,7 @@ final class LevelsMenuTests: XCTestCase {
     func testALuchReceiverIsAskedWithAProbeOnTheInterfaceItWasFoundOn() {
         let r = receiver("3f2a")
         XCTAssertEqual(LevelsAsk.of(r, group: nil, receivers: [r], connected: false, askedAgo: nil),
-                       .luch(host: "192.168.1.20", port: 47800, interfaceIndex: 4))
+                       .luch(host: "192.168.1.20", port: 47800, interfaceIndex: 4, id: "3f2a", tlsPort: 47802))
     }
 
     /// One TV with Luch and DLNA: Luch's way is asked, it tells the battery too.
@@ -27,7 +27,7 @@ final class LevelsMenuTests: XCTestCase {
         let group = [Entry(kind: .dlna, id: "dlna:uuid:1", name: "TV", model: "", address: "192.168.1.20", port: 9197),
                      Entry(kind: .luch, id: "3f2a", name: "TV", model: "", address: "192.168.1.20", port: 47800)]
         XCTAssertEqual(LevelsAsk.of(r, group: group, receivers: [r], connected: false, askedAgo: nil),
-                       .luch(host: "192.168.1.20", port: 47800, interfaceIndex: 4))
+                       .luch(host: "192.168.1.20", port: 47800, interfaceIndex: 4, id: "3f2a", tlsPort: 47802))
     }
 
     func testATVWithoutLuchIsAskedItsOwnWayCastFirst() {
@@ -68,7 +68,7 @@ final class LevelsMenuTests: XCTestCase {
         XCTAssertNil(LevelsAsk.of(r, group: nil, receivers: [r], connected: false, askedAgo: 0))
         XCTAssertNil(LevelsAsk.of(r, group: nil, receivers: [r], connected: false, askedAgo: 4.9))
         XCTAssertEqual(LevelsAsk.of(r, group: nil, receivers: [r], connected: false, askedAgo: 5),
-                       .luch(host: "192.168.1.20", port: 47800, interfaceIndex: 4))
+                       .luch(host: "192.168.1.20", port: 47800, interfaceIndex: 4, id: "3f2a", tlsPort: 47802))
         let cast = receiver("cast:1c4f", service: "cast", port: 8009, tls: 0)
         XCTAssertNil(LevelsAsk.of(cast, group: nil, receivers: [], connected: false, askedAgo: 1))
         XCTAssertEqual(LevelsAsk.of(cast, group: nil, receivers: [], connected: false, askedAgo: 60), .tv("cast:1c4f"))
@@ -119,6 +119,51 @@ final class LevelsMenuTests: XCTestCase {
             RunLoop.main.run(until: Date().addingTimeInterval(0.02))
         }
         XCTAssertEqual(board.known["3f2a"]?.text, "🔇 20% · 🔋 80%")
+    }
+
+    /// What the TV shows goes on a line under its name (PROTOCOL.md 4o), from the query's welcome.
+    func testTheQueryFillsWhatTheTVShowsUnderItsName() throws {
+        let tv = try FakeLevelsTV(welcome: ["t": "welcome", "v": 0, "id": "3f2a", "volume": ["level": 35],
+                                            "show": ["kind": "busy"]])
+        defer { tv.close() }
+        let board = LevelsBoard()
+        let item = NSMenuItem(title: "Living room TV", action: nil, keyEquivalent: "")
+        board.show(item, row: "3f2a")
+        board.ask([("3f2a", .luch(host: "127.0.0.1", port: tv.port, interfaceIndex: 0))], tvs: TVs(), timeout: 1.5)
+        let until = Date().addingTimeInterval(3)
+        while item.attributedTitle?.string == "Living room TV", Date() < until {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        XCTAssertEqual(item.attributedTitle?.string, "Living room TV   🔊 35%\n▶ busy")
+        XCTAssertEqual(board.shows["3f2a"]?.buttons, [])
+    }
+
+    /// A session's pushes change it in place; a failed query keeps it 2 minutes, then clears it.
+    func testAPushedShowAndAFailedQuery() {
+        let board = LevelsBoard()
+        board.ownID = "me"
+        let item = NSMenuItem(title: "Living room TV", action: nil, keyEquivalent: "")
+        board.show(item, row: "3f2a")
+        let at = Date()
+        board.heardShow("3f2a", .showState(ShowStatePayload(show: Show(kind: "media", from: ShowFrom(id: "me"),
+                                                                      title: "Film", state: "paused"))))
+        XCTAssertEqual(item.attributedTitle?.string, "Living room TV\n⏸ paused Film from this device")
+        board.failed("3f2a", now: at.addingTimeInterval(60))
+        XCTAssertEqual(board.showText("3f2a"), "⏸ paused Film from this device")
+        board.failed("3f2a", now: at.addingTimeInterval(121))
+        XCTAssertEqual(item.attributedTitle?.string, "Living room TV")
+    }
+
+    /// This Mac's own session ended: what it heard of the show goes; the next query tells what is shown now.
+    func testTheShowIsForgottenWhenThisMacsSessionEnds() {
+        let board = LevelsBoard()
+        let item = NSMenuItem(title: "Living room TV", action: nil, keyEquivalent: "")
+        board.show(item, row: "3f2a")
+        board.heardShow("3f2a", .showState(ShowStatePayload(show: Show(kind: "busy"))))
+        XCTAssertEqual(item.attributedTitle?.string, "Living room TV\n▶ busy")
+        board.forgetShow("3f2a")
+        XCTAssertEqual(item.attributedTitle?.string, "Living room TV")
+        XCTAssertNil(board.shows["3f2a"])
     }
 
     func testTheRowShowsTheLevelsAfterItsName() {

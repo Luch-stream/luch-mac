@@ -4,6 +4,7 @@
 // (gnome-extension/luch@toxblh.github.io/plain.js): PlainTests checks both against gnome-extension/tests/problems.json.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
+import LuchProto
 
 public enum Plain {
     /// The TV could not bring its screen up for a show, which waits there a minute (PROTOCOL.md 4, "When the screen
@@ -15,6 +16,9 @@ public enum Plain {
     /// The same by hand, for the details: the package of the build on the TV.
     public static let screenAdb = "adb shell appops set ru.toxblh.luch SYSTEM_ALERT_WINDOW allow "
         + "(ru.toxblh.luch.dev for a development build)"
+
+    /// The reason a session ends with when another device stopped its show, the stopper's name after it.
+    public static let stoppedElsewhere = TVShowing.stoppedElsewhere
 
     /// In order: the first that matches wins.
     private static let kinds: [(String, NSRegularExpression)] = [
@@ -109,6 +113,10 @@ public enum Plain {
         case "menu", "switch", "quit", "SIGINT": return nil
         case "receiver stopped": return "Stopped on the TV"
         case "screen_not_shown": return nobodyOpened
+        case _ where reason.hasPrefix(stoppedElsewhere):
+            // Another paired device stopped the show (PROTOCOL.md 4o): its name, or none when it gave none.
+            let who = OneLine.text(String(reason.dropFirst(stoppedElsewhere.count)), limit: 60)
+            return (who.isEmpty ? "Another device" : who) + " stopped the show"
         default:
             if reason.hasPrefix("capture: ") {
                 return "Stopped: macOS ended the screen recording (\(reason.dropFirst("capture: ".count)))"

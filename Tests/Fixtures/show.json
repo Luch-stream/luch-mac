@@ -1,0 +1,1125 @@
+{
+ "about": "What every sender shows of a TV's show and which controls it offers (PROTOCOL.md 4o). own_id is the sender's own id. A row's inputs are applied in order to an empty state: welcome (a whole welcome: its show replaces what was known, and a welcome without one, from an older receiver, clears it), msg (a show_state: its show replaces what was known; one without an object show changes nothing), failed (a query of that TV that failed heard_s_ago seconds after the last line heard: older than 120 s clears the show, as the levels). text: the line next to the TV's name. buttons: the TV's menu's controls in order, each the media_cmd it sends (do, and by for skip) and its label. A show whose kind is not one of none, busy, mirror, audio, media, photo, doc, or not an object, is no show. Play is sent as play when can has it, else as toggle; Pause the same with pause.",
+ "own_id": "11111111-2222-4333-8444-555555555555",
+ "rows": [
+  {
+   "name": "no show from an older receiver",
+   "in": [
+    {
+     "welcome": {
+      "t": "welcome",
+      "volume": {
+       "level": 35,
+       "muted": false
+      }
+     }
+    }
+   ],
+   "text": "",
+   "buttons": []
+  },
+  {
+   "name": "nothing shown",
+   "in": [
+    {
+     "welcome": {
+      "t": "welcome",
+      "volume": {
+       "level": 35,
+       "muted": false
+      },
+      "show": {
+       "kind": "none"
+      }
+     }
+    }
+   ],
+   "text": "",
+   "buttons": []
+  },
+  {
+   "name": "busy to an unpaired sender",
+   "in": [
+    {
+     "welcome": {
+      "t": "welcome",
+      "volume": {
+       "level": 35,
+       "muted": false
+      },
+      "show": {
+       "kind": "busy"
+      }
+     }
+    }
+   ],
+   "text": "▶ busy",
+   "buttons": []
+  },
+  {
+   "name": "media playing",
+   "in": [
+    {
+     "welcome": {
+      "t": "welcome",
+      "volume": {
+       "level": 35,
+       "muted": false
+      },
+      "show": {
+       "kind": "media",
+       "from": {
+        "id": "5f0c3a52-8d7e-4c1b-9a51-2b7d0e9f4c10",
+        "name": "Linux Laptop"
+       },
+       "title": "Big Buck Bunny",
+       "state": "playing",
+       "can": [
+        "play",
+        "pause",
+        "toggle",
+        "seek",
+        "skip",
+        "stop"
+       ]
+      }
+     }
+    }
+   ],
+   "text": "▶ showing Big Buck Bunny from Linux Laptop",
+   "buttons": [
+    {
+     "do": "pause",
+     "label": "Pause"
+    },
+    {
+     "do": "skip",
+     "by": -10,
+     "label": "Back 10 s"
+    },
+    {
+     "do": "skip",
+     "by": 10,
+     "label": "Forward 10 s"
+    },
+    {
+     "do": "stop",
+     "label": "Stop the show"
+    }
+   ]
+  },
+  {
+   "name": "media paused",
+   "in": [
+    {
+     "welcome": {
+      "t": "welcome",
+      "volume": {
+       "level": 35,
+       "muted": false
+      },
+      "show": {
+       "kind": "media",
+       "from": {
+        "id": "5f0c3a52-8d7e-4c1b-9a51-2b7d0e9f4c10",
+        "name": "Linux Laptop"
+       },
+       "title": "Big Buck Bunny",
+       "state": "paused",
+       "can": [
+        "play",
+        "pause",
+        "toggle",
+        "seek",
+        "skip",
+        "stop"
+       ]
+      }
+     }
+    }
+   ],
+   "text": "⏸ paused Big Buck Bunny from Linux Laptop",
+   "buttons": [
+    {
+     "do": "play",
+     "label": "Play"
+    },
+    {
+     "do": "skip",
+     "by": -10,
+     "label": "Back 10 s"
+    },
+    {
+     "do": "skip",
+     "by": 10,
+     "label": "Forward 10 s"
+    },
+    {
+     "do": "stop",
+     "label": "Stop the show"
+    }
+   ]
+  },
+  {
+   "name": "loading reads as showing",
+   "in": [
+    {
+     "welcome": {
+      "t": "welcome",
+      "volume": {
+       "level": 35,
+       "muted": false
+      },
+      "show": {
+       "kind": "media",
+       "from": {
+        "id": "5f0c3a52-8d7e-4c1b-9a51-2b7d0e9f4c10",
+        "name": "Linux Laptop"
+       },
+       "title": "News",
+       "state": "loading",
+       "live": true,
+       "can": [
+        "play",
+        "pause",
+        "toggle",
+        "stop"
+       ]
+      }
+     }
+    }
+   ],
+   "text": "▶ showing News from Linux Laptop",
+   "buttons": [
+    {
+     "do": "pause",
+     "label": "Pause"
+    },
+    {
+     "do": "stop",
+     "label": "Stop the show"
+    }
+   ]
+  },
+  {
+   "name": "episodes",
+   "in": [
+    {
+     "welcome": {
+      "t": "welcome",
+      "volume": {
+       "level": 35,
+       "muted": false
+      },
+      "show": {
+       "kind": "media",
+       "from": {
+        "id": "5f0c3a52-8d7e-4c1b-9a51-2b7d0e9f4c10",
+        "name": "Linux Laptop"
+       },
+       "title": "Episode 5",
+       "state": "playing",
+       "can": [
+        "play",
+        "pause",
+        "toggle",
+        "seek",
+        "skip",
+        "stop",
+        "next",
+        "prev"
+       ]
+      }
+     }
+    }
+   ],
+   "text": "▶ showing Episode 5 from Linux Laptop",
+   "buttons": [
+    {
+     "do": "prev",
+     "label": "Previous"
+    },
+    {
+     "do": "pause",
+     "label": "Pause"
+    },
+    {
+     "do": "skip",
+     "by": -10,
+     "label": "Back 10 s"
+    },
+    {
+     "do": "skip",
+     "by": 10,
+     "label": "Forward 10 s"
+    },
+    {
+     "do": "next",
+     "label": "Next"
+    },
+    {
+     "do": "stop",
+     "label": "Stop the show"
+    }
+   ]
+  },
+  {
+   "name": "my own show",
+   "in": [
+    {
+     "welcome": {
+      "t": "welcome",
+      "volume": {
+       "level": 35,
+       "muted": false
+      },
+      "show": {
+       "kind": "media",
+       "from": {
+        "id": "11111111-2222-4333-8444-555555555555",
+        "name": "Whatever"
+       },
+       "title": "Big Buck Bunny",
+       "state": "playing",
+       "can": [
+        "stop"
+       ]
+      }
+     }
+    }
+   ],
+   "text": "▶ showing Big Buck Bunny from this device",
+   "buttons": [
+    {
+     "do": "stop",
+     "label": "Stop the show"
+    }
+   ]
+  },
+  {
+   "name": "mirror without a title",
+   "in": [
+    {
+     "welcome": {
+      "t": "welcome",
+      "volume": {
+       "level": 35,
+       "muted": false
+      },
+      "show": {
+       "kind": "mirror",
+       "from": {
+        "id": "5f0c3a52-8d7e-4c1b-9a51-2b7d0e9f4c10",
+        "name": "Linux Laptop"
+       },
+       "can": [
+        "stop"
+       ]
+      }
+     }
+    }
+   ],
+   "text": "▶ showing screen from Linux Laptop",
+   "buttons": [
+    {
+     "do": "stop",
+     "label": "Stop the show"
+    }
+   ]
+  },
+  {
+   "name": "mirror with music paused",
+   "in": [
+    {
+     "welcome": {
+      "t": "welcome",
+      "volume": {
+       "level": 35,
+       "muted": false
+      },
+      "show": {
+       "kind": "mirror",
+       "from": {
+        "id": "5f0c3a52-8d7e-4c1b-9a51-2b7d0e9f4c10",
+        "name": "Linux Laptop"
+       },
+       "title": "Song — Artist",
+       "state": "paused",
+       "can": [
+        "play",
+        "pause",
+        "toggle",
+        "next",
+        "prev",
+        "stop"
+       ]
+      }
+     }
+    }
+   ],
+   "text": "⏸ paused Song — Artist from Linux Laptop",
+   "buttons": [
+    {
+     "do": "prev",
+     "label": "Previous"
+    },
+    {
+     "do": "play",
+     "label": "Play"
+    },
+    {
+     "do": "next",
+     "label": "Next"
+    },
+    {
+     "do": "stop",
+     "label": "Stop the show"
+    }
+   ]
+  },
+  {
+   "name": "sound only",
+   "in": [
+    {
+     "welcome": {
+      "t": "welcome",
+      "volume": {
+       "level": 35,
+       "muted": false
+      },
+      "show": {
+       "kind": "audio",
+       "from": {
+        "id": "5f0c3a52-8d7e-4c1b-9a51-2b7d0e9f4c10",
+        "name": "Linux Laptop"
+       },
+       "can": [
+        "stop"
+       ]
+      }
+     }
+    }
+   ],
+   "text": "▶ showing sound from Linux Laptop",
+   "buttons": [
+    {
+     "do": "stop",
+     "label": "Stop the show"
+    }
+   ]
+  },
+  {
+   "name": "photos count from one",
+   "in": [
+    {
+     "welcome": {
+      "t": "welcome",
+      "volume": {
+       "level": 35,
+       "muted": false
+      },
+      "show": {
+       "kind": "photo",
+       "from": {
+        "id": "5f0c3a52-8d7e-4c1b-9a51-2b7d0e9f4c10",
+        "name": "Linux Laptop"
+       },
+       "title": "IMG_0001.jpg",
+       "at": 0,
+       "of": 12,
+       "can": [
+        "next",
+        "stop"
+       ]
+      }
+     }
+    }
+   ],
+   "text": "▶ showing IMG_0001.jpg 1/12 from Linux Laptop",
+   "buttons": [
+    {
+     "do": "next",
+     "label": "Next"
+    },
+    {
+     "do": "stop",
+     "label": "Stop the show"
+    }
+   ]
+  },
+  {
+   "name": "photos without a name",
+   "in": [
+    {
+     "welcome": {
+      "t": "welcome",
+      "volume": {
+       "level": 35,
+       "muted": false
+      },
+      "show": {
+       "kind": "photo",
+       "from": {
+        "id": "5f0c3a52-8d7e-4c1b-9a51-2b7d0e9f4c10",
+        "name": "Linux Laptop"
+       },
+       "at": 11,
+       "of": 12,
+       "can": [
+        "prev",
+        "stop"
+       ]
+      }
+     }
+    }
+   ],
+   "text": "▶ showing photos 12/12 from Linux Laptop",
+   "buttons": [
+    {
+     "do": "prev",
+     "label": "Previous"
+    },
+    {
+     "do": "stop",
+     "label": "Stop the show"
+    }
+   ]
+  },
+  {
+   "name": "document page",
+   "in": [
+    {
+     "welcome": {
+      "t": "welcome",
+      "volume": {
+       "level": 35,
+       "muted": false
+      },
+      "show": {
+       "kind": "doc",
+       "from": {
+        "id": "5f0c3a52-8d7e-4c1b-9a51-2b7d0e9f4c10",
+        "name": "Linux Laptop"
+       },
+       "title": "slides.pdf",
+       "at": 2,
+       "of": 12,
+       "can": [
+        "next",
+        "prev",
+        "stop"
+       ]
+      }
+     }
+    }
+   ],
+   "text": "▶ showing slides.pdf 3/12 from Linux Laptop",
+   "buttons": [
+    {
+     "do": "prev",
+     "label": "Previous"
+    },
+    {
+     "do": "next",
+     "label": "Next"
+    },
+    {
+     "do": "stop",
+     "label": "Stop the show"
+    }
+   ]
+  },
+  {
+   "name": "document without pages yet",
+   "in": [
+    {
+     "welcome": {
+      "t": "welcome",
+      "volume": {
+       "level": 35,
+       "muted": false
+      },
+      "show": {
+       "kind": "doc",
+       "from": {
+        "id": "5f0c3a52-8d7e-4c1b-9a51-2b7d0e9f4c10",
+        "name": "Linux Laptop"
+       },
+       "title": "slides.pdf",
+       "at": 0,
+       "can": [
+        "stop"
+       ]
+      }
+     }
+    }
+   ],
+   "text": "▶ showing slides.pdf from Linux Laptop",
+   "buttons": [
+    {
+     "do": "stop",
+     "label": "Stop the show"
+    }
+   ]
+  },
+  {
+   "name": "no name for the sender",
+   "in": [
+    {
+     "welcome": {
+      "t": "welcome",
+      "volume": {
+       "level": 35,
+       "muted": false
+      },
+      "show": {
+       "kind": "media",
+       "from": {
+        "id": "x"
+       },
+       "title": "Film",
+       "can": []
+      }
+     }
+    }
+   ],
+   "text": "▶ showing Film from another device",
+   "buttons": []
+  },
+  {
+   "name": "no from at all",
+   "in": [
+    {
+     "welcome": {
+      "t": "welcome",
+      "volume": {
+       "level": 35,
+       "muted": false
+      },
+      "show": {
+       "kind": "media",
+       "title": "Film"
+      }
+     }
+    }
+   ],
+   "text": "▶ showing Film from another device",
+   "buttons": []
+  },
+  {
+   "name": "title cleaned",
+   "in": [
+    {
+     "welcome": {
+      "t": "welcome",
+      "volume": {
+       "level": 35,
+       "muted": false
+      },
+      "show": {
+       "kind": "media",
+       "from": {
+        "id": "x",
+        "name": " Linux‮\tLaptop "
+       },
+       "title": "  Big\n\nBuck​ Bunny  ",
+       "can": [
+        "stop"
+       ]
+      }
+     }
+    }
+   ],
+   "text": "▶ showing Big Buck Bunny from Linux Laptop",
+   "buttons": [
+    {
+     "do": "stop",
+     "label": "Stop the show"
+    }
+   ]
+  },
+  {
+   "name": "long title cut at 60",
+   "in": [
+    {
+     "welcome": {
+      "t": "welcome",
+      "volume": {
+       "level": 35,
+       "muted": false
+      },
+      "show": {
+       "kind": "media",
+       "from": {
+        "id": "5f0c3a52-8d7e-4c1b-9a51-2b7d0e9f4c10",
+        "name": "Linux Laptop"
+       },
+       "title": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA BCDEF",
+       "can": []
+      }
+     }
+    }
+   ],
+   "text": "▶ showing AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA… from Linux Laptop",
+   "buttons": []
+  },
+  {
+   "name": "60 exactly is not cut",
+   "in": [
+    {
+     "welcome": {
+      "t": "welcome",
+      "volume": {
+       "level": 35,
+       "muted": false
+      },
+      "show": {
+       "kind": "media",
+       "from": {
+        "id": "5f0c3a52-8d7e-4c1b-9a51-2b7d0e9f4c10",
+        "name": "Linux Laptop"
+       },
+       "title": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+       "can": []
+      }
+     }
+    }
+   ],
+   "text": "▶ showing BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB from Linux Laptop",
+   "buttons": []
+  },
+  {
+   "name": "empty title by kind",
+   "in": [
+    {
+     "welcome": {
+      "t": "welcome",
+      "volume": {
+       "level": 35,
+       "muted": false
+      },
+      "show": {
+       "kind": "media",
+       "from": {
+        "id": "5f0c3a52-8d7e-4c1b-9a51-2b7d0e9f4c10",
+        "name": "Linux Laptop"
+       },
+       "title": "   ",
+       "can": []
+      }
+     }
+    }
+   ],
+   "text": "▶ showing video from Linux Laptop",
+   "buttons": []
+  },
+  {
+   "name": "unknown kind shows nothing",
+   "in": [
+    {
+     "welcome": {
+      "t": "welcome",
+      "volume": {
+       "level": 35,
+       "muted": false
+      },
+      "show": {
+       "kind": "game",
+       "from": {
+        "id": "5f0c3a52-8d7e-4c1b-9a51-2b7d0e9f4c10",
+        "name": "Linux Laptop"
+       },
+       "title": "X",
+       "can": [
+        "stop"
+       ]
+      }
+     }
+    }
+   ],
+   "text": "",
+   "buttons": []
+  },
+  {
+   "name": "can of the wrong type offers nothing",
+   "in": [
+    {
+     "welcome": {
+      "t": "welcome",
+      "volume": {
+       "level": 35,
+       "muted": false
+      },
+      "show": {
+       "kind": "media",
+       "from": {
+        "id": "5f0c3a52-8d7e-4c1b-9a51-2b7d0e9f4c10",
+        "name": "Linux Laptop"
+       },
+       "title": "X",
+       "can": "stop"
+      }
+     }
+    }
+   ],
+   "text": "▶ showing X from Linux Laptop",
+   "buttons": []
+  },
+  {
+   "name": "unknown can entries are skipped",
+   "in": [
+    {
+     "welcome": {
+      "t": "welcome",
+      "volume": {
+       "level": 35,
+       "muted": false
+      },
+      "show": {
+       "kind": "media",
+       "from": {
+        "id": "5f0c3a52-8d7e-4c1b-9a51-2b7d0e9f4c10",
+        "name": "Linux Laptop"
+       },
+       "title": "X",
+       "can": [
+        "volume",
+        "stop",
+        3
+       ]
+      }
+     }
+    }
+   ],
+   "text": "▶ showing X from Linux Laptop",
+   "buttons": [
+    {
+     "do": "stop",
+     "label": "Stop the show"
+    }
+   ]
+  },
+  {
+   "name": "toggle alone gives pause or play",
+   "in": [
+    {
+     "welcome": {
+      "t": "welcome",
+      "volume": {
+       "level": 35,
+       "muted": false
+      },
+      "show": {
+       "kind": "mirror",
+       "from": {
+        "id": "5f0c3a52-8d7e-4c1b-9a51-2b7d0e9f4c10",
+        "name": "Linux Laptop"
+       },
+       "state": "paused",
+       "can": [
+        "toggle"
+       ]
+      }
+     }
+    }
+   ],
+   "text": "⏸ paused screen from Linux Laptop",
+   "buttons": [
+    {
+     "do": "toggle",
+     "label": "Play"
+    }
+   ]
+  },
+  {
+   "name": "a push replaces the welcome's show",
+   "in": [
+    {
+     "welcome": {
+      "t": "welcome",
+      "volume": {
+       "level": 35,
+       "muted": false
+      },
+      "show": {
+       "kind": "media",
+       "from": {
+        "id": "5f0c3a52-8d7e-4c1b-9a51-2b7d0e9f4c10",
+        "name": "Linux Laptop"
+       },
+       "title": "Film",
+       "state": "playing",
+       "can": [
+        "play",
+        "pause",
+        "toggle",
+        "seek",
+        "skip",
+        "stop"
+       ]
+      }
+     }
+    },
+    {
+     "msg": {
+      "t": "show_state",
+      "show": {
+       "kind": "doc",
+       "from": {
+        "id": "5f0c3a52-8d7e-4c1b-9a51-2b7d0e9f4c10",
+        "name": "Linux Laptop"
+       },
+       "title": "slides.pdf",
+       "at": 0,
+       "of": 3,
+       "can": [
+        "next",
+        "stop"
+       ]
+      }
+     }
+    }
+   ],
+   "text": "▶ showing slides.pdf 1/3 from Linux Laptop",
+   "buttons": [
+    {
+     "do": "next",
+     "label": "Next"
+    },
+    {
+     "do": "stop",
+     "label": "Stop the show"
+    }
+   ]
+  },
+  {
+   "name": "a push of none clears it",
+   "in": [
+    {
+     "welcome": {
+      "t": "welcome",
+      "volume": {
+       "level": 35,
+       "muted": false
+      },
+      "show": {
+       "kind": "media",
+       "from": {
+        "id": "5f0c3a52-8d7e-4c1b-9a51-2b7d0e9f4c10",
+        "name": "Linux Laptop"
+       },
+       "title": "Film",
+       "can": [
+        "play",
+        "pause",
+        "toggle",
+        "seek",
+        "skip",
+        "stop"
+       ]
+      }
+     }
+    },
+    {
+     "msg": {
+      "t": "show_state",
+      "show": {
+       "kind": "none"
+      }
+     }
+    }
+   ],
+   "text": "",
+   "buttons": []
+  },
+  {
+   "name": "a later welcome without show clears it",
+   "in": [
+    {
+     "msg": {
+      "t": "show_state",
+      "show": {
+       "kind": "media",
+       "from": {
+        "id": "5f0c3a52-8d7e-4c1b-9a51-2b7d0e9f4c10",
+        "name": "Linux Laptop"
+       },
+       "title": "Film",
+       "can": [
+        "stop"
+       ]
+      }
+     }
+    },
+    {
+     "welcome": {
+      "t": "welcome",
+      "volume": {
+       "level": 35,
+       "muted": false
+      }
+     }
+    }
+   ],
+   "text": "",
+   "buttons": []
+  },
+  {
+   "name": "a push without show changes nothing",
+   "in": [
+    {
+     "welcome": {
+      "t": "welcome",
+      "volume": {
+       "level": 35,
+       "muted": false
+      },
+      "show": {
+       "kind": "media",
+       "from": {
+        "id": "5f0c3a52-8d7e-4c1b-9a51-2b7d0e9f4c10",
+        "name": "Linux Laptop"
+       },
+       "title": "Film",
+       "state": "playing",
+       "can": [
+        "stop"
+       ]
+      }
+     }
+    },
+    {
+     "msg": {
+      "t": "show_state"
+     }
+    }
+   ],
+   "text": "▶ showing Film from Linux Laptop",
+   "buttons": [
+    {
+     "do": "stop",
+     "label": "Stop the show"
+    }
+   ]
+  },
+  {
+   "name": "a young failed query keeps it",
+   "in": [
+    {
+     "welcome": {
+      "t": "welcome",
+      "volume": {
+       "level": 35,
+       "muted": false
+      },
+      "show": {
+       "kind": "media",
+       "from": {
+        "id": "5f0c3a52-8d7e-4c1b-9a51-2b7d0e9f4c10",
+        "name": "Linux Laptop"
+       },
+       "title": "Film",
+       "can": [
+        "stop"
+       ]
+      }
+     }
+    },
+    {
+     "failed": {
+      "heard_s_ago": 60
+     }
+    }
+   ],
+   "text": "▶ showing Film from Linux Laptop",
+   "buttons": [
+    {
+     "do": "stop",
+     "label": "Stop the show"
+    }
+   ]
+  },
+  {
+   "name": "an old failed query clears it",
+   "in": [
+    {
+     "welcome": {
+      "t": "welcome",
+      "volume": {
+       "level": 35,
+       "muted": false
+      },
+      "show": {
+       "kind": "media",
+       "from": {
+        "id": "5f0c3a52-8d7e-4c1b-9a51-2b7d0e9f4c10",
+        "name": "Linux Laptop"
+       },
+       "title": "Film",
+       "can": [
+        "stop"
+       ]
+      }
+     }
+    },
+    {
+     "failed": {
+      "heard_s_ago": 121
+     }
+    }
+   ],
+   "text": "",
+   "buttons": []
+  }
+ ],
+ "commands": {
+  "about": "What a sender sends for a button: a media_cmd with do, and by for skip, to the TV, on a TLS connection with its pin whose hello says want [control] (or on a connection it has open).",
+  "example": {
+   "t": "media_cmd",
+   "do": "skip",
+   "by": 10
+  }
+ },
+ "query": {
+  "about": "The end to end: a fake Luch receiver whose welcome carries this show. The sender asks it with its own short query (as its menu does; a paired TV over TLS with its pin, here the fake's plain port), says the line it shows, presses the button labelled press with its own control code, which sends on a connection of its own: hello (not a probe) with want [control], the media_cmd, bye. sent: what the fake must have got.",
+  "welcome": {
+   "t": "welcome",
+   "v": 1,
+   "id": "0b6f1c2a-5d1e-4c33-9a57-1f2e3d4c5b6a",
+   "name": "Living room TV",
+   "tls_port": 47802,
+   "volume": {
+    "level": 35,
+    "muted": false
+   },
+   "show": {
+    "kind": "media",
+    "from": {
+     "id": "5f0c3a52-8d7e-4c1b-9a51-2b7d0e9f4c10",
+     "name": "Linux Laptop"
+    },
+    "title": "Big Buck Bunny",
+    "state": "playing",
+    "pos": 12.5,
+    "dur": 596.5,
+    "rate": 1.0,
+    "live": false,
+    "can": [
+     "play",
+     "pause",
+     "toggle",
+     "seek",
+     "skip",
+     "stop"
+    ]
+   }
+  },
+  "text": "▶ showing Big Buck Bunny from Linux Laptop",
+  "press": "Forward 10 s",
+  "sent": {
+   "t": "media_cmd",
+   "do": "skip",
+   "by": 10
+  }
+ }
+}
