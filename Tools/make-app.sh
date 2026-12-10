@@ -153,7 +153,7 @@ fi
 # Unset: the Developer ID in the keychain (`security find-identity -v -p codesigning`), so that every build has the
 # same designated requirement (bundle id and team) and keeps its Screen Recording and Local Network grants.
 if [ -z "${SIGN_ID+set}" ]; then
-    SIGN_ID=$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/"Developer ID Application/ {print $2; exit}')
+    SIGN_ID=$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/"Developer ID Application/ {print $2; exit}' || true)
 fi
 [ "$SIGN_ID" = "-" ] && SIGN_ID=""
 LIBS="$APP/Contents/Frameworks/libLuchNowPlaying.dylib"
@@ -162,14 +162,17 @@ LIBS="$APP/Contents/Frameworks/libLuchNowPlaying.dylib"
 # devices the runtime then needs named (the microphone for calibration and finding by sound, the camera for QR codes).
 OPTS=""
 case "$SIGN_ID" in
-    "Developer ID"*|[0-9A-F]*) if security find-identity -v -p codesigning | grep -F "$SIGN_ID" | grep -q "Developer ID"; then
-        OPTS="--options runtime --timestamp --entitlements Tools/Luch.entitlements"; fi ;;
+    "Developer ID"*|[0-9A-F]*) IDS=$(security find-identity -v -p codesigning || true)
+        if echo "$IDS" | grep -F "$SIGN_ID" | grep "Developer ID" >/dev/null; then OPTS="--options runtime --timestamp"; fi ;;
 esac
 if [ -n "$SIGN_ID" ]; then
     # shellcheck disable=SC2086
     codesign --force $OPTS --sign "$SIGN_ID" $LIBS "$APP/Contents/MacOS/luchctl"
+    # The entitlements are the app's alone: luchctl and the libraries get the runtime and a timestamp only.
+    ENT=""
+    [ -n "$OPTS" ] && ENT="--entitlements Tools/Luch.entitlements"
     # shellcheck disable=SC2086
-    if ! codesign --force $OPTS --sign "$SIGN_ID" "$APP"; then
+    if ! codesign --force $OPTS $ENT --sign "$SIGN_ID" "$APP"; then
         echo "codesign failed with: $SIGN_ID" >&2
         exit 1
     fi

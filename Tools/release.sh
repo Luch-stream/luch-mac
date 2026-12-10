@@ -35,7 +35,7 @@ OUT=".build/dist"
 die() { echo "release: $*" >&2; exit 1; }
 
 if [ -z "${SIGN_ID:-}" ]; then
-    SIGN_ID=$(security find-identity -v -p codesigning | awk -F'"' '/"Developer ID Application/ {print $2; exit}')
+    SIGN_ID=$(security find-identity -v -p codesigning | awk -F'"' '/"Developer ID Application/ {print $2; exit}' || true)
 fi
 [ -n "$SIGN_ID" ] || die 'no "Developer ID Application" identity in the keychain (security find-identity -v -p codesigning)'
 case "$SIGN_ID" in "Developer ID Application"*) ;; *) die "not a Developer ID Application identity: $SIGN_ID" ;; esac
@@ -44,13 +44,19 @@ if [ "${SKIP_NOTARIZE:-0}" != "1" ]; then
     xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null 2>&1 \
         || die "no notarytool profile \"$NOTARY_PROFILE\": xcrun notarytool store-credentials $NOTARY_PROFILE --apple-id <id> --team-id $TEAM_ID"
 fi
+# What is published as $TAG is $TAG: the tag's commit checked out, nothing changed (a dry run may differ).
+if [ "$(git rev-parse "$TAG^{commit}" 2>/dev/null)" != "$(git rev-parse HEAD)" ] || [ -n "$(git status --porcelain)" ]; then
+    [ "${SKIP_NOTARIZE:-0}" = "1" ] || die "check out $TAG with a clean tree first (git checkout $TAG)"
+    echo "release: warning: HEAD is not a clean $TAG (a dry run only)"
+fi
 echo "Signing $TAG as: $SIGN_ID"
 
 # notarytool submit, failing on anything but Accepted with Apple's log.
 notarize() {
     local json
     json=$(mktemp)
-    xcrun notarytool submit "$1" --keychain-profile "$NOTARY_PROFILE" --wait --output-format json > "$json"
+    xcrun notarytool submit "$1" --keychain-profile "$NOTARY_PROFILE" --wait --output-format json > "$json" \
+        || { rm -f "$json"; die "notarytool could not submit $(basename "$1")"; }
     local status id
     status=$(plutil -extract status raw -o - "$json")
     id=$(plutil -extract id raw -o - "$json")
@@ -63,6 +69,8 @@ notarize() {
     rm -f "$json"
 }
 
+# A fresh bundle: nothing of an earlier build (an old library, a ticket) sealed into the release.
+rm -rf "$APP"
 SIGN_ID="$SIGN_ID" VERSION="$TAG" ./Tools/make-app.sh
 
 codesign --verify --deep --strict --verbose=2 "$APP"
@@ -71,10 +79,15 @@ codesign --verify --deep --strict --verbose=2 "$APP"
 DR=$(codesign -d -r- "$APP" 2>&1 | sed -n 's/^designated => //p')
 echo "designated => $DR"
 case "$DR" in *"anchor apple generic"*"subject.OU] = $TEAM_ID"*) ;; *) die "the designated requirement is not the team's" ;; esac
-codesign -d --entitlements - "$APP" 2>/dev/null | grep -q device.audio-input || die "$APP lacks Tools/Luch.entitlements"
-codesign -dv "$APP" 2>&1 | grep -q 'flags=.*runtime' || die "$APP is not signed with the hardened runtime"
+# Read whole first: grep -q leaving early would fail the pipe under pipefail.
+ENT=$(codesign -d --entitlements - "$APP" 2>/dev/null || true)
+case "$ENT" in *device.audio-input*) ;; *) die "$APP lacks Tools/Luch.entitlements" ;; esac
+INFO=$(codesign -dv "$APP" 2>&1)
+case "$INFO" in *"(runtime)"*) ;; *) die "$APP is not signed with the hardened runtime" ;; esac
 
-ARCH=$(lipo -archs "$APP/Contents/MacOS/LuchApp" | tr ' ' '-')
+# One architecture per zip: the updater looks for `-<its arch>.zip` (Sources/LuchUpdate/Release.swift).
+ARCH=$(lipo -archs "$APP/Contents/MacOS/LuchApp")
+case "$ARCH" in arm64|x86_64) ;; *) die "one architecture per release zip, not: $ARCH" ;; esac
 NAME="Luch-macOS-$TAG-$ARCH"
 rm -rf "$OUT"
 mkdir -p "$OUT"
@@ -115,8 +128,13 @@ echo ""
 ANSWER="${UPLOAD:-}"
 [ -n "$ANSWER" ] || read -r -p "Upload to $REPO's release $TAG? [y/N] " ANSWER
 if [ "$ANSWER" = "y" ]; then
-    gh release view "$TAG" -R "$REPO" >/dev/null 2>&1 || gh release create "$TAG" -R "$REPO" --verify-tag --generate-notes
-    gh release upload "$TAG" -R "$REPO" --clobber "$OUT/$NAME.zip" "$OUT/$NAME.zip.sha256" "$OUT/$NAME.dmg"
+    FILES=("$OUT/$NAME.zip" "$OUT/$NAME.zip.sha256" "$OUT/$NAME.dmg")
+    if gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
+        gh release upload "$TAG" -R "$REPO" --clobber "${FILES[@]}"
+    else
+        # Made with its files, so that the newest release never stands without the zip the updater looks for.
+        gh release create "$TAG" -R "$REPO" --verify-tag --generate-notes "${FILES[@]}"
+    fi
 else
     echo "Not uploaded. Files are in $OUT."
 fi

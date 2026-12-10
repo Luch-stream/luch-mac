@@ -58,7 +58,7 @@ PLIST
 
 # Unset: the Developer ID in the keychain, as make-app.sh; SIGN_ID=- signs ad hoc.
 if [ -z "${SIGN_ID+set}" ]; then
-    SIGN_ID=$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/"Developer ID Application/ {print $2; exit}')
+    SIGN_ID=$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/"Developer ID Application/ {print $2; exit}' || true)
 fi
 [ "$SIGN_ID" = "-" ] && SIGN_ID=""
 LIBS=""
@@ -67,8 +67,8 @@ LIBS=""
 # network, which need no entitlement outside the sandbox).
 OPTS=""
 case "$SIGN_ID" in
-    "Developer ID"*|[0-9A-F]*) if security find-identity -v -p codesigning | grep -F "$SIGN_ID" | grep -q "Developer ID"; then
-        OPTS="--options runtime --timestamp"; fi ;;
+    "Developer ID"*|[0-9A-F]*) IDS=$(security find-identity -v -p codesigning || true)
+        if echo "$IDS" | grep -F "$SIGN_ID" | grep "Developer ID" >/dev/null; then OPTS="--options runtime --timestamp"; fi ;;
 esac
 if [ -n "$SIGN_ID" ]; then
     # shellcheck disable=SC2086
