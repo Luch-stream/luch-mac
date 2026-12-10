@@ -341,6 +341,243 @@ public enum Convert {
         s.split(omittingEmptySubsequences: true) { !($0.isASCII && ($0.isLetter || $0.isNumber)) }.contains { $0 == w }
     }
 
+    /// The RFC 6381 names of the tracks in an fMP4 init piece, in its order (`avc1.64001F`, `hvc1.2.4.L153.B0`,
+    /// `av01.0.08M.10`, `vp09.00.31.08`, `mp4a.40.2`, `ac-3`, `ec-3`, `Opus`, `fLaC`, `alac`): a master playlist's
+    /// CODECS, which a Cast receiver reads (PROTOCOL.md 4b). None at all when a track cannot be named (an entry of
+    /// another kind, a box that does not parse): a CODECS without one of its tracks would tell the receiver the variant
+    /// has no picture, or no sound. luch-proto's convert::init_codecs.
+    public static func initCodecs(_ initPiece: Data) -> [String] {
+        var out: [String] = []
+        return walk([UInt8](initPiece)[...], &out) ? out : []
+    }
+
+    /// The boxes in `d`, as (type, body).
+    private static func boxes(_ d: ArraySlice<UInt8>) -> [(String, ArraySlice<UInt8>)] {
+        var out: [(String, ArraySlice<UInt8>)] = []
+        var i = d.startIndex
+        while d.endIndex - i >= 8 {
+            var size = Int(d[i]) << 24 | Int(d[i + 1]) << 16 | Int(d[i + 2]) << 8 | Int(d[i + 3])
+            let kind = String(decoding: d[(i + 4)..<(i + 8)], as: UTF8.self)
+            var head = 8
+            if size == 0 {
+                size = d.endIndex - i
+            } else if size == 1 {
+                guard i + 16 <= d.endIndex else { break }
+                let big = d[(i + 8)..<(i + 16)].reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
+                guard big <= UInt64(d.endIndex - i) else { break }
+                size = Int(big)
+                head = 16
+            }
+            guard size >= head, size <= d.endIndex - i else { break }
+            out.append((kind, d[(i + head)..<(i + size)]))
+            i += size
+        }
+        return out
+    }
+
+    /// The tracks' names into `out`; false when one cannot be named.
+    private static func walk(_ d: ArraySlice<UInt8>, _ out: inout [String]) -> Bool {
+        for (kind, body) in boxes(d) {
+            switch kind {
+            case "moov", "trak", "mdia", "minf", "stbl":
+                if !walk(body, &out) { return false }
+            // Its version and flags, its count, then the sample entries.
+            case "stsd":
+                guard body.count >= 8 else { return false }
+                for (entry, e) in boxes(body.dropFirst(8)) {
+                    guard let c = entryCodec(entry, e) else { return false }
+                    out.append(c)
+                }
+            default: break
+            }
+        }
+        return true
+    }
+
+    /// A sample entry's name, from its configuration box where the name carries the profile and level.
+    private static func entryCodec(_ kind: String, _ e: ArraySlice<UInt8>) -> String? {
+        // A visual sample entry's fields take 78 bytes before its boxes; a sound one's 28.
+        func child(_ skip: Int, _ want: String) -> [UInt8]? {
+            guard e.count >= skip else { return nil }
+            return boxes(e.dropFirst(skip)).first { $0.0 == want }.map { [UInt8]($0.1) }
+        }
+        func hex2(_ b: UInt8) -> String { String(format: "%02X", b) }
+        switch kind {
+        case "avc1", "avc3":
+            guard let c = child(78, "avcC"), c.count > 3 else { return nil }
+            return "\(kind).\(hex2(c[1]))\(hex2(c[2]))\(hex2(c[3]))"
+        case "hvc1", "hev1":
+            guard let c = child(78, "hvcC"), c.count > 12 else { return nil }
+            let b1 = c[1]
+            let space = ["", "A", "B", "C"][Int(b1 >> 6)]
+            let flags = UInt32(c[2]) << 24 | UInt32(c[3]) << 16 | UInt32(c[4]) << 8 | UInt32(c[5])
+            var compat: UInt32 = 0
+            for bit in 0..<32 where flags & (1 << UInt32(bit)) != 0 { compat |= 1 << UInt32(31 - bit) }
+            let tier = b1 & 0x20 != 0 ? "H" : "L"
+            var s = "\(kind).\(space)\(b1 & 0x1f).\(String(compat, radix: 16, uppercase: true)).\(tier)\(c[12])"
+            var cons = Array(c[6..<12])
+            while cons.last == 0 { cons.removeLast() }
+            for b in cons { s += "." + String(b, radix: 16, uppercase: true) }
+            return s
+        case "av01":
+            guard let c = child(78, "av1C"), c.count > 2 else { return nil }
+            let (b1, b2) = (c[1], c[2])
+            let depth = b2 & 0x40 != 0 ? (b2 & 0x20 != 0 ? 12 : 10) : 8
+            let tier = b2 & 0x80 != 0 ? "H" : "M"
+            return String(format: "av01.%d.%02d%@.%02d", Int(b1 >> 5), Int(b1 & 0x1f), tier, depth)
+        case "vp09":
+            // A FullBox: version and flags, then profile, level, and the bit depth in the next byte's top 4 bits.
+            guard let c = child(78, "vpcC"), c.count > 6 else { return nil }
+            return String(format: "vp09.%02d.%02d.%02d", Int(c[4]), Int(c[5]), Int(c[6] >> 4))
+        case "mp4a":
+            // Version and flags, then the descriptors: the decoder config (4) has the object type, its specific info
+            // (5) the audio object type in its first 5 bits.
+            guard let esds = child(28, "esds"), esds.count > 4, let (oti, aot) = esdsTypes(esds[4...]) else { return nil }
+            let o = String(oti, radix: 16, uppercase: true)
+            // The audio object type is said for MPEG-4 audio (0x40) only.
+            if let a = aot, oti == 0x40 { return "mp4a.\(o).\(a)" }
+            return "mp4a.\(o)"
+        // By their sample entries' codes, as RFC 6381 and HLS name them.
+        case "ac-3", "ec-3", "Opus", "fLaC", "alac":
+            return kind
+        default:
+            return nil
+        }
+    }
+
+    /// The object type and the audio object type in an ES descriptor's decoder config.
+    private static func esdsTypes(_ d: ArraySlice<UInt8>) -> (UInt8, UInt8?)? {
+        // A descriptor: its tag, its length in up to 4 bytes of 7 bits, its body.
+        func desc(_ d: ArraySlice<UInt8>) -> (UInt8, ArraySlice<UInt8>)? {
+            guard let tag = d.first else { return nil }
+            var len = 0
+            var i = d.startIndex + 1
+            while true {
+                guard i < d.endIndex else { return nil }
+                let b = d[i]
+                len = len << 7 | Int(b & 0x7f)
+                i += 1
+                if b & 0x80 == 0 || i - d.startIndex > 4 { break }
+            }
+            guard i + len <= d.endIndex else { return nil }
+            return (tag, d[i..<(i + len)])
+        }
+        guard let (tag, es) = desc(d), tag == 3, es.count > 2 else { return nil }
+        // ES_ID, then its flags and what they say follows.
+        let flags = es[es.startIndex + 2]
+        var i = es.startIndex + 3
+        if flags & 0x80 != 0 { i += 2 }
+        if flags & 0x40 != 0 {
+            guard i < es.endIndex else { return nil }
+            i += 1 + Int(es[i])
+        }
+        if flags & 0x20 != 0 { i += 2 }
+        guard i < es.endIndex, let (t, dc) = desc(es[i...]), t == 4, let oti = dc.first else { return nil }
+        // The object type, stream type, buffer size, max and average rates: 13 bytes, then the specific info.
+        var aot: UInt8?
+        if dc.count > 13, let (t5, dsi) = desc(dc.dropFirst(13)), t5 == 5, let b = dsi.first {
+            // 5 bits; 31 says 32 more than the 6 bits after them (xHE-AAC: 42).
+            if b >> 3 == 31 {
+                guard dsi.count > 1 else { return nil }
+                aot = 32 + ((b & 0x07) << 3 | dsi[dsi.startIndex + 1] >> 5)
+            } else {
+                aot = b >> 3
+            }
+        }
+        return (oti, aot)
+    }
+
+    /// A moved show's `start` (where the old TV was when it was asked) moved on by `took` seconds, the time its
+    /// conversion took to open: the old TV played on meanwhile. Not when it was paused, nor when it starts from the
+    /// beginning; to the millisecond (PROTOCOL.md 4p). Only for a moved show (CastOptions.moved). luchd's
+    /// started_later.
+    public static func startedLater(_ m: inout MediaPayload, took: Double) {
+        guard m.paused != true, let at = m.start, at > 0 else { return }
+        m.start = ((at + took * (m.rate ?? 1)) * 1000).rounded() / 1000
+    }
+
+    /// A master playlist of one variant, `media` (the media playlist's name, relative), with its CODECS, its
+    /// BANDWIDTH in bits a second and its RESOLUTION when it has a picture. luch-proto's convert::master_playlist.
+    /// A sound track of a converted file offered as an HLS audio rendition (EXT-X-MEDIA) beside the picture.
+    /// luch-proto's convert::AudioAlt.
+    public struct AudioAlt: Equatable, Sendable {
+        /// Its title, else its language, else "Sound N" (altName).
+        public var name: String
+        /// Its language as the file tags it; empty when none.
+        public var lang: String
+        public var channels: Int
+        /// Its media playlist, relative to the master playlist.
+        public var uri: String
+        /// The one played unless another is chosen.
+        public var isDefault: Bool
+        public init(name: String, lang: String, channels: Int, uri: String, isDefault: Bool) {
+            (self.name, self.lang, self.channels, self.uri, self.isDefault) = (name, lang, channels, uri, isDefault)
+        }
+    }
+
+    /// The name a rendition is listed under: `title`, else `lang`, else "Sound `n`"; no double quote or line break in
+    /// it. luch-proto's convert::alt_name.
+    public static func altName(title: String, lang: String, n: Int) -> String {
+        let name = [title, lang].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
+            ?? "Sound \(n)"
+        return String(name.unicodeScalars.map { c -> Character in
+            switch c {
+            case "\"": return "'"
+            case "\r", "\n": return " "
+            default: return Character(c)
+            }
+        })
+    }
+
+    /// Each sound track's rendition of a converted film (`plan` with that track chosen): nil copies it. A track the TV
+    /// plays as it is but an fMP4 piece does not carry goes as AAC; and when the renditions would not all be of one
+    /// codec, every one not AAC goes as AAC stereo. luch-proto's convert::rendition_sounds.
+    public static func renditionSounds(welcome: [String: JSONValue], probe: Probe, encoders: Encoders) -> [SoundOut?] {
+        let aacOut = SoundOut(codec: aac, ch: 2, kbps: 192)
+        var out: [SoundOut?] = probe.a.indices.map { k in
+            let p = plan(welcome: welcome, probe: probe, track: k, encoders: encoders)
+            return p.way == .direct && !mp4Sound.contains(probe.a[k].codec) ? aacOut : p.sound
+        }
+        let codec = { (k: Int, s: SoundOut?) in s?.codec ?? probe.a[k].codec }
+        if Set(out.enumerated().map { codec($0.offset, $0.element) }).count > 1 {
+            for k in out.indices where codec(k, out[k]) != aac { out[k] = aacOut }
+        }
+        return out
+    }
+
+    /// A master playlist whose one variant, `video` (the picture alone), takes its sound from `alts`, each its own
+    /// media playlist (EXT-X-MEDIA, TYPE=AUDIO, GROUP-ID "a"). With no `alts`, masterPlaylist. luch-proto's
+    /// convert::master_playlist_alts.
+    public static func masterPlaylistAlts(video: String, codecs: [String], bandwidth: Int, size: (Int, Int)?,
+                                          alts: [AudioAlt]) -> String {
+        if alts.isEmpty { return masterPlaylist(media: video, codecs: codecs, bandwidth: bandwidth, size: size) }
+        var out = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n"
+        var names: [String] = []
+        for (k, a) in alts.enumerated() {
+            // Every name in the group its own (RFC 8216 4.3.4.1.1): a repeated one gets its place, "eng (2)".
+            let name = names.contains(a.name) ? "\(a.name) (\(k + 1))" : a.name
+            names.append(name)
+            out += "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"\(name)\","
+            // A language tag is letters, digits and hyphens: any other is left out.
+            let tag = !a.lang.isEmpty && a.lang.unicodeScalars.allSatisfy {
+                $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "-")
+            }
+            if tag { out += "LANGUAGE=\"\(a.lang)\"," }
+            out += "DEFAULT=\(a.isDefault ? "YES" : "NO"),AUTOSELECT=YES,CHANNELS=\"\(a.channels)\",URI=\"\(a.uri)\"\n"
+        }
+        var inf = "BANDWIDTH=\(bandwidth)"
+        if !codecs.isEmpty { inf += ",CODECS=\"\(codecs.joined(separator: ","))\"" }
+        if let (w, h) = size { inf += ",RESOLUTION=\(w)x\(h)" }
+        return out + "#EXT-X-STREAM-INF:\(inf),AUDIO=\"a\"\n\(video)\n"
+    }
+
+    public static func masterPlaylist(media: String, codecs: [String], bandwidth: Int, size: (Int, Int)?) -> String {
+        var inf = "BANDWIDTH=\(bandwidth)"
+        if !codecs.isEmpty { inf += ",CODECS=\"\(codecs.joined(separator: ","))\"" }
+        if let (w, h) = size { inf += ",RESOLUTION=\(w)x\(h)" }
+        return "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-STREAM-INF:\(inf)\n\(media)\n"
+    }
+
     /// What a Google Cast, AirPlay or DLNA TV plays, as a Luch receiver's welcome would say it (PROTOCOL.md 4b, "Cast,
     /// AirPlay and DLNA TVs"), for `plan`: `way` is "cast", "airplay" or "dlna", `model` the model it announces, `sink`
     /// a DLNA renderer's GetProtocolInfo sink. Only what such a TV surely does not play is converted: a model not

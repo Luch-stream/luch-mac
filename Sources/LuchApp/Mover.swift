@@ -246,6 +246,8 @@ enum Mover {
         if plan.rate != 1 { o["rate"] = plan.rate }
         if plan.paused { o["paused"] = true }
         if way != best { o["transport"] = way }
+        // Its start moves on by the time a conversion for the new TV takes to open (Convert.startedLater).
+        o["moved"] = true
         return o
     }
 

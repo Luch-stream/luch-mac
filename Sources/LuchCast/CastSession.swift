@@ -473,6 +473,7 @@ public final class CastSession: @unchecked Sendable {
             retry = nil
             return retries
         }
+        let began = Date()
         let src = convert(path, welcomeJSON, nil, server, receiver.address, ctl.localAddress) { [weak self] in
             self?.lock.withLock { self?.retries == number } ?? false
         }
@@ -491,6 +492,7 @@ public final class CastSession: @unchecked Sendable {
         if let src {
             m.src = [src]
             m.via = "sender"
+            if options.moved { Convert.startedLater(&m, took: Date().timeIntervalSince(began)) }
             msg = .media(m)
         } else {
             endConversion()

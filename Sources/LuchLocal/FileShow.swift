@@ -40,7 +40,8 @@ public enum ShowPlan: Equatable {
 
 public enum FileShow {
     static let media: Set<String> = ["jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "bmp", "tif", "tiff",
-                                     "mp4", "m4v", "mov", "mkv", "webm", "ts", "m2ts", "3gp", "avi",
+                                     "mp4", "m4v", "mov", "mkv", "webm", "ts", "m2ts", "3gp", "avi", "flv", "wmv",
+                                     "asf", "mpg", "mpeg", "vob",
                                      "mp3", "m4a", "m4b", "aac", "ogg", "oga", "opus", "flac", "wav", "aif", "aiff"]
     /// What the cast turns into PDF first (LuchCast's Cast.office and PDFs).
     static let documents: Set<String> = ["pdf", "doc", "docx", "odt", "rtf", "xls", "xlsx", "ods", "ppt", "pptx",

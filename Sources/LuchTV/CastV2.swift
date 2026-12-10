@@ -290,7 +290,11 @@ public enum CastV2 {
             ["trackId": n + 1, "type": "TEXT", "subtype": "SUBTITLES", "trackContentId": s.url,
              "trackContentType": "text/vtt", "language": s.lang, "name": s.lang.isEmpty ? "Subtitles \(n + 1)" : s.lang]
         }
-        var media: [String: Any] = ["contentId": m.url, "contentUrl": m.url, "contentType": m.mimeOrDefault,
+        // A playlist of ours converted (PROTOCOL.md 4b) goes by its master playlist, whose CODECS the receiver picks
+        // its decoder by.
+        let url = m.fmp4 && m.url.hasSuffix("/index.m3u8")
+            ? String(m.url.dropLast("index.m3u8".count)) + "master.m3u8" : m.url
+        var media: [String: Any] = ["contentId": url, "contentUrl": url, "contentType": m.mimeOrDefault,
                                     "streamType": m.photo ? "NONE" : "BUFFERED", "metadata": metadata]
         if m.fmp4 {
             media["hlsSegmentFormat"] = "fmp4"

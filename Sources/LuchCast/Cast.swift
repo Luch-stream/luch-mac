@@ -27,6 +27,9 @@ public struct CastOptions {
     /// Where the video sits in a series (PROTOCOL.md 4b, "Episodes"): `media`'s `nav`, as the page found it; nil
     /// when it gave none (or null).
     public var nav: JSONValue?
+    /// A show moved from another TV (PROTOCOL.md 4p; set by Mover, never sent): its `start` is where the old TV was
+    /// when asked, moved on by the time a conversion takes to open. A plain cast's start stays as asked.
+    public var moved = false
 
     public static let passedHeaders = ["Referer", "User-Agent", "Origin", "Cookie", "Authorization"]
 
@@ -45,6 +48,7 @@ public struct CastOptions {
             through = t
         }
         paused = (json["paused"] as? Bool) ?? false
+        moved = (json["moved"] as? Bool) ?? false
         rate = (json["rate"] as? NSNumber)?.doubleValue
         mime = json["mime"] as? String
         poster = json["poster"] as? String
@@ -90,6 +94,11 @@ public enum Cast {
         case "mkv": return "video/x-matroska"
         case "webm": return "video/webm"
         case "ts", "m2ts": return "video/mp2t"
+        // Containers few TVs list: offered as video all the same, the plan converts them (PROTOCOL.md 4b).
+        case "avi": return "video/x-msvideo"
+        case "flv": return "video/x-flv"
+        case "wmv", "asf": return "video/x-ms-asf"
+        case "mpg", "mpeg", "vob": return "video/mpeg"
         case "m3u8": return "application/vnd.apple.mpegurl"
         case "mpd": return "application/dash+xml"
         case "mp3": return "audio/mpeg"

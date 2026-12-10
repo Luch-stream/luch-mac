@@ -449,6 +449,7 @@ final class MoveTests: XCTestCase {
         XCTAssertEqual(o["rate"] as? Double, 1.25)
         XCTAssertEqual(o["paused"] as? Bool, true)
         XCTAssertNil(o["transport"], "the TV's best way is taken by itself")
+        XCTAssertEqual(o["moved"] as? Bool, true, "its start moves on by the time a conversion takes to open")
         XCTAssertEqual(Mover.options([:], plan: Handover.Plan(start: 0), way: "cast", best: "luch")["transport"] as? String,
                        "cast")
         // This side's own waiting or loading state has no position: the start sent is where it is.
