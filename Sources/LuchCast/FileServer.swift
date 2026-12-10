@@ -19,6 +19,9 @@ public enum CastItem: Equatable {
     /// This Mac's sound as it is captured (LuchTV's LiveSound), registered by `shareLive`: each fetch gets it from
     /// then on, without an end.
     case live(key: String)
+    /// What `FileServer.make` makes on request, by its key and the path after the token (a converted file's
+    /// playlist and pieces: `index.m3u8`, `init.mp4`, `<n>.m4s`, PROTOCOL.md 4b).
+    case made(key: String)
 }
 
 /// A live stream the server hands out: what each fetch gets.
@@ -110,6 +113,12 @@ public final class FileServer {
     /// How far a `.provided` item's answer is: its key, bytes sent and all to send, on the serving thread. Set once
     /// before anything is shared.
     public var sending: (@Sendable (String, UInt64, UInt64) -> Void)?
+    /// Answers a `.made` item's request on the serving thread (it may wait for a piece to be made): its key, the path
+    /// after the token, and whether it is a HEAD (which makes nothing); the status, the type and the body. Set once
+    /// before anything is shared.
+    public var make: (@Sendable (_ key: String, _ path: String, _ head: Bool) -> (status: Int, mime: String, body: Data))?
+    /// Told the key of a `.made` item no longer served (unshared, or its receiver's session ended), outside the lock.
+    public var dropped: (@Sendable (String) -> Void)?
     private var listenFD: Int32 = -1
     private var shared: [String: Entry] = [:]
     private var lives: [String: LiveFeed] = [:]
@@ -192,8 +201,10 @@ public final class FileServer {
     /// `token` is not served any more (a live stream that ended).
     public func unshare(_ token: String) {
         lock.lock()
-        if case .live(let key)? = shared.removeValue(forKey: token)?.item { lives[key] = nil }
+        let item = shared.removeValue(forKey: token)?.item
+        if case .live(let key)? = item { lives[key] = nil }
         lock.unlock()
+        if case .made(let key)? = item { dropped?(key) }
     }
 
     /// Nothing shared with `client` is served any more (its session ended).
@@ -201,11 +212,14 @@ public final class FileServer {
     /// play, a Cast group at its leader's address) does not cut it; `unshare` ends it.
     public func forget(client: String) {
         lock.lock()
+        var made: [String] = []
         shared = shared.filter {
             if case .live = $0.value.item { return true }
+            if $0.value.client == client, case .made(let key) = $0.value.item { made.append(key) }
             return $0.value.client != client
         }
         lock.unlock()
+        for key in made { dropped?(key) }
     }
 
     /// The token of one of our links.
@@ -377,6 +391,14 @@ public final class FileServer {
                 guard let feed = lock.withLock({ lives[key] }) else { return }
                 FileServer.sendLive(fd, feed: feed, req: req)
                 return
+            case .made(let key):
+                let rest = String(req.path.dropFirst(token.count + 2).split(separator: "?").first ?? "")
+                if let (status, mime, body) = make?(key, rest, req.head) {
+                    keep = FileServer.respond(fd, status, headers: (status == 200 ? [("Content-Type", mime)] : []) + extra,
+                                              body: req.head ? Data() : body)
+                } else {
+                    keep = FileServer.respond(fd, 404, headers: extra)
+                }
             case .relay(let url, let headers, let through):
                 keep = relay(fd, url: url, headers: headers, through: through, req: req, client: entry.client, extra: extra)
             case .relayFolder(let base, let headers, let through):

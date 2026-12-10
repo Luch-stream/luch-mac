@@ -26,7 +26,14 @@ VERSION="${VERSION#v}"
 BUILD="${BUILD:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}"
 
 export CLANG_MODULE_CACHE_PATH="$PWD/.mc" SWIFT_MODULECACHE_PATH="$PWD/.mc"
+# The converter's FFmpeg (once; kept in .ffmpeg).
+./Tools/build-ffmpeg.sh
 swift build --disable-sandbox -c release --cache-path ./.spm-cache --scratch-path ./.build
+# A release that converts nothing (a manifest cached from before .ffmpeg) is no release.
+if ! nm "$BIN" 2>/dev/null | grep avformat_open_input >/dev/null; then
+    echo "make-app: $BIN has no FFmpeg (Tools/build-ffmpeg.sh, then rm -rf .spm-cache/manifests)" >&2
+    exit 1
+fi
 
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 cp "$BIN" "$APP/Contents/MacOS/LuchApp"

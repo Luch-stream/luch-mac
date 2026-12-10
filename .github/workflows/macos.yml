@@ -47,6 +47,13 @@ jobs:
           diff -r "$RUNNER_TEMP/copy" protocol
           python3 Tools/gen-protocol.py
           git diff --exit-code Sources/LuchProto/ControlProtocol.swift
+      # The FFmpeg the converter links (Tools/build-ffmpeg.sh: static, LGPL, VideoToolbox), built once per script.
+      - uses: actions/cache@v4
+        with:
+          path: luch-mac/.ffmpeg
+          key: ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('luch-mac/Tools/build-ffmpeg.sh') }}
+      - name: FFmpeg
+        run: Tools/build-ffmpeg.sh
       - name: Build
         run: swift build -c release
       - name: Test

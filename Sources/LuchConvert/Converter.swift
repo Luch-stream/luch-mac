@@ -1,0 +1,407 @@
+// Converting a file a TV cannot play as it is (luch-android PROTOCOL.md 4b, "What the TV cannot play"): the plan
+// (LuchCast's Convert.plan) from what is in the file, then an HLS VOD playlist of fMP4 pieces that CLuchConv (luch-linux's
+// conv.c on the FFmpeg Tools/build-ffmpeg.sh makes) makes as the TV asks for them, from any point, served by the
+// FileServer as `.made` items. The same design as luch-linux's luchd/src/conv.rs.
+// SPDX-License-Identifier: GPL-3.0-or-later
+import CLuchConv
+import CoreMedia
+import Foundation
+import LuchCast
+import LuchProto
+import VideoToolbox
+
+public enum Converter {
+    public static let hlsMime = Convert.hls
+    /// Seconds a re-encoded piece lasts (a copied picture's piece starts at a keyframe at least this far on).
+    public static let pieceSeconds = 4.0
+    /// Pieces made ahead of the one the TV asked for last.
+    static let ahead = 4
+    /// Pieces kept in memory at most, and their bytes.
+    static let keep = 30
+    static let keepBytes = 256 << 20
+    /// How long a request waits for its piece.
+    public static let wait: TimeInterval = 60
+
+    /// What is in a file, and the stream index of each sound track.
+    public struct Probed: Sendable {
+        public var probe: Convert.Probe
+        public var streams: [Int32]
+    }
+
+    static func text<T>(_ t: T) -> String {
+        withUnsafeBytes(of: t) { raw in
+            let b = raw.bindMemory(to: UInt8.self)
+            return String(decoding: b.prefix { $0 != 0 }, as: UTF8.self)
+        }
+    }
+
+    static func err() -> [CChar] { [CChar](repeating: 0, count: 256) }
+
+    public static func probe(_ path: String) throws -> Probed {
+        var out = LuchProbe()
+        var e = err()
+        guard luch_conv_probe(path, &out, &e, e.count) >= 0 else { throw CastError.bad(String(cString: e)) }
+        let n = max(0, min(Int(out.na), Int(LUCH_MAX_TRACKS)))
+        let tracks = withUnsafeBytes(of: out.a) { Array($0.bindMemory(to: LuchTrack.self).prefix(n)) }
+        let v: Convert.VideoTrack? = out.vindex < 0 ? nil : Convert.VideoTrack(
+            codec: text(out.vcodec), profile: text(out.vprofile), bits: max(8, Int(out.bits)), w: max(0, Int(out.w)),
+            h: max(0, Int(out.h)), fps: out.fps, hdr: text(out.hdr))
+        let p = Convert.Probe(container: text(out.container), dur: out.dur, v: v,
+                              a: tracks.map { Convert.SoundTrack(codec: text($0.codec), ch: max(0, Int($0.ch))) })
+        return Probed(probe: p, streams: tracks.map { $0.index })
+    }
+
+    /// The picture's keyframe times, from the file's index (or by reading it).
+    public static func keys(_ path: String) throws -> [Double] {
+        var out = [Double](repeating: 0, count: 200_000)
+        var e = err()
+        let n = luch_conv_keys(path, &out, Int32(out.count), &e, e.count)
+        guard n >= 0 else { throw CastError.bad(String(cString: e)) }
+        return Array(out.prefix(Int(n)))
+    }
+
+    /// Where each piece starts: a copied picture's at keyframes at least a piece apart (and how far before a boundary a
+    /// keyframe still starts the next piece: half the closest keyframes' gap), else every piece's length.
+    public static func starts(dur: Double, keys: [Double]?) -> ([Double], Double) {
+        var out = [0.0]
+        if let k = keys, k.count > 1 {
+            for t in k where t - out[out.count - 1] >= pieceSeconds - 1e-6 { out.append(t) }
+            let gap = zip(k, k.dropFirst()).map { $1 - $0 }.min() ?? .infinity
+            return (out, min(max(gap / 2, 0.001), 0.25))
+        }
+        var t = pieceSeconds
+        while t < dur - 0.5 {
+            out.append(t)
+            t += pieceSeconds
+        }
+        return (out, 0.25)
+    }
+
+    /// The VOD playlist of `starts`, the last piece to `dur`.
+    public static func playlist(starts: [Double], dur: Double) -> String {
+        let lens = starts.enumerated().map { i, s in (i + 1 < starts.count ? starts[i + 1] : max(dur, s + 0.1)) - s }
+        let target = Int(lens.reduce(1.0, max).rounded(.up))
+        var s = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:\(target)\n#EXT-X-PLAYLIST-TYPE:VOD\n"
+            + "#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-MAP:URI=\"init.mp4\"\n"
+        for (i, l) in lens.enumerated() { s += String(format: "#EXTINF:%.3f,\n%d.m4s\n", l, i) }
+        return s + "#EXT-X-ENDLIST\n"
+    }
+
+    /// The picture encoders this Mac has (VideoToolbox's), by codec; those in 10 bits.
+    public struct Tools: Sendable {
+        public var hw: [(mime: String, name: String)]
+        public var tenBit: [String]
+        public init(hw: [(mime: String, name: String)], tenBit: [String]) { (self.hw, self.tenBit) = (hw, tenBit) }
+
+        /// Those built in that this Mac has in hardware (conv.c opens VideoToolbox's without its software fallback:
+        /// a Mac without the hardware would fail each cast's first try).
+        public static let here: Tools = {
+            var list: CFArray?
+            VTCopyVideoEncoderList(nil, &list)
+            let hardware = Set(((list as? [[String: Any]]) ?? []).compactMap { e -> FourCharCode? in
+                guard e[kVTVideoEncoderList_IsHardwareAccelerated as String] as? Bool == true else { return nil }
+                return (e[kVTVideoEncoderList_CodecType as String] as? NSNumber)?.uint32Value
+            })
+            var hw: [(String, String)] = []
+            for (m, n, t) in [("video/hevc", "hevc_videotoolbox", kCMVideoCodecType_HEVC),
+                              ("video/avc", "h264_videotoolbox", kCMVideoCodecType_H264)]
+            where luch_conv_has_encoder(n) != 0 && hardware.contains(t) { hw.append((m, n)) }
+            return Tools(hw: hw, tenBit: hw.contains { $0.0 == "video/hevc" } ? ["video/hevc"] : [])
+        }()
+
+        func name(_ mime: String) -> String? { hw.first { $0.mime == mime }?.name }
+    }
+
+    /// Whether this build converts at all (it has FFmpeg).
+    public static var available: Bool { luch_conv_has_encoder("aac") != 0 }
+
+    /// The plan for `path` on the receiver of `welcome` and the job that makes it; nil when it plays as it is. An
+    /// encoder that will not open is left for the next.
+    public static func prepare(path: String, welcome: [String: JSONValue], track: Int = 0, failed: String? = nil,
+                               tools: Tools = .here) throws -> (Job, Probed)? {
+        let probed = try probe(path)
+        var left = tools
+        while true {
+            let plan = Convert.plan(welcome: welcome, probe: probed.probe, track: track,
+                                    encoders: .init(hw: left.hw.map(\.mime), tenBit: left.tenBit), failed: failed)
+            if plan.way == .direct { return nil }
+            do {
+                return (try Job(path: path, probed: probed, plan: plan, track: track, tools: left), probed)
+            } catch {
+                guard let c = plan.video?.codec, left.hw.contains(where: { $0.mime == c }) else { throw error }
+                NSLog("[luch] %@: %@; trying the next encoder", path, "\(error)")
+                left.hw.removeAll { $0.mime == c }
+            }
+        }
+    }
+
+    /// What a `media` message's `src` says of a conversion: the playlist, its codec and size.
+    public static func source(url: String, probed: Probed, plan: Convert.Plan) -> MediaSource {
+        var s = MediaSource(url: url, mime: hlsMime)
+        let v = plan.video.map { ($0.codec, $0.w, $0.h, $0.fps) } ?? probed.probe.v.map { ($0.codec, $0.w, $0.h, $0.fps) }
+        if let (codec, w, h, fps) = v {
+            s.codec = codec.replacingOccurrences(of: "video/", with: "").replacingOccurrences(of: "av01", with: "av1")
+                .replacingOccurrences(of: "x-vnd.on2.", with: "")
+            s.w = w
+            s.h = h
+            if fps > 0 { s.extra["fps"] = .double((fps * 1000).rounded() / 1000) }
+        }
+        return s
+    }
+
+    // MARK: - serving
+
+    nonisolated(unsafe) private static var jobs: [String: (job: Job, client: String)] = [:]
+    nonisolated(unsafe) private static var byClient: [String: (key: String, token: String)] = [:]
+    private static let lock = NSLock()
+
+    /// Has `server` answer `.made` items with the jobs shared here. Once, before anything is shared.
+    public static func serve(on server: FileServer) {
+        server.make = { key, path, head in
+            guard let job = lock.withLock({ jobs[key]?.job }) else { return (404, "", Data()) }
+            return job.answer(path, head: head)
+        }
+        server.dropped = { key in
+            let job = lock.withLock { () -> Job? in
+                guard let (job, client) = jobs.removeValue(forKey: key) else { return nil }
+                if byClient[client]?.key == key { byClient[client] = nil }
+                return job
+            }
+            job?.stop()
+        }
+    }
+
+    /// Shares `job` with `client` (ending the conversion it had: a TV plays one at a time); the playlist's token.
+    public static func share(_ job: Job, server: FileServer, client: String) -> String {
+        let key = UUID().uuidString
+        lock.withLock { jobs[key] = (job, client) }
+        let t = server.share(.made(key: key), client: client, mime: hlsMime)
+        if let old = lock.withLock({ byClient.updateValue((key, t), forKey: client) }) { server.unshare(old.token) }
+        return t
+    }
+
+    /// Ends the conversion `client` has (what it plays next goes as it is, or its session ended): the one whose
+    /// playlist is at `url` only (a newer one goes on), or with nil whichever it has.
+    public static func end(server: FileServer, client: String, url: String? = nil) {
+        guard let url else {
+            if let old = lock.withLock({ byClient.removeValue(forKey: client) }) { server.unshare(old.token) }
+            return
+        }
+        let parts = url.components(separatedBy: "://").dropFirst().first?.split(separator: "/") ?? []
+        guard parts.count > 1 else { return }
+        let token = String(parts[1])
+        lock.withLock { if byClient[client]?.token == token { byClient[client] = nil } }
+        server.unshare(token)
+    }
+
+    /// Converts `path` for the receiver of `welcome` if it cannot play it as it is: the `src` to send (via the
+    /// sender), or nil when the file goes as it is. The hook LuchApp gives CastSession.convert.
+    public static func convert(path: String, welcome: [String: JSONValue], failed: String?, server: FileServer,
+                               client: String, me: String, still: @Sendable () -> Bool) -> MediaSource? {
+        guard available else { return nil }
+        do {
+            guard let (job, probed) = try prepare(path: path, welcome: welcome, failed: failed) else { return nil }
+            // Another cast came meanwhile: this one is not shared (which would end that one's conversion).
+            guard still() else {
+                job.stop()
+                return nil
+            }
+            let t = share(job, server: server, client: client)
+            NSLog("[luch] %@: converted (%@: %@)", (path as NSString).lastPathComponent, job.plan.way.rawValue,
+                  job.plan.why.joined(separator: ", "))
+            return source(url: server.url(host: me, token: t, name: "index.m3u8"), probed: probed, plan: job.plan)
+        } catch {
+            NSLog("[luch] %@: not converted: %@", path, "\(error)")
+            return nil
+        }
+    }
+
+    // MARK: - the job
+
+    /// A file's conversion, made piece by piece on its own thread as the TV asks; the thread ends when the job is
+    /// stopped or let go (it holds only the pieces, not the job).
+    public final class Job: @unchecked Sendable {
+        public let plan: Convert.Plan
+        private let made: Made
+        public var starts: [Double] { made.starts }
+
+        init(path: String, probed: Probed, plan: Convert.Plan, track: Int, tools: Tools) throws {
+            self.plan = plan
+            made = try Made(path: path, probed: probed, plan: plan, track: track, tools: tools)
+        }
+
+        deinit { made.stop() }
+
+        public var playlist: String { Converter.playlist(starts: made.starts, dur: made.dur) }
+        func stop() { made.stop() }
+        public func piece(_ i: Int?, wait: TimeInterval = Converter.wait) -> Result<Data, CastError> {
+            made.piece(i, wait: wait)
+        }
+
+        /// The answer to a request for `path` under the playlist's token.
+        func answer(_ path: String, head: Bool) -> (status: Int, mime: String, body: Data) {
+            if path == "index.m3u8" { return (200, hlsMime, Data(playlist.utf8)) }
+            let isInit = path == "init.mp4"
+            let n = path.hasSuffix(".m4s") ? Int(path.dropLast(4)) : nil
+            if !isInit && !(n.map { starts.indices.contains($0) } ?? false) { return (404, "", Data()) }
+            let mime = isInit ? "video/mp4" : "video/iso.segment"
+            if head { return (200, mime, Data()) }  // asking what it is makes nothing
+            switch piece(isInit ? nil : n) {
+            case .success(let d) where d.isEmpty: return (404, "", Data())
+            case .success(let d): return (200, mime, d)
+            case .failure(let e):
+                NSLog("[luch] conversion: %@: %@", path, "\(e)")
+                return (503, "", Data())
+            }
+        }
+    }
+
+    /// A job's pieces and the thread making them.
+    final class Made: @unchecked Sendable {
+        let starts: [Double]
+        let dur: Double
+        private let cond = NSCondition()
+        private var pieces: [Int: Data] = [:]
+        private var initPiece: Data?
+        private var asked: Int?
+        private var failed: String?
+        private var stopped = false
+
+        init(path: String, probed: Probed, plan: Convert.Plan, track: Int, tools: Tools) throws {
+            var cfg = LuchConvCfg()
+            cfg.bits = 8
+            cfg.ch = 2
+            cfg.akbps = 192
+            let streams = probed.streams
+            cfg.audio = streams.indices.contains(track) ? streams[track] : (streams.first ?? -1)
+            cfg.seg = pieceSeconds
+            if let v = plan.video {
+                guard let name = tools.name(v.codec) else { throw CastError.bad("no encoder for \(v.codec)") }
+                Converter.put(&cfg.venc, name)
+                cfg.w = Int32(v.w)
+                cfg.h = Int32(v.h)
+                cfg.bits = Int32(v.bits)
+                cfg.kbps = Int32(v.kbps)
+                cfg.fps = v.fps
+            }
+            if let s = plan.sound {
+                let ac3 = s.codec == Convert.ac3 && luch_conv_has_encoder("ac3") != 0
+                Converter.put(&cfg.aenc, ac3 ? "ac3" : "aac")
+                cfg.ch = ac3 ? Int32(s.ch) : 2
+                cfg.akbps = ac3 ? Int32(s.kbps) : 192
+            }
+            let copiedVideo = probed.probe.v != nil && plan.video == nil
+            let (starts, tol) = Converter.starts(dur: probed.probe.dur, keys: copiedVideo ? try Converter.keys(path) : nil)
+            cfg.tol = tol
+            var e = Converter.err()
+            guard let c = luch_conv_open(path, &cfg, &e, e.count) else { throw CastError.bad(String(cString: e)) }
+            self.starts = starts
+            self.dur = probed.probe.dur
+            let conv = UnsafeSendable(c)
+            let t = Thread { [weak self] in
+                self?.work(conv.value)
+                luch_conv_close(conv.value)
+            }
+            t.name = "luch-conv"
+            t.start()
+        }
+
+        func stop() {
+            cond.lock()
+            stopped = true
+            cond.broadcast()
+            cond.unlock()
+        }
+
+        /// Piece `i` (or the init piece, `nil`), made if need be; waits for it up to `wait`.
+        func piece(_ i: Int?, wait: TimeInterval) -> Result<Data, CastError> {
+            if let i, !starts.indices.contains(i) { return .failure(.bad("no such piece")) }
+            cond.lock()
+            defer { cond.unlock() }
+            if asked == nil || i != nil {
+                asked = i ?? 0
+                cond.broadcast()
+            }
+            let until = Date().addingTimeInterval(wait)
+            while true {
+                if let i, let p = pieces[i] { return .success(p) }
+                if i == nil, let p = initPiece { return .success(p) }
+                if let f = failed { return .failure(.bad(f)) }
+                if stopped { return .failure(.bad("stopped")) }
+                if !cond.wait(until: until) { return .failure(.bad("the piece took too long")) }
+            }
+        }
+
+        private func work(_ c: OpaquePointer) {
+            var at: Int?  // the next piece the current run makes
+            var e = Converter.err()
+            while true {
+                cond.lock()
+                var next: Int?
+                while next == nil {
+                    if stopped { cond.unlock(); return }
+                    if let a = asked {
+                        next = (a..<min(a + ahead + 1, starts.count)).first { pieces[$0] == nil }
+                    }
+                    if next == nil { cond.wait() }
+                }
+                cond.unlock()
+                let want = next!
+                let runOn = at.map { $0 <= want && want <= $0 + 1 } ?? false
+                let i = runOn ? at! : want
+                if !runOn, luch_conv_seek(c, starts[i], &e, e.count) < 0 { return fail(String(cString: e)) }
+                let end = i + 1 < starts.count ? starts[i + 1] : dur + 3600
+                var data: UnsafePointer<UInt8>?
+                var len = 0
+                let r = luch_conv_piece(c, end, &data, &len, &e, e.count)
+                if r < 0 { return fail(String(cString: e)) }
+                let bytes = data.map { Data(bytes: $0, count: len) } ?? Data()
+                var ip: UnsafePointer<UInt8>?
+                var il = 0
+                luch_conv_init(c, &ip, &il)
+                cond.lock()
+                if initPiece == nil, il > 0, let ip { initPiece = Data(bytes: ip, count: il) }
+                pieces[i] = bytes
+                evict(made: i)
+                cond.broadcast()
+                cond.unlock()
+                at = r == 0 ? i + 1 : nil
+            }
+        }
+
+        /// Keeps the pieces around the one asked last, by count and by size: never the one just made nor those from
+        /// the one asked to the read-ahead, and those behind it first. Under the lock.
+        private func evict(made i: Int) {
+            let a = asked ?? i
+            var far = pieces.keys.filter { $0 != i && !(a...(a + ahead)).contains($0) }
+            far.sort { ($0 > a ? 1 : 0, -abs($0 - a)) < ($1 > a ? 1 : 0, -abs($1 - a)) }
+            var bytes = pieces.values.reduce(0) { $0 + $1.count }
+            for k in far {
+                if pieces.count <= keep && bytes <= keepBytes { break }
+                bytes -= pieces.removeValue(forKey: k)?.count ?? 0
+            }
+        }
+
+        private func fail(_ why: String) {
+            NSLog("[luch] conversion: %@", why)
+            cond.lock()
+            failed = why
+            cond.broadcast()
+            cond.unlock()
+        }
+    }
+
+    static func put<T>(_ field: inout T, _ s: String) {
+        withUnsafeMutableBytes(of: &field) { raw in
+            let n = min(raw.count - 1, s.utf8.count)
+            raw.copyBytes(from: s.utf8.prefix(n))
+            raw[n] = 0
+        }
+    }
+}
+
+/// A C pointer handed to the job's own thread, used by it alone.
+struct UnsafeSendable<T>: @unchecked Sendable {
+    let value: T
+    init(_ v: T) { value = v }
+}
