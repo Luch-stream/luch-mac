@@ -42,48 +42,75 @@ struct RowFacts: Equatable {
     /// A TV mirror (Cast, AirPlay, DLNA, Miracast) to this row, and whether it has started.
     var tvMirror = false
     var tvMirrorStarted = false
-    /// macOS's own AirPlay mirror goes to this row.
+    /// macOS's own AirPlay mirror goes to this row, and macOS was seen mirroring.
     var systemMirror = false
+    var systemMirrorSeen = false
 }
 
-/// The start of this Mac's own mirror: busy while it connects, Allow pressed on the TV. Owned by the engine starting;
-/// an older engine that ends meanwhile (a switch) leaves them as they are.
+/// The start of this Mac's own mirror: busy while it connects, Allow pressed on the TV, and which start is the live
+/// one. Each start has a token, counted up (never an engine's address, which a freed engine may give back): a start
+/// that ends after it was replaced or stopped touches nothing.
 struct StartFlags: Equatable {
     private(set) var starting = false
     private(set) var allowPrompt = false
-    private var owner: ObjectIdentifier?
+    /// The start the flags are about (a switch's pause, then the engine connecting).
+    private var owner: Int?
+    /// The engine that is this Mac's mirror now, from its start until it ends.
+    private var live: Int?
 
-    /// A switch: the old session goes first, the new one is not made yet.
-    mutating func switching() {
+    /// A switch: the old session goes first; `token` is the start queued after it.
+    mutating func switching(_ token: Int) {
         starting = true
+        allowPrompt = false
+        owner = token
+        live = nil
+    }
+
+    mutating func began(_ token: Int) {
+        starting = true
+        allowPrompt = false
+        owner = token
+        live = token
+    }
+
+    /// The queued start may begin: no Stop and no other start came meanwhile.
+    func owns(_ token: Int) -> Bool { owner == token }
+
+    func isLive(_ token: Int) -> Bool { live == token }
+
+    mutating func allow(_ token: Int) {
+        if owner == token { allowPrompt = true }
+    }
+
+    /// The start went through: true when it is still the live one (else its engine is to be stopped).
+    mutating func started(_ token: Int) -> Bool {
+        guard live == token else { return false }
+        starting = false
         allowPrompt = false
         owner = nil
+        return true
     }
 
-    mutating func began(_ engine: ObjectIdentifier) {
-        starting = true
-        allowPrompt = false
-        owner = engine
+    /// The start failed: true when it was the live one (its failure is then this Mac's).
+    mutating func failed(_ token: Int) -> Bool {
+        guard live == token else { return false }
+        clear()
+        return true
     }
 
-    mutating func allow(_ engine: ObjectIdentifier) {
-        if owner == engine { allowPrompt = true }
+    /// The engine ended: true when it was the live one.
+    mutating func stopped(_ token: Int) -> Bool {
+        guard live == token else { return false }
+        clear()
+        return true
     }
 
-    /// Shown, failed or ended: only the owner's.
-    mutating func started(_ engine: ObjectIdentifier) {
-        if owner == engine { clear() }
-    }
-
-    mutating func stopped(_ engine: ObjectIdentifier) {
-        if owner == engine { clear() }
-    }
-
-    /// A Stop, or a start that never made its engine.
+    /// A Stop: nothing starts or shows after it.
     mutating func clear() {
         starting = false
         allowPrompt = false
         owner = nil
+        live = nil
     }
 }
 
@@ -92,7 +119,7 @@ struct StartFlags: Equatable {
 struct SystemMirrorWatch: Sendable {
     let grace: Int
     private var misses = 0
-    private var seen = false
+    private(set) var seen = false
 
     init(grace: Int) { self.grace = grace }
 
@@ -119,15 +146,17 @@ extension AppDelegate {
         let over = ["ended", "stopped", "error", "idle"]
         let media = f.media && f.mediaState.map { !over.contains($0) } == true
         let showing = (f.mirror && !f.mirrorStarting) || f.luchShowing || media || (f.tvMirror && f.tvMirrorStarted)
-            || f.systemMirror
+            || (f.systemMirror && f.systemMirrorSeen)
         let paused = showing && (f.luchState == "paused" || (f.media && f.mediaState == "paused"))
         return (showing, paused)
     }
 
     /// Paused when every row that shows is paused, none when nothing shows.
-    static func allPaused(_ rows: [(showing: Bool, paused: Bool)]) -> Bool {
+    /// `othersShowing`: something shows that has no pause (a TV mirror, a group, macOS's mirror, a show to a TV no
+    /// longer listed).
+    static func allPaused(_ rows: [(showing: Bool, paused: Bool)], othersShowing: Bool = false) -> Bool {
         let shown = rows.filter(\.showing)
-        return !shown.isEmpty && shown.allSatisfy(\.paused)
+        return !othersShowing && !shown.isEmpty && shown.allSatisfy(\.paused)
     }
 
     func rowFacts(_ id: String) -> RowFacts {
@@ -137,19 +166,24 @@ extension AppDelegate {
                         media: caster.tvs.session(id) != nil,
                         mediaState: caster.lastState(id)?.state["state"] as? String,
                         tvMirror: tvMirroring.row == id, tvMirrorStarted: tvMirroring.session != nil,
-                        systemMirror: systemMirrorRow == id)
+                        systemMirror: systemMirrorRow == id, systemMirrorSeen: systemWatch.seen)
     }
 
     func trayFacts() -> TrayFacts {
         let rows = receivers.map { Self.rowShows(rowFacts($0.id)) }
+        let systemShows = systemMirrorRow != nil && systemWatch.seen
+        let group = together.currentGroup() != nil
+        // Shown things no row of the list stands for, or that have no pause.
+        let others = tvMirroring.session != nil || group || systemShows
+            || (caster.showing && !rows.contains { $0.showing })
         return TrayFacts(
             mirroring: engine != nil && !start.starting,
-            tvShowing: caster.showing || tvMirroring.session != nil || together.currentGroup() != nil
-                || rows.contains { $0.showing },
-            systemMirroring: systemMirrorRow != nil,
+            tvShowing: caster.showing || tvMirroring.session != nil || group || rows.contains { $0.showing },
+            systemMirroring: systemShows,
             receiving: MainActor.assumeIsolated { receiving.sender != nil },
-            starting: start.starting || systemMirrorAsking || (tvMirroring.row != nil && tvMirroring.session == nil),
-            paused: Self.allPaused(rows),
+            starting: start.starting || systemMirrorAsking || (systemMirrorRow != nil && !systemWatch.seen)
+                || (tvMirroring.row != nil && tvMirroring.session == nil),
+            paused: Self.allPaused(rows, othersShowing: others),
             pairingPrompt: pairPrompt.waiting,
             allowPrompt: start.allowPrompt,
             screenQuestion: !screenQuestions.isEmpty,

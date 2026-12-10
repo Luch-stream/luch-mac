@@ -172,41 +172,65 @@ final class IconsTests: XCTestCase {
         XCTAssertEqual(caster.lastState("cast:1")?.state["state"] as? String, "paused")
     }
 
-    /// A switch: the old session's end does not clear the new start's flags, only the session that owns them does.
+    /// A switch: the old session's end does not clear the new start's flags, only the session that owns them does;
+    /// tokens are counted, never an address a freed engine may give back.
     func testOnlyTheStartingSessionClearsTheStart() {
         var f = StartFlags()
-        let a = NSObject(), b = NSObject()  // kept alive: two identities, never the same address
-        let old = ObjectIdentifier(a), new = ObjectIdentifier(b)
-        f.switching()
+        f.switching(1)
         XCTAssertTrue(f.starting)
-        f.stopped(old)
-        XCTAssertTrue(f.starting, "the old engine stopping mid-switch")
-        f.began(new)
-        f.allow(new)
-        f.stopped(old)
+        XCTAssertTrue(f.owns(1), "the queued start after the switch may begin")
+        XCTAssertFalse(f.stopped(0), "the old engine stopping mid-switch")
         XCTAssertTrue(f.starting)
+        f.began(2)
+        XCTAssertFalse(f.owns(1), "the switch's own token is spent")
+        f.allow(2)
+        f.allow(1)
         XCTAssertTrue(f.allowPrompt)
-        f.started(new)
+        XCTAssertFalse(f.stopped(0))
+        XCTAssertTrue(f.starting)
+        XCTAssertTrue(f.started(2), "the live start shows")
         XCTAssertFalse(f.starting)
         XCTAssertFalse(f.allowPrompt)
-        f.began(new)
-        f.stopped(new)
-        XCTAssertFalse(f.starting, "the new one's own end")
-        withExtendedLifetime((a, b)) {}
+        XCTAssertTrue(f.isLive(2))
+        XCTAssertTrue(f.stopped(2), "its own end")
+        XCTAssertFalse(f.isLive(2))
     }
 
-    /// macOS takes a moment to mirror: a few looks before it counts as stopped, then the first miss ends it.
+    /// A start that finishes after it was replaced or stopped is not the live one: it neither fails nor shows.
+    func testAStaleStartTouchesNothing() {
+        var f = StartFlags()
+        f.began(1)
+        f.began(2)  // replaced
+        XCTAssertFalse(f.failed(1))
+        XCTAssertFalse(f.started(1))
+        XCTAssertTrue(f.starting, "2 still connects")
+        XCTAssertTrue(f.isLive(2))
+        f.clear()  // Stop while 2 connects or waits for Allow
+        XCTAssertFalse(f.starting)
+        XCTAssertFalse(f.started(2), "Allow pressed after Stop: that engine is stopped, not shown")
+        XCTAssertFalse(f.failed(2))
+        f.switching(3)
+        f.clear()  // Stop during the switch's pause
+        XCTAssertFalse(f.owns(3), "the queued start does not begin")
+    }
+
+    /// macOS takes a moment to mirror: a few looks before it counts as stopped, then the first miss ends it; until it
+    /// is seen, the row and the mark are busy, not showing.
     func testTheSystemMirrorHasAGraceBeforeItShows() {
         var w = SystemMirrorWatch(grace: 3)
+        XCTAssertFalse(w.seen)
         XCTAssertTrue(w.keep(mirroring: false))
         XCTAssertTrue(w.keep(mirroring: false))
         XCTAssertTrue(w.keep(mirroring: true))
+        XCTAssertTrue(w.seen)
         XCTAssertFalse(w.keep(mirroring: false), "seen once, its end is the first miss")
         var never = SystemMirrorWatch(grace: 2)
         XCTAssertTrue(never.keep(mirroring: false))
         XCTAssertFalse(never.keep(mirroring: false))
-        let (showing, _) = AppDelegate.rowShows(RowFacts(systemMirror: true))
-        XCTAssertTrue(showing, "the row macOS mirrors to")
+        XCTAssertTrue(AppDelegate.rowShows(RowFacts(systemMirror: true, systemMirrorSeen: true)).showing)
+        XCTAssertFalse(AppDelegate.rowShows(RowFacts(systemMirror: true)).showing, "asked, not yet seen")
+        let asked = TrayFacts(systemMirroring: false, starting: true)
+        XCTAssertEqual(Icons.tray(AppDelegate.trayNow(asked)).icon, "tray-busy")
     }
 
     /// Paused only when every row that shows is paused (as Linux and Android say it).
@@ -217,5 +241,8 @@ final class IconsTests: XCTestCase {
         XCTAssertFalse(AppDelegate.allPaused([paused, playing]))
         XCTAssertFalse(AppDelegate.allPaused([idle]))
         XCTAssertFalse(AppDelegate.allPaused([]))
+        XCTAssertFalse(AppDelegate.allPaused([paused], othersShowing: true),
+                       "a TV mirror, a group or macOS's mirror shows too and has no pause")
+        XCTAssertTrue(AppDelegate.allPaused([paused], othersShowing: false))
     }
 }

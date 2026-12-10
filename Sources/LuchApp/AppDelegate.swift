@@ -128,9 +128,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
     var trayLook: TrayState = .idle
     /// A mirror of this Mac's own being started (connecting, until it shows or fails); the menu-bar mark says busy.
     var start = StartFlags() { didSet { updateTrayIcon() } }
+    /// Counts this Mac's mirror starts: each has its own token (StartFlags).
+    private var startCount = 0
+    func nextStart() -> Int {
+        startCount += 1
+        return startCount
+    }
     /// macOS's own AirPlay mirror asked for (the row), until it says it failed or stops.
     var systemMirrorAsking = false { didSet { updateTrayIcon() } }
     var systemMirrorRow: String?
+    /// macOS's mirror as watched (watchSystemMirror): one watch, a new ask or a Stop ends the one before.
+    var systemWatch = SystemMirrorWatch(grace: 4)
+    var systemWatchGeneration = 0
     /// The last start failed (not an ordinary stop): the mark asks for a look until the next start, a Stop or the menu.
     var startFailed = false { didSet { updateTrayIcon() } }
     let menu = NSMenu()
@@ -778,13 +787,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
             engine = nil
             currentReceiverID = nil
             state = "Switching…"
-            start.switching()
+            let queued = nextStart()
+            start.switching(queued)
             rebuildMenu()
             DispatchQueue.global(qos: .userInitiated).async {
                 try? runBlocking { await old.stop(reason: "switch") }
                 Thread.sleep(forTimeInterval: 0.8)
                 DispatchQueue.main.async { [weak self] in
-                    self?.beginMirror(receiver, soundOnly: soundOnly, extend: extend, ultra: ultra, window: window,
+                    // A Stop or another start meanwhile: this one does not begin.
+                    guard let self, self.start.owns(queued) else { return }
+                    self.beginMirror(receiver, soundOnly: soundOnly, extend: extend, ultra: ultra, window: window,
                                       displayID: displayID, asked: asked)
                 }
             }
@@ -865,14 +877,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         options.displayID = displayID ?? (extend || ultra != nil || window != nil ? nil : self.displayID(for: receiver))
         if !soundOnly { applyHeat(&options, for: receiver.id) }
         let engine = Engine(options: options)
-        let this = ObjectIdentifier(engine)
+        let this = nextStart()
         if !soundOnly { engine.input = inputControl(for: receiver) }
         engine.shareArt = { [caster] file, client, me in caster.shareArt(file, client: client, me: me) }
         engine.onWaitingForAllow = { [weak self] in
             DispatchQueue.main.async {
-                self?.start.allow(this)
-                self?.state = "Press Allow on \(receiver.name): left, then OK on its remote"
-                self?.rebuildMenu()
+                guard let self, self.start.isLive(this) else { return }  // replaced or stopped meanwhile
+                self.start.allow(this)
+                self.state = "Press Allow on \(receiver.name): left, then OK on its remote"
+                self.rebuildMenu()
             }
         }
         engine.onStats = { [weak self] stats in
@@ -887,19 +900,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         engine.onStopped = { [weak self] reason in
             DispatchQueue.main.async {
                 guard let self else { return }
-                if let now = self.engine {
-                    // Replaced by a newer session: its end is not this one's.
-                    guard ObjectIdentifier(now) == this else { return }
-                    // Ended by itself (the receiver closed or went silent, the capture stopped): no longer shown,
-                    // or the menu and `luchctl state` would say it still is.
-                    self.engine = nil
-                    self.forgetHeat()
-                    self.currentReceiver = nil
+                // The live session to the same TV keeps its show (a stale engine there ends after it started).
+                if !(self.currentReceiverID == receiver.id && self.engine != nil && !self.start.isLive(this)) {
+                    self.levels.forgetShow(receiver.id)
                 }
-                self.currentReceiverID = nil
-                self.start.stopped(this)  // an older engine ending mid-switch leaves the new start's flags
-                self.levels.forgetShow(receiver.id)
                 ShownFailure.stopped("session", reason)
+                // Replaced by a newer session or stopped from the menu: its end is not this Mac's mirror's.
+                guard self.start.stopped(this) else { return }
+                // Ended by itself (the receiver closed or went silent, the capture stopped): no longer shown,
+                // or the menu and `luchctl state` would say it still is.
+                self.engine = nil
+                self.forgetHeat()
+                self.currentReceiver = nil
+                self.currentReceiverID = nil
                 self.state = Plain.stopped(reason) ?? "Idle"
                 self.statsLine = ""
                 self.rebuildMenu()
@@ -922,36 +935,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                 let codec = engine.plan?.codec.label ?? ""
                 let batteryNote = engine.deviceOnBattery ? " · 🔋 on battery" : ""
                 DispatchQueue.main.async {
-                    self?.mirrorWaiters.result(row: receiver.id, nil)
-                    self?.start.started(this)
-                    self?.state = soundOnly ? "Playing sound on \(receiver.name)"
+                    guard let self else { return }
+                    // Stopped or replaced while it connected or waited for Allow: it is not shown, it stops.
+                    guard self.start.started(this) else {
+                        DispatchQueue.global(qos: .userInitiated).async {
+                            try? runBlocking { await engine.stop(reason: "menu") }
+                        }
+                        return
+                    }
+                    self.mirrorWaiters.result(row: receiver.id, nil)
+                    self.state = soundOnly ? "Playing sound on \(receiver.name)"
                         : extend ? "\(receiver.name) is a second screen · \(codec)"
                         : ultra != nil ? "Mirroring to \(receiver.name) at its \(engine.ultraMode.map { "\($0)" } ?? "") · \(codec)"
                         : window != nil ? "Showing a window on \(receiver.name) · \(codec)"
                         : "Mirroring to \(receiver.name) · \(codec)\(batteryNote)"
-                    self?.rebuildMenu()
+                    self.rebuildMenu()
                 }
             } catch {
                 DispatchQueue.main.async {
-                    self?.start.started(this)
+                    // A start replaced or stopped meanwhile fails for no one: the live session stays as it is.
+                    guard let self, self.start.failed(this) else { return }
                     // The TV shows a code: the window for it comes with the pairing, and the mirror starts after.
                     if case ConnectError.pairingNeeded = error {
                         // A move waiting for this start goes on waiting through the pairing.
-                        let attempt = self?.mirrorWaiters.token(for: receiver.id)
-                        self?.pairPrompt.after(receiver.id) {
+                        let attempt = self.mirrorWaiters.token(for: receiver.id)
+                        self.pairPrompt.after(receiver.id) { [weak self] in
                             self?.startMirror(receiver, soundOnly: soundOnly, extend: extend, ultra: ultra,
                                               attempt: attempt, asked: asked)
                         }
-                        self?.state = "Pairing with \(receiver.name): type the code the TV shows"
+                        self.state = "Pairing with \(receiver.name): type the code the TV shows"
                     } else {
                         ShownFailure.report("session", "start failed: \(error.localizedDescription)")
-                        self?.startFailed = Plain.problem(error.localizedDescription) != nil
-                        self?.state = Plain.problem(error.localizedDescription).map { "\(receiver.name): \($0)" } ?? "Idle"
-                        self?.mirrorWaiters.result(row: receiver.id,
+                        self.startFailed = Plain.problem(error.localizedDescription) != nil
+                        self.state = Plain.problem(error.localizedDescription).map { "\(receiver.name): \($0)" } ?? "Idle"
+                        self.mirrorWaiters.result(row: receiver.id,
                                                    Plain.problem(error.localizedDescription) ?? error.localizedDescription)
                     }
-                    self?.engine = nil
-                    self?.rebuildMenu()
+                    self.engine = nil
+                    self.rebuildMenu()
                 }
             }
         }
@@ -971,6 +992,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         askedBy = nil
         startFailed = false
         start.clear()
+        // macOS's own mirror is no longer Luch's to show (it is stopped in Control Center).
+        if systemMirrorRow != nil {
+            systemMirrorRow = nil
+            systemWatchGeneration += 1
+            rebuildMenu()
+        }
         if tvMirroring.active {
             tvMirroring.stop()
             state = "Idle"

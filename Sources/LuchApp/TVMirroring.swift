@@ -372,20 +372,27 @@ extension AppDelegate {
                           })
     }
 
-    /// macOS's own AirPlay mirror to `row`: the mark says showing while macOS mirrors, looked at every few seconds
-    /// (it says nothing when it is stopped in Control Center).
+    /// macOS's own AirPlay mirror to `row`: busy until macOS is seen mirroring, then showing while it does, looked
+    /// at every few seconds (it says nothing when it is stopped in Control Center). One watch: a new ask, a Stop or
+    /// another show ends the one before.
     func watchSystemMirror(row: String) {
+        systemWatchGeneration += 1
+        let generation = systemWatchGeneration
+        // macOS may take a few seconds to begin: four looks (12 s) before it counts as never started.
+        systemWatch = SystemMirrorWatch(grace: 4)
         systemMirrorRow = row
         rebuildMenu()
-        // macOS may take a few seconds to begin: four looks (12 s) before it counts as never started.
-        final class Box: @unchecked Sendable { var watch = SystemMirrorWatch(grace: 4) }  // the main run loop's only
-        let box = Box()
         Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] timer in
-            guard let self, self.systemMirrorRow == row else { return timer.invalidate() }
-            if !box.watch.keep(mirroring: SystemAirPlay.mirroring()) {
+            guard let self, self.systemWatchGeneration == generation, self.systemMirrorRow == row else {
+                return timer.invalidate()
+            }
+            let seen = self.systemWatch.seen
+            if !self.systemWatch.keep(mirroring: SystemAirPlay.mirroring()) {
                 timer.invalidate()
                 self.systemMirrorRow = nil
                 self.rebuildMenu()
+            } else if self.systemWatch.seen != seen {
+                self.rebuildMenu()  // busy becomes showing
             }
         }
     }
