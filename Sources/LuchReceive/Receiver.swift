@@ -577,7 +577,9 @@ final class ControlServer: @unchecked Sendable {
                 log("viewer: start \(width)x\(height)@\(fps) \(codecText)\(seal == nil ? "" : ", sealed")")
                 // Sound only has no picture to compare.
                 let picture: StartAgain.Picture? = message["video"] == nil ? nil : (codecText, width, height)
-                if let picture, let line = StartAgain.line(from: again, to: picture) { log("viewer: " + line) }
+                if let picture, let line = StartAgain.line(from: again, to: picture) {
+                    log("viewer: " + line)
+                }
                 control.picture = picture
             } catch {
                 control.send(["t": "error", "code": "start_failed", "detail": "\(error)"])
