@@ -346,6 +346,59 @@ final class ConverterTests: XCTestCase {
         XCTAssertNil(CastSession.mediaLink(payload("", server.url(host: "127.0.0.1", token: live, name: "x")), server: server))
     }
 
+    /// A file's subtitle tracks as the probe reads them, and its text tracks as WebVTT whose cues sit on the pieces'
+    /// times (X-TIMESTAMP-MAP), as luchd's.
+    func testTextSubtitlesBecomeWebVTT() throws {
+        let probed = try Converter.probe(media("clip-subs.mkv"))
+        XCTAssertEqual(probed.probe.s.map(\.codec), ["application/x-subrip", "text/x-ssa", "application/pgs"])
+        XCTAssertEqual(probed.probe.s.map(\.lang), ["eng", "rus", "eng"])
+        XCTAssertEqual(probed.probe.s.map(\.title), ["English", "", "Signs"])
+        XCTAssertEqual(probed.probe.s.map(\.isDefault), [false, false, true])
+        XCTAssertEqual(probed.subStreams, [2, 3, 4])
+        let both = try Converter.vtts(media("clip-subs.mkv"), index: [2, 3]).map { String(decoding: $0, as: UTF8.self) }
+        XCTAssertTrue(both[0].hasPrefix("WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:900000,LOCAL:00:00:00.000\n\n"), both[0])
+        XCTAssertTrue(both[0].contains("\nHello <i>world</i> &amp; friends\n"), both[0])
+        XCTAssertTrue(both[1].contains("\nПривет, мир\nвторая строка\n"), both[1])
+        XCTAssertThrowsError(try Converter.vtts(media("clip-subs.mkv"), index: [4]), "PGS is pictures")
+        let mp4 = try Converter.vtts(media("clip-subs.mp4"), index: [2])
+        XCTAssertTrue(String(decoding: mp4[0], as: UTF8.self).contains("\nHello world &amp; friends\n"))
+        let odd = String(decoding: try Converter.vtts(media("clip-subs-odd.mkv"), index: [0])[0], as: UTF8.self)
+        XCTAssertTrue(odd.hasSuffix("00:00:01.000 --> 00:00:02.000\na &lt; b and c &gt; d x y\n\u{FFFD}\n\n"), odd)
+        var stop: Int32 = 1
+        XCTAssertThrowsError(try Converter.vtts(media("clip-subs.mkv"), index: [2], stop: &stop), "stopped")
+    }
+
+    /// A converted film's text tracks are renditions of its master playlist (and of subs.m3u8, a Luch receiver's),
+    /// each a playlist of one WebVTT piece; its picture track shown first is burnt in (VideoToolbox).
+    func testTextSubtitlesAreRenditionsOfTheMasterPlaylist() throws {
+        try XCTSkipIf(Converter.Tools.here.hw.isEmpty, "no VideoToolbox encoder here")
+        guard let (job, probed) = try Converter.prepare(path: media("clip-subs.mkv"), welcome: JSONValue.values(tv())) else {
+            return XCTFail("converted: its picture track is burnt in")
+        }
+        defer { job.stop() }
+        XCTAssertEqual(job.plan.subs, [0, 1])
+        XCTAssertEqual(job.plan.burn, 2)
+        XCTAssertEqual(job.plan.way, .video)
+        XCTAssertEqual(job.entry, "subs.m3u8")
+        let master = try job.master().get()
+        XCTAssertTrue(master.contains(
+            "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"s\",NAME=\"English\",LANGUAGE=\"eng\",DEFAULT=NO,AUTOSELECT=YES,URI=\"s0/index.m3u8\"\n"
+            + "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"s\",NAME=\"rus\",LANGUAGE=\"rus\",DEFAULT=NO,AUTOSELECT=YES,URI=\"s1/index.m3u8\"\n"),
+            master)
+        XCTAssertTrue(master.hasSuffix(",SUBTITLES=\"s\"\nindex.m3u8\n"), master)
+        let subs = job.answer("subs.m3u8", head: false)
+        XCTAssertEqual(String(decoding: subs.body, as: UTF8.self), master)
+        let list = job.answer("s1/index.m3u8", head: false)
+        XCTAssertEqual(String(decoding: list.body, as: UTF8.self), Convert.subsPlaylist(dur: probed.probe.dur))
+        let cues = job.answer("s1/0.vtt", head: false)
+        XCTAssertEqual(cues.status, 200)
+        XCTAssertTrue(String(decoding: cues.body, as: UTF8.self).contains("Привет, мир"))
+        for p in ["s2/index.m3u8", "s01/0.vtt", "s0/1.vtt"] { XCTAssertEqual(job.answer(p, head: false).status, 404, p) }
+        // The pieces are made with the bitmap blended in.
+        XCTAssertEqual(job.answer("init.mp4", head: false).status, 200)
+        XCTAssertFalse(job.answer("0.m4s", head: false).body.isEmpty)
+    }
+
     func testDtsIsConvertedToAacAndServed() throws {
         let server = try files()
         defer { server.stop() }

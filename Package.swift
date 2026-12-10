@@ -17,7 +17,7 @@ let convC: Target = .target(
     linkerSettings: hasFFmpeg
         ? [.unsafeFlags(["-L" + ffmpeg + "/lib"]),
            .linkedLibrary("avformat"), .linkedLibrary("avcodec"), .linkedLibrary("swscale"),
-           .linkedLibrary("swresample"), .linkedLibrary("avutil"),
+           .linkedLibrary("swresample"), .linkedLibrary("avutil"), .linkedLibrary("z"),
            .linkedFramework("VideoToolbox"), .linkedFramework("AudioToolbox"), .linkedFramework("CoreMedia"),
            .linkedFramework("CoreVideo"), .linkedFramework("CoreFoundation"), .linkedFramework("CoreServices")]
         : [])
