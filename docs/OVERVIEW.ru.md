@@ -194,6 +194,7 @@ letterbox вместо растяжения, запрос 120 Гц, `max-num-reo
 swift build -c release
 ./Tools/make-app.sh                        # Luch.app рядом с пакетом
 SIGN_ID="<your code-signing identity>" ./Tools/make-app.sh   # стабильная подпись: TCC не попросит заново
+./Tools/release.sh v0.7.0                  # выпуск: Developer ID, нотаризация, staple, zip и DMG (docs/signing.md)
 open .build/Luch.app
 ```
 
