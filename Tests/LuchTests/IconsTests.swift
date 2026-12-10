@@ -179,20 +179,20 @@ final class IconsTests: XCTestCase {
         f.switching(1)
         XCTAssertTrue(f.starting)
         XCTAssertTrue(f.owns(1), "the queued start after the switch may begin")
-        XCTAssertFalse(f.stopped(0), "the old engine stopping mid-switch")
+        XCTAssertEqual(f.stopped(0), .notLive, "the old engine stopping mid-switch")
         XCTAssertTrue(f.starting)
         f.began(2)
         XCTAssertFalse(f.owns(1), "the switch's own token is spent")
         f.allow(2)
         f.allow(1)
         XCTAssertTrue(f.allowPrompt)
-        XCTAssertFalse(f.stopped(0))
+        XCTAssertEqual(f.stopped(0), .notLive)
         XCTAssertTrue(f.starting)
         XCTAssertTrue(f.started(2), "the live start shows")
         XCTAssertFalse(f.starting)
         XCTAssertFalse(f.allowPrompt)
         XCTAssertTrue(f.isLive(2))
-        XCTAssertTrue(f.stopped(2), "its own end")
+        XCTAssertEqual(f.stopped(2), .ended, "its own end")
         XCTAssertFalse(f.isLive(2))
     }
 
@@ -212,6 +212,38 @@ final class IconsTests: XCTestCase {
         f.switching(3)
         f.clear()  // Stop during the switch's pause
         XCTAssertFalse(f.owns(3), "the queued start does not begin")
+    }
+
+    /// An engine that ends by itself before its start returns: its start failed, told once (the start's own answer
+    /// then finds it no longer live and says nothing).
+    func testAnEngineEndingWhileItStartsIsAFailedStart() {
+        var f = StartFlags()
+        f.began(1)
+        XCTAssertEqual(f.stopped(1), .endedStarting)
+        XCTAssertFalse(f.starting)
+        XCTAssertFalse(f.failed(1))
+        XCTAssertFalse(f.started(1))
+    }
+
+    /// The start queued after a switch: it begins, a Stop cancelled it (the menu says Idle, a move waiting is told),
+    /// or another start took its place (that one says what happens).
+    func testAQueuedStartKnowsWhyItDoesNotBegin() {
+        var f = StartFlags()
+        f.switching(1)
+        XCTAssertEqual(f.queued(1), .begin)
+        f.clear()
+        XCTAssertEqual(f.queued(1), .stopped)
+        f.switching(2)
+        f.began(3)
+        XCTAssertEqual(f.queued(2), .replaced)
+    }
+
+    /// This Mac's own mirror to a receiver gone from the list still shows and has no pause.
+    func testAMirrorToAReceiverNotListedIsNoPause() {
+        XCTAssertTrue(AppDelegate.unlistedMirror(engine: true, starting: false, row: "tv-1", listed: ["tv-2"]))
+        XCTAssertFalse(AppDelegate.unlistedMirror(engine: true, starting: false, row: "tv-1", listed: ["tv-1"]))
+        XCTAssertFalse(AppDelegate.unlistedMirror(engine: true, starting: true, row: "tv-1", listed: []))
+        XCTAssertFalse(AppDelegate.unlistedMirror(engine: false, starting: false, row: nil, listed: []))
     }
 
     /// macOS takes a moment to mirror: a few looks before it counts as stopped, then the first miss ends it; until it

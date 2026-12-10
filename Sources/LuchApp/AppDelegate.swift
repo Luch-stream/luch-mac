@@ -794,8 +794,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                 try? runBlocking { await old.stop(reason: "switch") }
                 Thread.sleep(forTimeInterval: 0.8)
                 DispatchQueue.main.async { [weak self] in
-                    // A Stop or another start meanwhile: this one does not begin.
-                    guard let self, self.start.owns(queued) else { return }
+                    guard let self else { return }
+                    switch self.start.queued(queued) {
+                    case .begin:
+                        break
+                    case .stopped:
+                        // Stopped in the switch's pause: nothing shows, a move waiting for this start is told.
+                        self.state = "Idle"
+                        self.mirrorWaiters.result(row: receiver.id, "stopped")
+                        self.rebuildMenu()
+                        return
+                    case .replaced:
+                        return  // another start took its place and says what happens
+                    }
                     self.beginMirror(receiver, soundOnly: soundOnly, extend: extend, ultra: ultra, window: window,
                                       displayID: displayID, asked: asked)
                 }
@@ -905,8 +916,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                     self.levels.forgetShow(receiver.id)
                 }
                 ShownFailure.stopped("session", reason)
+                let ended = self.start.stopped(this)
                 // Replaced by a newer session or stopped from the menu: its end is not this Mac's mirror's.
-                guard self.start.stopped(this) else { return }
+                guard ended != .notLive else { return }
+                if ended == .endedStarting {
+                    // It ended before its start returned: the start failed (its own answer then says nothing).
+                    ShownFailure.report("session", "start failed: ended: \(reason)")
+                    self.startFailed = true
+                    self.mirrorWaiters.result(row: receiver.id, Plain.stopped(reason) ?? reason)
+                }
                 // Ended by itself (the receiver closed or went silent, the capture stopped): no longer shown,
                 // or the menu and `luchctl state` would say it still is.
                 self.engine = nil

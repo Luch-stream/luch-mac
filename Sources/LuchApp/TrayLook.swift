@@ -98,11 +98,31 @@ struct StartFlags: Equatable {
         return true
     }
 
-    /// The engine ended: true when it was the live one.
-    mutating func stopped(_ token: Int) -> Bool {
-        guard live == token else { return false }
+    enum Stopped: Equatable {
+        /// Replaced or stopped from the menu: its end is not this Mac's mirror's.
+        case notLive
+        /// The live mirror ended by itself.
+        case ended
+        /// It ended by itself before its start returned: the start failed.
+        case endedStarting
+    }
+
+    /// The engine ended.
+    mutating func stopped(_ token: Int) -> Stopped {
+        guard live == token else { return .notLive }
+        let wasStarting = starting && owner == token
         clear()
-        return true
+        return wasStarting ? .endedStarting : .ended
+    }
+
+    enum Queued: Equatable {
+        case begin, stopped, replaced
+    }
+
+    /// The start queued after a switch's pause: it begins, a Stop cancelled it, or another start took its place.
+    func queued(_ token: Int) -> Queued {
+        if owner == token { return .begin }
+        return starting || live != nil ? .replaced : .stopped
     }
 
     /// A Stop: nothing starts or shows after it.
@@ -159,6 +179,12 @@ extension AppDelegate {
         return !othersShowing && !shown.isEmpty && shown.allSatisfy(\.paused)
     }
 
+    /// This Mac's own mirror shows on a receiver the list no longer has (no row stands for it).
+    static func unlistedMirror(engine: Bool, starting: Bool, row: String?, listed: [String]) -> Bool {
+        guard engine, !starting, let row else { return false }
+        return !listed.contains(row)
+    }
+
     func rowFacts(_ id: String) -> RowFacts {
         let luch = caster.existing(id)
         return RowFacts(mirror: currentReceiverID == id && engine != nil, mirrorStarting: start.starting,
@@ -176,6 +202,8 @@ extension AppDelegate {
         // Shown things no row of the list stands for, or that have no pause.
         let others = tvMirroring.session != nil || group || systemShows
             || (caster.showing && !rows.contains { $0.showing })
+            || Self.unlistedMirror(engine: engine != nil, starting: start.starting, row: currentReceiverID,
+                                   listed: receivers.map(\.id))
         return TrayFacts(
             mirroring: engine != nil && !start.starting,
             tvShowing: caster.showing || tvMirroring.session != nil || group || rows.contains { $0.showing },
