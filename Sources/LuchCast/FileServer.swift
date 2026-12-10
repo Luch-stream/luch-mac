@@ -153,6 +153,7 @@ public final class FileServer {
             guard fd >= 0 else { return nil }
             var yes: Int32 = 1
             setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+            setsockopt(fd, SOL_SOCKET, soRecvAnyIf, &yes, socklen_t(MemoryLayout<Int32>.size))
             let ok = a.withSockaddr(port: p) { bind(fd, $0, $1) } == 0 && listen(fd, 16) == 0
             if !ok { close(fd); return nil }
             let bound = socketPort(fd)
@@ -189,11 +190,13 @@ public final class FileServer {
     /// receiver reaches a link-local one through the interface its control connection came on).
     public static func urlHost(_ host: String) -> String { HostAddress(host)?.urlHost ?? host }
 
-    /// Whether a connection from `peer` is the client a share was made for (IPv6 zones left out).
+    /// Whether a connection from `peer` is the client a share was made for: the same address, zones left out, or
+    /// for a global IPv6 one the same /64 (the receiver may fetch from a temporary address of its own; the link has
+    /// a random token in it all the same).
     static func sameClient(_ client: String, _ peer: String) -> Bool {
         if client == peer { return true }
         guard let a = HostAddress(client), let b = HostAddress(peer) else { return false }
-        return a.sameHost(b)
+        return a.samePeer(b)
     }
 
     public func url(host: String, token: String, name: String) -> String {

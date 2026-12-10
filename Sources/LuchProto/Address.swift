@@ -146,6 +146,17 @@ public struct HostAddress: Hashable, Sendable, CustomStringConvertible {
     /// Whether `other` is this address, its zone left out (a peer is matched by its address).
     public func sameHost(_ other: HostAddress) -> Bool { bytes == other.bytes }
 
+    /// What limits and bans count a peer by: IPv4 and link-local IPv6 by the address (zone left out), another IPv6
+    /// address by its /64, which one device has whole and changes addresses in (RFC 4941).
+    public var peerKey: String {
+        guard isV6, !isLinkLocal else { return bare }
+        return HostAddress(family: .v6, bytes: Array(bytes[0..<8]) + Array(repeating: 0, count: 8), zone: "").bare + "/64"
+    }
+
+    /// The same peer as `other` for a share or a limit (PROTOCOL.md 2): the same IPv4 or link-local address, or
+    /// another IPv6 address of the same /64 (a receiver fetching from a temporary address of its own).
+    public func samePeer(_ other: HostAddress) -> Bool { peerKey == other.peerKey }
+
     /// The socket address for `port`, given to `body` (connect, sendto, bind).
     public func withSockaddr<R>(port: UInt16, _ body: (UnsafePointer<sockaddr>, socklen_t) -> R) -> R {
         if family == .v4 {
@@ -180,6 +191,9 @@ public struct HostAddress: Hashable, Sendable, CustomStringConvertible {
 
     public var socketFamily: Int32 { family == .v4 ? AF_INET : AF_INET6 }
 }
+
+/// SO_RECV_ANYIF (sys/socket.h, private): not in the SDK's Swift overlay.
+public let soRecvAnyIf: Int32 = 0x1104
 
 /// An interface's name by its index, else the number.
 private func zoneName(_ index: UInt32) -> String {
@@ -220,7 +234,8 @@ public func isPeerToPeer(_ interface: String) -> Bool { peerToPeer.contains { in
 public func pickAddress(_ found: [(address: String, interface: String)]) -> String? {
     var best: (rank: Int, p2p: Bool, at: Int, address: HostAddress, interface: String)?
     for (at, f) in found.enumerated() {
-        guard let a = HostAddress(f.address).map({ $0.zoned("") }) else { continue }
+        // Its own zone is kept only for an interface not named (the interface named is the zone it gets).
+        guard let a = HostAddress(f.address).map({ f.interface.isEmpty ? $0 : $0.zoned("") }) else { continue }
         let p2p = isPeerToPeer(f.interface)
         if p2p {
             guard a.isV6, a.isLinkLocal else { continue }
@@ -232,7 +247,8 @@ public func pickAddress(_ found: [(address: String, interface: String)]) -> Stri
         best = (rank, p2p, at, a, f.interface)
     }
     guard let b = best else { return nil }
-    return (b.address.isV6 && b.address.isLinkLocal ? b.address.zoned(b.interface) : b.address).description
+    let zoned = b.address.isV6 && b.address.isLinkLocal && !b.interface.isEmpty ? b.address.zoned(b.interface) : b.address
+    return zoned.description
 }
 
 /// A socket of the address's family, bound to interface `index` when it is not 0 (section 2: never the default
@@ -292,6 +308,9 @@ public func dualStackSocket(type: Int32, port: UInt16, reuse: Bool = false) -> (
         var on: Int32 = 1, off: Int32 = 0
         if reuse { setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, socklen_t(MemoryLayout<Int32>.size)) }
         if family == AF_INET6 { setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, socklen_t(MemoryLayout<Int32>.size)) }
+        // Takes what comes on a restricted interface too (Apple's peer-to-peer Wi-Fi: the kernel gives awdl0's packets
+        // only to a socket bound to it or with SO_RECV_ANYIF, sys/socket.h 0x1104).
+        _ = setsockopt(fd, SOL_SOCKET, soRecvAnyIf, &on, socklen_t(MemoryLayout<Int32>.size))
         let any = family == AF_INET6 ? HostAddress("::")! : HostAddress(ipv4: 0)
         let bound = any.withSockaddr(port: port) { bind(fd, $0, $1) }
         guard bound == 0, type != SOCK_STREAM || listen(fd, 8) == 0 else {

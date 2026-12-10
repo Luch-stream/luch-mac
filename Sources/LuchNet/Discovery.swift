@@ -114,12 +114,18 @@ public final class Discovery {
     public var published = false
 
     private var browserRef: DNSServiceRef?
+    /// The browse of Apple's peer-to-peer Wi-Fi alone, while it is on. On `queue` (but in `start`).
+    private var p2pRef: DNSServiceRef?
+    /// Whether the peer-to-peer browse is wanted. On `queue`.
+    private var p2pWanted = true
     private var registerRef: DNSServiceRef?
     /// The resolves still waiting for their answer, by a number of their own; only touched on `queue`.
     private var resolveRefs: [Int: DNSServiceRef] = [:]
     private var resolveCount = 0
     /// The service each resolve is for, by its number, as browsing named it (the key of `receivers`). On `queue`.
     private var resolveNames: [Int: String] = [:]
+    /// The service and interface each resolve is for, by its number. On `queue`.
+    private var resolveAt: [Int: (service: String, ifIndex: UInt32)] = [:]
     private let lock = NSLock()
     private var started = false
     /// Every reference's results come in on this queue, as DNS-SD hands them over: no thread sits blocked in
@@ -143,7 +149,7 @@ public final class Discovery {
     /// Every reference goes with it, on `queue`, where their results come: none comes for a Discovery that is gone.
     deinit {
         let free = { [self] in
-            for ref in [browserRef, registerRef].compactMap({ $0 }) + Array(resolveRefs.values) {
+            for ref in [browserRef, p2pRef, registerRef].compactMap({ $0 }) + Array(resolveRefs.values) {
                 DNSServiceRefDeallocate(ref)
             }
         }
@@ -158,13 +164,58 @@ public final class Discovery {
         guard !started else { return }
         started = true
         let ctx = Unmanaged.passUnretained(self).toOpaque()
-        let err = DNSServiceBrowse(&browserRef, p2p, 0, Proto.receiverType, nil, browseCallback, ctx)
+        // The LAN's interfaces; Apple's peer-to-peer Wi-Fi in a browse of its own, which can be stopped.
+        let err = DNSServiceBrowse(&browserRef, 0, 0, Proto.receiverType, nil, browseCallback, ctx)
         guard err == kDNSServiceErr_NoError, let ref = browserRef else {
             log("bonjour: browse \(Proto.receiverType) failed: \(err)")
             return
         }
         log("bonjour: browsing \(Proto.receiverType)")
         process(ref)
+        queue.async { [self] in if p2pWanted { startPeerToPeer() } }
+    }
+
+    /// Browsing Apple's peer-to-peer Wi-Fi keeps AWDL awake, and the radio then leaves the LAN's channel now and
+    /// then, a stall a stream to a TV on the LAN feels. The app stops it while it shows on a LAN receiver and
+    /// starts it again after; a receiver found there alone goes with it.
+    public func browsePeerToPeer(_ on: Bool) {
+        queue.async { [self] in
+            p2pWanted = on
+            guard started else { return }
+            if on { startPeerToPeer() } else { stopPeerToPeer() }
+        }
+    }
+
+    /// On `queue`.
+    private func startPeerToPeer() {
+        guard p2pRef == nil else { return }
+        let ctx = Unmanaged.passUnretained(self).toOpaque()
+        let err = DNSServiceBrowse(&p2pRef, 0, UInt32(kDNSServiceInterfaceIndexP2P), Proto.receiverType, nil,
+                                   browseCallback, ctx)
+        guard err == kDNSServiceErr_NoError, let ref = p2pRef else {
+            log("bonjour: peer-to-peer browse failed: \(err)")
+            p2pRef = nil
+            return
+        }
+        process(ref)
+        log("bonjour: browsing peer-to-peer Wi-Fi too")
+    }
+
+    /// On `queue`.
+    private func stopPeerToPeer() {
+        guard let ref = p2pRef else { return }
+        DNSServiceRefDeallocate(ref)
+        p2pRef = nil
+        log("bonjour: peer-to-peer Wi-Fi browse stopped")
+        // What was found there alone is let go: no remove will come for it.
+        let p2pIndex = { (k: UInt32) in isPeerToPeer(interfaceName(k)) }
+        for (n, q) in queries where p2pIndex(q.ifIndex) { endResolve(n) }
+        for (n, at) in resolveAt where p2pIndex(at.ifIndex) { endResolve(n) }
+        for service in Array(found.keys) {
+            found[service] = found[service]?.filter { !p2pIndex($0.key) }
+            if found[service]?.isEmpty == true { found[service] = nil }
+            update(service)
+        }
     }
 
     /// The TXT entries of this sender's announcement (PROTOCOL.md 1a).
@@ -248,6 +299,7 @@ public final class Discovery {
     private func endResolve(_ n: Int) {
         queries[n] = nil
         resolveNames[n] = nil
+        resolveAt[n] = nil
         guard let ref = resolveRefs.removeValue(forKey: n) else { return }
         DNSServiceRefDeallocate(ref)
     }
@@ -270,6 +322,8 @@ public final class Discovery {
         } else {
             // Gone from this interface: still there on another (the LAN and AWDL both carry it), it stays.
             for (n, q) in queries where q.service == service && q.ifIndex == ifIndex { endResolve(n) }
+            // A resolve still waiting goes too: its late answer would list it again.
+            for (n, at) in resolveAt where at.service == service && at.ifIndex == ifIndex { endResolve(n) }
             found[service]?.removeValue(forKey: ifIndex)
             if found[service]?.isEmpty == true { found[service] = nil }
             update(service)
@@ -290,6 +344,7 @@ public final class Discovery {
         let n = resolveCount
         resolveRefs[n] = ref
         resolveNames[n] = service
+        resolveAt[n] = (service, ifIndex)
         process(ref)
         queue.asyncAfter(deadline: .now() + Self.resolveSeconds) { [weak self] in self?.endResolve(n) }
     }
@@ -311,6 +366,8 @@ public final class Discovery {
                             service: serviceName, tlsPort: UInt16(txt["tls"] ?? "") ?? 0)
         // Every address of the host, both families, as they come (PROTOCOL.md 2): the receiver is listed at the best
         // so far and moves to a better one when it comes (IPv4 after a link-local IPv6 one, say).
+        // A resolve that answers again (before it is let go) asks for the addresses anew: the earlier ask goes.
+        for (n, q) in queries where q.service == browsed && q.ifIndex == ifIndex { endResolve(n) }
         resolveCount += 1
         let q = AddressQuery(service: browsed, ifIndex: ifIndex, base: base, n: resolveCount, discovery: self)
         // A service this Mac announced to itself alone (a test) has its host on every interface.

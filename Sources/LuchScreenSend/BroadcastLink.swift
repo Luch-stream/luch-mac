@@ -31,6 +31,7 @@
 import Darwin
 import Foundation
 import LuchNet
+import LuchProto
 
 public enum BroadcastLink {
     /// Where the app listens, on loopback.
@@ -176,8 +177,19 @@ public enum BroadcastLink {
             if bytes == Array(repeating: 0, count: 15) + [1] { return loopback }
             if bytes[0] & 0xfe == 0xfc { return true }
             if bytes[0] == 0xfe && bytes[1] & 0xc0 == 0x80 { return true }
-            return false
+            // A global address on a network this device is on (an IPv6-only home network: its prefix is on-link
+            // here), the one the sender prefers there (PROTOCOL.md 2); a public address anywhere else is not.
+            return onLink(bytes)
         }
         return false
+    }
+
+    /// Whether an IPv6 address is in the prefix of one of this device's own global addresses.
+    static func onLink(_ bytes: [UInt8], interfaces: [NetInterface6] = netInterfaces6()) -> Bool {
+        interfaces.contains { i in
+            // Never a VPN's prefix: a tunnel's global address would make the internet "on-link".
+            !notALan.contains(where: { i.name.hasPrefix($0) }) && !(i.addr[0] == 0xfe && i.addr[1] & 0xc0 == 0x80) && i.prefix >= 48 && i.prefix <= 128 && i.holds(bytes)
+                && i.addr != bytes
+        }
     }
 }

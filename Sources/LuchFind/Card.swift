@@ -115,7 +115,7 @@ public struct Card: Equatable {
                 switch k {
                 case "host": host = (v.removingPercentEncoding ?? v).isEmpty ? nil : HostAddress(v.removingPercentEncoding ?? v)
                 case "port":
-                    guard let p = UInt16(v) else { return nil }
+                    guard let p = digitsPort(v) else { return nil }
                     port = p
                 case "id": id = v.lowercased()
                 case "t": token = hex4(v) != nil ? v.lowercased() : nil
@@ -127,11 +127,11 @@ public struct Card: Equatable {
             host = HostAddress(String(s[...close]))
             let rest = s[s.index(after: close)...]
             if !rest.isEmpty {
-                guard rest.hasPrefix(":"), let p = UInt16(rest.dropFirst()) else { return nil }
+                guard rest.hasPrefix(":"), let p = digitsPort(String(rest.dropFirst())) else { return nil }
                 port = p
             }
         } else if s.filter({ $0 == ":" }).count == 1, let colon = s.lastIndex(of: ":") {
-            guard let p = UInt16(s[s.index(after: colon)...]) else { return nil }
+            guard let p = digitsPort(String(s[s.index(after: colon)...])) else { return nil }
             host = HostAddress(String(s[..<colon]))
             port = p
         } else {
@@ -142,6 +142,11 @@ public struct Card: Equatable {
         if h.isV6 { card.v6 = (h.bare, port) }
         return card
     }
+}
+
+/// A port written in digits alone (not "+5", not " 5").
+func digitsPort(_ s: String) -> UInt16? {
+    s.isEmpty || !s.allSatisfy({ $0.isASCII && $0.isNumber }) ? nil : UInt16(s)
 }
 
 /// The first 8 hex digits of `s` (dashes left out) as 4 bytes.

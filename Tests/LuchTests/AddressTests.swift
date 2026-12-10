@@ -6,6 +6,7 @@ import Foundation
 import LuchFind
 @testable import LuchNet
 import LuchProto
+@testable import LuchScreenSend
 import XCTest
 
 final class AddressTests: XCTestCase {
@@ -59,6 +60,32 @@ final class AddressTests: XCTestCase {
         XCTAssertEqual(HostAddress(storage: back), ll, "the scope id comes back as the zone")
         XCTAssertEqual(hostPort("fe80::1%lo0", 5), "[fe80::1%lo0]:5")
         XCTAssertEqual(hostPort("10.0.0.1", 5), "10.0.0.1:5")
+    }
+
+    /// Limits, bans and shares count an IPv6 peer by its /64 (it changes addresses within it, RFC 4941); IPv4 and
+    /// link-local by the address, the zone left out.
+    func testAPeerIsCountedByItsSlash64() throws {
+        let a = try XCTUnwrap(HostAddress("2001:db8:1:2:aaaa::1"))
+        let temp = try XCTUnwrap(HostAddress("2001:db8:1:2:bbbb::7"))
+        XCTAssertEqual(a.peerKey, "2001:db8:1:2::/64")
+        XCTAssertTrue(a.samePeer(temp))
+        XCTAssertFalse(a.samePeer(HostAddress("2001:db8:1:3::1")!))
+        XCTAssertEqual(HostAddress("fe80::1%en0")?.peerKey, "fe80::1")
+        XCTAssertFalse(HostAddress("fe80::1")!.samePeer(HostAddress("fe80::2")!))
+        XCTAssertEqual(HostAddress("192.168.1.20")?.peerKey, "192.168.1.20")
+    }
+
+    /// The broadcast extension sends to a global IPv6 address only on a prefix this device is on, never a tunnel's.
+    func testTheExtensionTakesAGlobalAddressOnItsOwnPrefixOnly() {
+        let mine = NetInterface6(name: "en0", index: 4, addr: Array(HostAddress("2001:db8:1:2::10")!.bytes), prefix: 64,
+                                 flags: 0)
+        let vpn = NetInterface6(name: "utun3", index: 9, addr: Array(HostAddress("2001:db8:9::2")!.bytes), prefix: 48,
+                                flags: 0)
+        XCTAssertTrue(BroadcastLink.onLink(HostAddress("2001:db8:1:2::20")!.bytes, interfaces: [mine, vpn]))
+        XCTAssertFalse(BroadcastLink.onLink(HostAddress("2001:db8:1:3::20")!.bytes, interfaces: [mine, vpn]))
+        XCTAssertFalse(BroadcastLink.onLink(HostAddress("2001:db8:9:5::20")!.bytes, interfaces: [mine, vpn]),
+                       "a VPN's prefix is not home")
+        XCTAssertFalse(BroadcastLink.isLocal("2606:4700::1111"), "a public address off every prefix here")
     }
 
     /// The loopback's two IPv6 addresses, as a receiver found over IPv6 would be: global-like `::1` and link-local

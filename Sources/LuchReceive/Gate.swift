@@ -73,7 +73,8 @@ public final class Gate: @unchecked Sendable {
     public static func now() -> UInt64 { UInt64(Date().timeIntervalSince1970 * 1000) }
 
     private func keys(_ fp: String?, _ address: String) -> [String] {
-        (fp.map { ["key:\($0)"] } ?? []) + ["ip:\(address)"]
+        // An IPv6 peer by its /64: it changes addresses within it (HostAddress.peerKey).
+        (fp.map { ["key:\($0)"] } ?? []) + ["ip:\(HostAddress(address)?.peerKey ?? address)"]
     }
 
     /// What to do with a sender whose certificate has fingerprint `fp` (hex; nil: an older sender without TLS).

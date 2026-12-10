@@ -660,14 +660,15 @@ public final class Engine: @unchecked Sendable {
         mediaKey = key
         let seal = key.flatMap { MediaSeal(key: $0) }
         guard let vtx = UdpSender.open(kind: .video, ip: r.address, port: videoPort,
-                                       interfaceIndex: r.interfaceIndex, dscp: 40, seal: seal) else {
+                                       interfaceIndex: r.interfaceIndex, dscp: 40, seal: seal,
+                                       from: control?.localAddress) else {
             throw EngineError.socket
         }
         onVideoSender?(vtx)
         var atx: UdpSender?
         if audio, let audioPort = ready.audio_port.map({ UInt16(truncatingIfNeeded: $0) }), audioPort > 0 {
             atx = UdpSender.open(kind: .audio, ip: r.address, port: audioPort,
-                                 interfaceIndex: r.interfaceIndex, dscp: 48, seal: seal)
+                                 interfaceIndex: r.interfaceIndex, dscp: 48, seal: seal, from: control?.localAddress)
         } else if audio {
             log("audio: receiver gave no audio port, continuing without sound")
         }
@@ -769,7 +770,7 @@ public final class Engine: @unchecked Sendable {
         log("ready: sound only, audio port \(port)")
         let seal = try MediaSeal.key(ready: ready).flatMap { MediaSeal(key: $0) }
         guard let tx = UdpSender.open(kind: .audio, ip: r.address, port: port,
-                                      interfaceIndex: r.interfaceIndex, dscp: 48, seal: seal),
+                                      interfaceIndex: r.interfaceIndex, dscp: 48, seal: seal, from: ctl.localAddress),
               let audio = OpusAudio(bitrate: options.audioBps, frameMs: options.audioFrameMs, pcm: pcm) else {
             throw EngineError.socket
         }

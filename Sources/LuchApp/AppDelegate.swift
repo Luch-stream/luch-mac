@@ -146,7 +146,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
     private var menuOpen = false
     private var server: LocalServer?
     private(set) var currentReceiverID: String?
-    private var currentReceiver: Receiver?
+    private var currentReceiver: Receiver? {
+        // Showing on a LAN receiver: no browse of Apple's peer-to-peer Wi-Fi meanwhile, whose channel hops would
+        // stall the stream (Discovery.browsePeerToPeer); on one found there, or after, it browses again.
+        didSet {
+            let lan = currentReceiver.map { !isPeerToPeer($0.interfaceName) } ?? false
+            if lan != (oldValue.map { !isPeerToPeer($0.interfaceName) } ?? false) { discovery.browsePeerToPeer(!lan) }
+        }
+    }
     private weak var warmPercent: NSTextField?
     /// Set from `luchctl mirror --frame-ms N`, for A/B testing the audio buffer without a rebuild.
     private var frameMsOverride: Int?

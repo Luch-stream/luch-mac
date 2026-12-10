@@ -218,7 +218,11 @@ public final class AskPort: @unchecked Sendable {
     }
 
     private func address(_ conn: NWConnection) -> String {
-        if case let .hostPort(host, _) = conn.endpoint { return "\(host)" }
+        // Counted by peer: an IPv6 one by its /64, which it changes addresses in.
+        if case let .hostPort(host, _) = conn.endpoint {
+            let text = "\(host)"
+            return HostAddress(text)?.peerKey ?? text
+        }
         return "?"
     }
 

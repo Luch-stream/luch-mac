@@ -48,8 +48,11 @@ public final class UdpSender {
     deinit { Darwin.close(fd) }
 
     /// Opens and connects the socket; nil on any failure (details are logged).
+    /// `from`: the control connection's own address. An IPv6 one is bound to before connecting: the kernel would
+    /// pick a source of its own, a temporary address that rotates, and the receiver takes media only from the
+    /// control connection's address (PROTOCOL.md 4).
     public static func open(kind: MediaKind, ip: String, port: UInt16, interfaceIndex: UInt32, dscp: Int32,
-                            seal: MediaSeal? = nil) -> UdpSender? {
+                            seal: MediaSeal? = nil, from: String? = nil) -> UdpSender? {
         let label = kind == .video ? "video" : "audio"
         // Either family: the media goes to the control connection's address (PROTOCOL.md 4), a link-local IPv6 one
         // with its zone.
@@ -81,6 +84,11 @@ public final class UdpSender {
             log("udp \(label): marking failed: \(failed)")
         }
 
+        if let local = from.flatMap({ HostAddress($0) }), local.isV6, dest.isV6, !local.isLinkLocal {
+            if local.withSockaddr(port: 0, { bind(s, $0, $1) }) != 0 {
+                log("udp \(label): binding to \(local) failed: \(errnoString())")
+            }
+        }
         let rc = dest.withSockaddr(port: port) { connect(s, $0, $1) }
         if rc != 0 {
             return fail("connect \(hostPort(ip, port)) failed: \(errnoString())")

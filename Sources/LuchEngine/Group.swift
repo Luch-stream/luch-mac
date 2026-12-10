@@ -516,12 +516,12 @@ public final class GroupSession: @unchecked Sendable {
         let seal = try MediaSeal.key(ready: ready).flatMap { MediaSeal(key: $0) }
         if start.video != nil, let port = ready.video_port.map({ UInt16(truncatingIfNeeded: $0) }), port > 0 {
             p.video = UdpSender.open(kind: .video, ip: r.address, port: port, interfaceIndex: r.interfaceIndex,
-                                     dscp: 40, seal: seal)
+                                     dscp: 40, seal: seal, from: ctl.localAddress)
             if p.video == nil { throw EngineError.socket }
         }
         if start.audio != nil, let port = ready.audio_port.map({ UInt16(truncatingIfNeeded: $0) }), port > 0 {
             p.audio = UdpSender.open(kind: .audio, ip: r.address, port: port, interfaceIndex: r.interfaceIndex,
-                                     dscp: 48, seal: seal)
+                                     dscp: 48, seal: seal, from: ctl.localAddress)
             if p.audio == nil { throw EngineError.socket }
             // A member that joins later gets copies only when the group has them and it reads them.
             if redundant, caps.audioRed { p.audio?.sendCopies(frameMs: frameMs) }

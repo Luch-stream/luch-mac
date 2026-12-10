@@ -153,7 +153,10 @@ func runList(seconds: Double) {
 func resolveReceiver(_ a: Args) -> Receiver? {
     if let ip = a.ip {
         // Either family: `--ip fe80::1%en0` or `--ip 2001:db8::20` as well as IPv4.
-        let host = HostAddress(ip)
+        // A link-local address without its zone takes `--iface` as its zone: without one it names no interface.
+        let host = HostAddress(ip).map { h in
+            h.isV6 && h.isLinkLocal && h.zone.isEmpty && a.iface != nil ? h.zoned(a.iface!) : h
+        }
         let index = a.iface.map { if_nametoindex($0) } ?? host.map { interfaceIndex(for: $0) } ?? lanInterfaceIndex()
         // No TXT record to say it: the receiver's id and TLS port from a probe, which shows nothing on the TV.
         let me = senderIdentity()
@@ -162,7 +165,7 @@ func resolveReceiver(_ a: Args) -> Receiver? {
            let r = receiverFrom(welcome: w, address: host, port: a.port, ifname: a.iface ?? "", ifindex: index) {
             return r
         }
-        return Receiver(id: "manual", name: ip, model: "", address: ip,
+        return Receiver(id: "manual", name: ip, model: "", address: host?.description ?? ip,
                         interfaceName: a.iface ?? "", interfaceIndex: index, port: a.port, service: ip)
     }
     let discovery = Discovery()

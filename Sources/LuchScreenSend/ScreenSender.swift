@@ -223,12 +223,13 @@ public final class ScreenSender: @unchecked Sendable {
         let audioPort = UInt16(truncatingIfNeeded: ready.audio_port ?? 0)
         // As the Mac sends: CS5 picture, CS6 sound, on the interface the TV was found on.
         guard videoPort > 0, let vtx = UdpSender.open(kind: .video, ip: r.address, port: videoPort,
-                                                       interfaceIndex: r.interfaceIndex, dscp: 40, seal: seal) else {
+                                                       interfaceIndex: r.interfaceIndex, dscp: 40, seal: seal,
+                                                       from: ctl.localAddress) else {
             return "«\(r.name)» не дал порт для изображения"
         }
         let atx = sound && audioPort > 0
             ? UdpSender.open(kind: .audio, ip: r.address, port: audioPort, interfaceIndex: r.interfaceIndex,
-                             dscp: 48, seal: seal)
+                             dscp: 48, seal: seal, from: ctl.localAddress)
             : nil
         lock.withLock {
             video = vtx
