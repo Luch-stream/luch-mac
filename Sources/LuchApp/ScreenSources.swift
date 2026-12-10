@@ -83,7 +83,17 @@ extension AppDelegate {
         guard choice != .off else { return nil }
         return InputControl(always: choice == .always, ask: Self.askInput, remember: { a in
             if a == .always { DispatchQueue.main.async { Preferences.shared.setInputChoice(.always, for: r.id) } }
-        })
+        }, cannot: Self.tellCannot)
+    }
+
+    /// "Living room TV cannot control this Mac": why the person's yes came out a no, and what to do.
+    static func tellCannot(_ why: InputCannot, _ receiver: String) {
+        let (title, body) = why.words(receiver: receiver)
+        log("app: \(title): \(body)")
+        // Outside an app bundle (swift run) the notification center is not there at all.
+        guard Bundle.main.bundleIdentifier != nil else { return }
+        let center = SystemNoticeCenter()
+        center.authorize { ok in if ok { center.add("luch-input-cannot", title: title, body: body) } }
     }
 
     /// "May Living room TV control this Mac?": allow once, always, or not. No answer in a minute is a no.

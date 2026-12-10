@@ -698,8 +698,12 @@ final class InputFlowTests: XCTestCase {
     func testWithoutMacOSsPermissionTheAnswerIsNoAndAReceiverWithoutInputIsNeverGranted() throws {
         let (video, r, _) = flow()
         defer { close(r) }
-        let sent = Box<Message>(), requested = Box<Bool>()
+        let sent = Box<Message>(), requested = Box<Bool>(), told = Box<String>()
         let control = InputControl(always: false, ask: { _, _, reply in reply(.always) }, remember: { _ in },
+                                   cannot: { why, receiver in
+                                       let w = why.words(receiver: receiver)
+                                       told.add("\(w.summary) | \(w.body)")
+                                   },
                                    permission: InputPermission(allowed: { false }, request: { requested.add(true) }),
                                    permissionWait: 0.1, post: { _ in }, location: { .zero })
         control.welcome(WelcomePayload(input: ["touch"]), name: "TV")
@@ -708,7 +712,24 @@ final class InputFlowTests: XCTestCase {
         wait { !sent.all.isEmpty }
         XCTAssertEqual(requested.all, [true], "macOS was asked")
         XCTAssertEqual(sent.all.first.map { $0.dictionary.jsonObject as NSDictionary }, ["t": "input", "grant": "no"])
+        // No silent no: the person is told why and what to do.
+        XCTAssertEqual(told.all, ["TV cannot control this Mac | macOS does not let Luch control this Mac. Turn Luch "
+            + "on in System Settings › Privacy & Security › Accessibility, then show again."])
         control.ended()
+
+        // The person's own no is no news.
+        let refused = Box<String>(), answered = Box<Message>()
+        let own = InputControl(always: false, ask: { _, _, reply in reply(.no) }, remember: { _ in },
+                               cannot: { _, r in refused.add(r) },
+                               permission: InputPermission(allowed: { false }, request: {}), permissionWait: 0.1,
+                               post: { _ in }, location: { .zero })
+        own.welcome(WelcomePayload(input: ["touch"]), name: "TV")
+        own.started(video: video, geometry: { InputGeometry(area: .zero) }, send: answered.add)
+        _ = own.handle(message(["t": "input_request"]))
+        wait { !answered.all.isEmpty }
+        XCTAssertEqual(answered.all.first?["grant"] as? String, "no")
+        XCTAssertTrue(refused.all.isEmpty)
+        own.ended()
 
         let quiet = InputControl(always: true, ask: { _, _, _ in XCTFail("not asked") }, remember: { _ in },
                                  permission: InputPermission(allowed: { true }, request: {}),
@@ -721,5 +742,25 @@ final class InputFlowTests: XCTestCase {
         wait { !none.all.isEmpty }
         XCTAssertEqual(none.all.first.map { $0.dictionary.jsonObject as NSDictionary }, ["t": "input", "grant": "no"])
         quiet.ended()
+    }
+
+    /// The input thread's step (InputLink.take): another kind, another token or before the grant is no input; one in
+    /// the clear where sealed input was granted throws (dropped); the rest is tracked.
+    func testTheInputThreadsStepTakesOnlyGrantedInputOfItsSession() throws {
+        let token: UInt64 = 0xaa
+        let key = [UInt8](repeating: 3, count: 16)
+        let keys = InputWire.Packet(seq: 1, token: token, records: [
+            .keys(InputWire.Keys(first: 0, events: [(30, true)], held: [30]))])
+        var t = InputTracker(token: token)
+        XCTAssertEqual(try InputLink.take(encode(keys), token: token, granted: false, seal: nil, tracker: &t, now: 0), [],
+                       "before the grant")
+        XCTAssertEqual(try InputLink.take(encode(keys), token: token ^ 1, granted: true, seal: nil, tracker: &t, now: 0),
+                       [], "another session's")
+        XCTAssertEqual(try InputLink.take([1] + encode(keys).dropFirst(), token: token, granted: true, seal: nil,
+                                          tracker: &t, now: 0), [], "another kind on the flow")
+        XCTAssertThrowsError(try InputLink.take(encode(keys), token: token, granted: true, seal: MediaSeal(key: key),
+                                                tracker: &t, now: 0), "in the clear where sealed was granted")
+        XCTAssertEqual(try InputLink.take(InputWire.encode(keys, seal: MediaSeal(key: key)), token: token, granted: true,
+                                          seal: MediaSeal(key: key), tracker: &t, now: 0), [.key(code: 30, down: true)])
     }
 }

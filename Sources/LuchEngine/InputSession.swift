@@ -104,6 +104,15 @@ public final class InputLink {
         lock.unlock()
     }
 
+    /// One datagram off the picture's flow, as the input thread takes it: another kind on this flow, another token or
+    /// one before the grant is dropped (no events); the rest is parsed (only sealed and opening when `seal`: one in the
+    /// clear then throws) and tracked into the events to inject. luch-parity's driver runs spec/input.json through it.
+    public static func take(_ pkt: [UInt8], token: UInt64, granted: Bool, seal: MediaSeal?,
+                            tracker: inout InputTracker, now: TimeInterval) throws -> [InputEvent] {
+        guard pkt.first == InputWire.kind, InputWire.token(of: pkt) == token, granted else { return [] }
+        return tracker.apply(try InputWire.parse(pkt, seal: seal), now: now)
+    }
+
     private func run() {
         var tracker = InputTracker(token: token)
         var buf = [UInt8](repeating: 0, count: 2048)
@@ -113,14 +122,11 @@ public final class InputLink {
             let n = socket.receive(into: &buf, timeoutMs: 100)
             if n < 0 { break }
             if n > 0 {
-                let pkt = Array(buf[0..<n])
-                // Another kind on this flow, or before the grant: dropped.
-                if pkt.first == InputWire.kind, InputWire.token(of: pkt) == token, granted {
-                    do {
-                        tracker.apply(try InputWire.parse(pkt, seal: seal), now: now()).forEach(injector.inject)
-                    } catch {
-                        log("input: dropped a datagram (\(error))")
-                    }
+                do {
+                    try Self.take(Array(buf[0..<n]), token: token, granted: granted, seal: seal, tracker: &tracker,
+                                  now: now()).forEach(injector.inject)
+                } catch {
+                    log("input: dropped a datagram (\(error))")
                 }
             }
             if now() - lastTick >= 0.1 {
@@ -130,6 +136,24 @@ public final class InputLink {
             }
         }
         tracker.releaseAll().forEach(injector.inject)
+    }
+}
+
+/// Why the receiver cannot control this Mac though the person allowed it: the receiver's request is answered no and
+/// the person is told why and what to do, instead of the TV's keys and mouse silently doing nothing (as luchd's
+/// `Cannot`).
+public enum InputCannot: Equatable, Sendable {
+    /// macOS does not let Luch post events: Luch is off (or missing) in Privacy & Security › Accessibility.
+    case accessibility
+
+    /// The notification: its summary and body.
+    public func words(receiver: String) -> (summary: String, body: String) {
+        switch self {
+        case .accessibility:
+            return ("\(receiver) cannot control this Mac",
+                    "macOS does not let Luch control this Mac. Turn Luch on in System Settings › Privacy & Security "
+                        + "› Accessibility, then show again.")
+        }
     }
 }
 
@@ -155,6 +179,8 @@ public final class InputControl {
     private let always: Bool
     private let ask: Ask
     private let remember: @Sendable (InputAnswer) -> Void
+    /// Tells the person why a yes came out a no (`receiver` names the TV).
+    private let cannot: @Sendable (_ why: InputCannot, _ receiver: String) -> Void
     private let permission: InputPermission
     /// How long to wait for the switch in Settings once macOS has asked for it.
     private let permissionWait: TimeInterval
@@ -172,14 +198,17 @@ public final class InputControl {
     private var receiverSeals = false
     private var sealed: Bool { link?.seal != nil }
 
-    /// `always`: the person said so for this receiver before. `remember` keeps an "always".
+    /// `always`: the person said so for this receiver before. `remember` keeps an "always". `cannot` tells the
+    /// person why the receiver may not control this Mac after all.
     public init(always: Bool, ask: @escaping Ask, remember: @escaping @Sendable (InputAnswer) -> Void,
+                cannot: @escaping @Sendable (_ why: InputCannot, _ receiver: String) -> Void = { _, _ in },
                 permission: InputPermission = .system, permissionWait: TimeInterval = 60,
                 post: @escaping (MacInput) -> Void = InputPoster.post,
                 location: @escaping () -> CGPoint = InputPoster.location) {
         self.always = always
         self.ask = ask
         self.remember = remember
+        self.cannot = cannot
         self.permission = permission
         self.permissionWait = permissionWait
         self.post = post
@@ -270,7 +299,10 @@ public final class InputControl {
                 permission.request()
                 let until = Date().addingTimeInterval(permissionWait)
                 while !permission.allowed(), Date() < until { Thread.sleep(forTimeInterval: 0.25) }
-                if !permission.allowed() { log("input: Accessibility not allowed for Luch, answering no") }
+                if !permission.allowed() {
+                    log("input: Accessibility not allowed for Luch, answering no")
+                    cannot(.accessibility, q.sync { receiverName })
+                }
             }
             let final = a != .no && permission.allowed() ? a : .no
             q.async { [self] in
