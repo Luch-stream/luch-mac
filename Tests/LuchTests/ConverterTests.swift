@@ -107,6 +107,23 @@ final class ConverterCopyTests: XCTestCase {
             XCTAssertEqual(a, b, "\(mine) differs from luch-linux's \(theirs)")
         }
     }
+
+    /// A build without FFmpeg compiles stub.c instead of conv.c: it must define every function conv.h declares, or
+    /// that build fails to link (as it did once, with luch_conv_set_reader missing). Checked here, with FFmpeg or not.
+    func testTheStubDefinesEverythingConvHDeclares() throws {
+        let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Sources/CLuchConv")
+        let names = { (path: String) throws -> Set<String> in
+            let text = try String(contentsOf: dir.appendingPathComponent(path), encoding: .utf8)
+            let re = try NSRegularExpression(pattern: "\\b(luch_conv_[A-Za-z0-9_]+)\\s*\\(")
+            return Set(re.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap {
+                Range($0.range(at: 1), in: text).map { String(text[$0]) }
+            })
+        }
+        let declared = try names("include/conv.h"), stubbed = try names("stub.c")
+        XCTAssertGreaterThan(declared.count, 5, "conv.h's functions were not found")
+        XCTAssertEqual(declared.subtracting(stubbed).sorted(), [], "stub.c lacks these (a build without FFmpeg won't link)")
+    }
 }
 
 final class ConverterTests: XCTestCase {
