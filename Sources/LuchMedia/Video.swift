@@ -354,6 +354,12 @@ public final class VideoEncoder {
         }
     }
 
+    /// Broken for `why` found outside it (FirstFrame): the show steps down from it as from one that broke by itself.
+    public func giveUp(_ why: String) {
+        guard let why = healthLock.withLock({ health.breakNow(why) }) else { return }
+        broke(why)
+    }
+
     /// A frame failed: said, and the end of this session when it shows it broke.
     private func failed(_ status: OSStatus) {
         guard let why = healthLock.withLock({ health.failed(status) }) else {

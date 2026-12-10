@@ -321,6 +321,16 @@ public final class Engine: @unchecked Sendable {
     private var stopping = false
 
     private let wantIDR = Flag()
+    /// What the capture shows now (sender_stats `capture`, PROTOCOL.md 4) and the encoder's first-frame deadline
+    /// (FirstFrame), for the encoder named; the last captured frame, given again as a nudge until a frame comes out.
+    private let firstLock = NSLock()
+    private var shows = CaptureShows.screen
+    private var firstFrame: (encoder: ObjectIdentifier, deadline: FirstFrame)?
+    private var lastCaptured: CVPixelBuffer?
+    private var lastCapturedAt = ProcessInfo.processInfo.systemUptime
+    /// The one shared window went off this Mac's screen (true) or came back (false): its person is told, the TV gets
+    /// the sound alone. Called on the stats timer's task.
+    public var onWindowHidden: ((Bool) -> Void)?
     private let needHead = Flag()
     private var lastAU: (data: Data, flags: PacketFlags, hostLat: UInt16)?
     private var lastSentAt = Date.distantPast
@@ -884,6 +894,8 @@ public final class Engine: @unchecked Sendable {
     // MARK: - wiring
 
     private func wireVideo(_ encoder: VideoEncoder) {
+        let id = ObjectIdentifier(encoder)
+        firstLock.withLock { firstFrame = (id, FirstFrame(at: ProcessInfo.processInfo.systemUptime)) }
         encoder.onBroken = { [weak self, weak encoder] why in
             guard let self, let encoder else { return }
             let (which, started) = (ObjectIdentifier(encoder), encoder.started)
@@ -894,6 +906,12 @@ public final class Engine: @unchecked Sendable {
             if idr { self.needHead.set() }
             let flags: PacketFlags = idr ? .idr : []
             let hostLat = self.hostLatency(pts)
+            self.firstLock.withLock {
+                if self.firstFrame?.encoder == id, self.firstFrame?.deadline.seen == false {
+                    self.firstFrame?.deadline.frame()
+                    self.lastCaptured = nil
+                }
+            }
             tx.send(frame: [UInt8](data), flags: flags, ptsUS: self.relativeUS(pts), hostLat: hostLat)
             self.lastAU = (data, flags, hostLat)
             self.lastSentAt = Date()
@@ -947,7 +965,13 @@ public final class Engine: @unchecked Sendable {
         let capture = ScreenCapture()
         self.capture = capture
         capture.onFrame = { [weak self] buffer, pts in
-            guard let self, let encoder = self.encoder else { return }
+            guard let self else { return }
+            self.firstLock.withLock {
+                self.lastCapturedAt = ProcessInfo.processInfo.systemUptime
+                // Kept only while the encoder made no first frame: a nudge gives it again.
+                if self.firstFrame?.deadline.seen == false { self.lastCaptured = buffer }
+            }
+            guard let encoder = self.encoder else { return }
             if self.basePTS == nil { self.basePTS = pts }
             WarmFilter.apply(buffer, strength: self.warmth)
             encoder.encode(buffer, pts: pts, forceIDR: self.wantIDR.take())
@@ -1193,6 +1217,7 @@ public final class Engine: @unchecked Sendable {
             }
             return
         }
+        let capture = watchCapture()
         let snap = tx.snapshot()
         // A new sender (the screen switched) counts from zero again: a smaller count is a fresh start, not an
         // overflow that would end the app.
@@ -1234,10 +1259,53 @@ public final class Engine: @unchecked Sendable {
         lastStats = snapshot
         onStats?(snapshot)
         await control?.send(.senderStats(SenderStatsPayload(
-            encoder: rung?.name ?? "h264_videotoolbox",
+            capture: capture.rawValue, encoder: rung?.name ?? "h264_videotoolbox",
             fps: Double(df), host_ms: (hostMs * 10).rounded() / 10, mbps: (mbps * 10).rounded() / 10,
             res: "\(plan?.width ?? options.width)x\(plan?.height ?? options.height)",
             rtt_ms: (rtt * 10).rounded() / 10)))
+    }
+
+    /// Once a second while mirroring: what the capture shows now (said in the log and to the person when the shared
+    /// window goes or comes back), and the encoder's first-frame deadline, which nudges it (a key frame asked for, the
+    /// last captured frame given again) and breaks it when the nudges bring nothing: the ladder's next rung goes.
+    private func watchCapture() -> CaptureShows {
+        let now = ProcessInfo.processInfo.systemUptime
+        let quiet = firstLock.withLock { now - lastCapturedAt }
+        let shows = options.synthetic ? .screen
+            : CaptureShows.now(window: options.window, display: virtualScreen?.displayID ?? options.displayID, quiet: quiet)
+        let was = firstLock.withLock { () -> CaptureShows in
+            let was = self.shows
+            self.shows = shows
+            return was
+        }
+        if shows != was {
+            log("sender capture: \(shows.rawValue)" + (shows == .appHidden ? ": the shared window is off the screen, the sound goes on"
+                                                     : shows == .screenOff ? ": the display is asleep or the screen locked" : ""))
+            if (shows == .appHidden) != (was == .appHidden) { onWindowHidden?(shows == .appHidden) }
+        }
+        guard let encoder else { return shows }
+        let id = ObjectIdentifier(encoder)
+        let (verdict, again) = firstLock.withLock { () -> (FirstFrame.Verdict, CVPixelBuffer?) in
+            guard var f = firstFrame, f.encoder == id else { return (.fine, nil) }
+            let v = f.deadline.check(at: now, drawn: shows.drawn)
+            firstFrame = f
+            // Given again only while the capture is still (a moving one feeds the encoder by itself).
+            return (v, quiet >= 0.5 ? lastCaptured : nil)
+        }
+        switch verdict {
+        case .fine:
+            break
+        case .nudge:
+            log("encoder: \(encoder.name) made no first frame yet: a key frame asked for\(again == nil ? "" : ", the last frame given again")")
+            if let again {
+                encoder.encode(again, pts: CMClockGetTime(CMClockGetHostTimeClock()), forceIDR: true)
+            } else {
+                wantIDR.set()
+            }
+        case .broken:
+            encoder.giveUp(FirstFrame.brokenWords)
+        }
+        return shows
     }
 
     /// ScreenCaptureKit is change-driven: on a still desktop it delivers ~1 fps, and if it goes fully

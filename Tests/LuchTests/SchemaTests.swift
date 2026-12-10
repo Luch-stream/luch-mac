@@ -115,6 +115,21 @@ final class SchemaTests: XCTestCase {
         XCTAssertFalse(v.errors("start", wire).isEmpty, "a field start.json does not have is refused")
     }
 
+    /// The `sender_stats` this Mac sends (Engine's, with what its capture shows: PROTOCOL.md 4, "When sound comes and
+    /// no picture") is the schema's; a capture the schema does not name is not.
+    func testTheSenderStatsThisMacSendsAreTheSchemas() throws {
+        let v = try SchemaValidator()
+        for capture in [CaptureShows.screen, .appHidden, .screenOff] {
+            let stats = SenderStatsPayload(capture: capture.rawValue, encoder: "hevc_videotoolbox", fps: 0, host_ms: 0,
+                                           mbps: 0, res: "1920x1080", rtt_ms: 1.5)
+            let wire = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(Message.senderStats(stats)))
+            XCTAssertEqual(v.errors("sender_stats", wire), [], "\(wire)")
+        }
+        let odd = SenderStatsPayload(capture: "window", fps: 60)
+        let wire = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(Message.senderStats(odd)))
+        XCTAssertFalse(v.errors("sender_stats", wire).isEmpty)
+    }
+
     /// `hw.video` reads decoder by decoder, as luch-proto's msg does: one entry of the wrong type is left out and the
     /// others still count; a list such as `modes` keeps its good entries.
     func testAWrongDecoderEntryLeavesTheOthers() throws {

@@ -344,6 +344,21 @@ final class ScreenNotShownTests: XCTestCase {
         XCTAssertEqual(center.log.suffix(2), ["add luch-screen-tv: \(Plain.screenNotShown)",
                                               "add luch-screen-tv: \(Plain.nobodyOpened)"])
     }
+
+    /// PROTOCOL.md 4, "When sound comes and no picture": the one window shared going off the screen is told, in the
+    /// person's words, and the notification goes when it is back.
+    func testAHiddenSharedWindowIsToldAndGoesWhenBack() {
+        let center = FakeNoticeCenter()
+        center.grant()
+        let notices = ScreenNotices(center: center)
+        let r = Receiver(id: "tv", name: "TV", model: "", address: "127.0.0.1", interfaceName: "", interfaceIndex: 0,
+                         port: 1, service: "")
+        notices.windowHidden(r, true)
+        notices.flush()
+        notices.windowHidden(r, false)
+        notices.flush()
+        XCTAssertEqual(center.log, ["add luch-window-tv: \(NoPictureWords.appHidden(tv: "TV"))", "remove luch-window-tv"])
+    }
 }
 
 /// A notification center whose permission comes when the test says.
