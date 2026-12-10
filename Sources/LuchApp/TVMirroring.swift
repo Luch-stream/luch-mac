@@ -377,9 +377,12 @@ extension AppDelegate {
     func watchSystemMirror(row: String) {
         systemMirrorRow = row
         rebuildMenu()
+        // macOS may take a few seconds to begin: four looks (12 s) before it counts as never started.
+        final class Box: @unchecked Sendable { var watch = SystemMirrorWatch(grace: 4) }  // the main run loop's only
+        let box = Box()
         Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] timer in
             guard let self, self.systemMirrorRow == row else { return timer.invalidate() }
-            if !SystemAirPlay.mirroring() {
+            if !box.watch.keep(mirroring: SystemAirPlay.mirroring()) {
                 timer.invalidate()
                 self.systemMirrorRow = nil
                 self.rebuildMenu()

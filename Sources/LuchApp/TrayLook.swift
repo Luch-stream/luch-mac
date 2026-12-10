@@ -42,6 +42,69 @@ struct RowFacts: Equatable {
     /// A TV mirror (Cast, AirPlay, DLNA, Miracast) to this row, and whether it has started.
     var tvMirror = false
     var tvMirrorStarted = false
+    /// macOS's own AirPlay mirror goes to this row.
+    var systemMirror = false
+}
+
+/// The start of this Mac's own mirror: busy while it connects, Allow pressed on the TV. Owned by the engine starting;
+/// an older engine that ends meanwhile (a switch) leaves them as they are.
+struct StartFlags: Equatable {
+    private(set) var starting = false
+    private(set) var allowPrompt = false
+    private var owner: ObjectIdentifier?
+
+    /// A switch: the old session goes first, the new one is not made yet.
+    mutating func switching() {
+        starting = true
+        allowPrompt = false
+        owner = nil
+    }
+
+    mutating func began(_ engine: ObjectIdentifier) {
+        starting = true
+        allowPrompt = false
+        owner = engine
+    }
+
+    mutating func allow(_ engine: ObjectIdentifier) {
+        if owner == engine { allowPrompt = true }
+    }
+
+    /// Shown, failed or ended: only the owner's.
+    mutating func started(_ engine: ObjectIdentifier) {
+        if owner == engine { clear() }
+    }
+
+    mutating func stopped(_ engine: ObjectIdentifier) {
+        if owner == engine { clear() }
+    }
+
+    /// A Stop, or a start that never made its engine.
+    mutating func clear() {
+        starting = false
+        allowPrompt = false
+        owner = nil
+    }
+}
+
+/// macOS's own AirPlay mirror, looked at every few seconds: it may take a few looks to begin; once seen, the first
+/// look without it is its end.
+struct SystemMirrorWatch: Sendable {
+    let grace: Int
+    private var misses = 0
+    private var seen = false
+
+    init(grace: Int) { self.grace = grace }
+
+    mutating func keep(mirroring: Bool) -> Bool {
+        if mirroring {
+            seen = true
+            return true
+        }
+        if seen { return false }
+        misses += 1
+        return misses < grace
+    }
 }
 
 extension AppDelegate {
@@ -56,31 +119,39 @@ extension AppDelegate {
         let over = ["ended", "stopped", "error", "idle"]
         let media = f.media && f.mediaState.map { !over.contains($0) } == true
         let showing = (f.mirror && !f.mirrorStarting) || f.luchShowing || media || (f.tvMirror && f.tvMirrorStarted)
+            || f.systemMirror
         let paused = showing && (f.luchState == "paused" || (f.media && f.mediaState == "paused"))
         return (showing, paused)
     }
 
+    /// Paused when every row that shows is paused, none when nothing shows.
+    static func allPaused(_ rows: [(showing: Bool, paused: Bool)]) -> Bool {
+        let shown = rows.filter(\.showing)
+        return !shown.isEmpty && shown.allSatisfy(\.paused)
+    }
+
     func rowFacts(_ id: String) -> RowFacts {
         let luch = caster.existing(id)
-        return RowFacts(mirror: currentReceiverID == id && engine != nil, mirrorStarting: mirrorStarting,
+        return RowFacts(mirror: currentReceiverID == id && engine != nil, mirrorStarting: start.starting,
                         luchShowing: luch?.showing != nil, luchState: luch?.state?.state,
                         media: caster.tvs.session(id) != nil,
                         mediaState: caster.lastState(id)?.state["state"] as? String,
-                        tvMirror: tvMirroring.row == id, tvMirrorStarted: tvMirroring.session != nil)
+                        tvMirror: tvMirroring.row == id, tvMirrorStarted: tvMirroring.session != nil,
+                        systemMirror: systemMirrorRow == id)
     }
 
     func trayFacts() -> TrayFacts {
         let rows = receivers.map { Self.rowShows(rowFacts($0.id)) }
         return TrayFacts(
-            mirroring: engine != nil && !mirrorStarting,
+            mirroring: engine != nil && !start.starting,
             tvShowing: caster.showing || tvMirroring.session != nil || together.currentGroup() != nil
                 || rows.contains { $0.showing },
             systemMirroring: systemMirrorRow != nil,
             receiving: MainActor.assumeIsolated { receiving.sender != nil },
-            starting: mirrorStarting || systemMirrorAsking || (tvMirroring.row != nil && tvMirroring.session == nil),
-            paused: rows.contains { $0.paused },
+            starting: start.starting || systemMirrorAsking || (tvMirroring.row != nil && tvMirroring.session == nil),
+            paused: Self.allPaused(rows),
             pairingPrompt: pairPrompt.waiting,
-            allowPrompt: allowPrompt,
+            allowPrompt: start.allowPrompt,
             screenQuestion: !screenQuestions.isEmpty,
             failed: startFailed,
             needsScreenRecording: needsScreenRecording)
@@ -93,7 +164,9 @@ extension AppDelegate {
         let look = Icons.tray(Self.trayNow(trayFacts()))
         guard look != trayLook else { return }
         trayLook = look
-        button.image = Ways.image(look.icon, size: 18)
-        button.image?.accessibilityDescription = look == .idle ? "Luch" : "Luch: " + look.rawValue
+        MainActor.assumeIsolated {
+            button.image = Ways.image(look.icon, size: 18)
+            button.image?.accessibilityDescription = look == .idle ? "Luch" : "Luch: " + look.rawValue
+        }
     }
 }

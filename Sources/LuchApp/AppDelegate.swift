@@ -127,9 +127,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
     /// What the menu-bar mark shows now (updateTrayIcon).
     var trayLook: TrayState = .idle
     /// A mirror of this Mac's own being started (connecting, until it shows or fails); the menu-bar mark says busy.
-    var mirrorStarting = false { didSet { updateTrayIcon() } }
-    /// The TV asks for Allow on its remote before the mirror starts.
-    var allowPrompt = false { didSet { updateTrayIcon() } }
+    var start = StartFlags() { didSet { updateTrayIcon() } }
     /// macOS's own AirPlay mirror asked for (the row), until it says it failed or stops.
     var systemMirrorAsking = false { didSet { updateTrayIcon() } }
     var systemMirrorRow: String?
@@ -780,7 +778,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
             engine = nil
             currentReceiverID = nil
             state = "Switching…"
-            mirrorStarting = true
+            start.switching()
             rebuildMenu()
             DispatchQueue.global(qos: .userInitiated).async {
                 try? runBlocking { await old.stop(reason: "switch") }
@@ -838,7 +836,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
     private func beginMirror(_ receiver: Receiver, soundOnly: Bool, extend: Bool, ultra: UltraPriority?,
                              window: CGWindowID?, displayID: CGDirectDisplayID?, asked: (id: String, name: String)?) {
         guard screenRecordingAllowed(for: receiver) else {
-            mirrorStarting = false
+            start.clear()
             return mirrorWaiters.result(row: receiver.id, state)
         }
 
@@ -867,11 +865,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         options.displayID = displayID ?? (extend || ultra != nil || window != nil ? nil : self.displayID(for: receiver))
         if !soundOnly { applyHeat(&options, for: receiver.id) }
         let engine = Engine(options: options)
+        let this = ObjectIdentifier(engine)
         if !soundOnly { engine.input = inputControl(for: receiver) }
         engine.shareArt = { [caster] file, client, me in caster.shareArt(file, client: client, me: me) }
         engine.onWaitingForAllow = { [weak self] in
             DispatchQueue.main.async {
-                self?.allowPrompt = true
+                self?.start.allow(this)
                 self?.state = "Press Allow on \(receiver.name): left, then OK on its remote"
                 self?.rebuildMenu()
             }
@@ -885,7 +884,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         engine.onShow = { [weak self] show in
             DispatchQueue.main.async { self?.levels.setShow(receiver.id, show) }
         }
-        let this = ObjectIdentifier(engine)
         engine.onStopped = { [weak self] reason in
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -899,8 +897,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                     self.currentReceiver = nil
                 }
                 self.currentReceiverID = nil
-                self.mirrorStarting = false
-                self.allowPrompt = false
+                self.start.stopped(this)  // an older engine ending mid-switch leaves the new start's flags
                 self.levels.forgetShow(receiver.id)
                 ShownFailure.stopped("session", reason)
                 self.state = Plain.stopped(reason) ?? "Idle"
@@ -912,7 +909,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         currentReceiverID = receiver.id
         currentReceiver = receiver
         startFailed = false
-        mirrorStarting = true
+        start.began(this)
         state = extend ? "Connecting to \(receiver.name)… the first time, choose Extend in the macOS dialog"
             : "Connecting to \(receiver.name)…"
         rebuildMenu()
@@ -926,8 +923,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                 let batteryNote = engine.deviceOnBattery ? " · 🔋 on battery" : ""
                 DispatchQueue.main.async {
                     self?.mirrorWaiters.result(row: receiver.id, nil)
-                    self?.mirrorStarting = false
-                    self?.allowPrompt = false
+                    self?.start.started(this)
                     self?.state = soundOnly ? "Playing sound on \(receiver.name)"
                         : extend ? "\(receiver.name) is a second screen · \(codec)"
                         : ultra != nil ? "Mirroring to \(receiver.name) at its \(engine.ultraMode.map { "\($0)" } ?? "") · \(codec)"
@@ -937,8 +933,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                 }
             } catch {
                 DispatchQueue.main.async {
-                    self?.mirrorStarting = false
-                    self?.allowPrompt = false
+                    self?.start.started(this)
                     // The TV shows a code: the window for it comes with the pairing, and the mirror starts after.
                     if case ConnectError.pairingNeeded = error {
                         // A move waiting for this start goes on waiting through the pairing.
@@ -975,8 +970,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
     @objc func stopMirror() {
         askedBy = nil
         startFailed = false
-        mirrorStarting = false
-        allowPrompt = false
+        start.clear()
         if tvMirroring.active {
             tvMirroring.stop()
             state = "Idle"

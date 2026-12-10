@@ -171,4 +171,51 @@ final class IconsTests: XCTestCase {
         XCTAssertEqual(told, 2)
         XCTAssertEqual(caster.lastState("cast:1")?.state["state"] as? String, "paused")
     }
+
+    /// A switch: the old session's end does not clear the new start's flags, only the session that owns them does.
+    func testOnlyTheStartingSessionClearsTheStart() {
+        var f = StartFlags()
+        let a = NSObject(), b = NSObject()  // kept alive: two identities, never the same address
+        let old = ObjectIdentifier(a), new = ObjectIdentifier(b)
+        f.switching()
+        XCTAssertTrue(f.starting)
+        f.stopped(old)
+        XCTAssertTrue(f.starting, "the old engine stopping mid-switch")
+        f.began(new)
+        f.allow(new)
+        f.stopped(old)
+        XCTAssertTrue(f.starting)
+        XCTAssertTrue(f.allowPrompt)
+        f.started(new)
+        XCTAssertFalse(f.starting)
+        XCTAssertFalse(f.allowPrompt)
+        f.began(new)
+        f.stopped(new)
+        XCTAssertFalse(f.starting, "the new one's own end")
+        withExtendedLifetime((a, b)) {}
+    }
+
+    /// macOS takes a moment to mirror: a few looks before it counts as stopped, then the first miss ends it.
+    func testTheSystemMirrorHasAGraceBeforeItShows() {
+        var w = SystemMirrorWatch(grace: 3)
+        XCTAssertTrue(w.keep(mirroring: false))
+        XCTAssertTrue(w.keep(mirroring: false))
+        XCTAssertTrue(w.keep(mirroring: true))
+        XCTAssertFalse(w.keep(mirroring: false), "seen once, its end is the first miss")
+        var never = SystemMirrorWatch(grace: 2)
+        XCTAssertTrue(never.keep(mirroring: false))
+        XCTAssertFalse(never.keep(mirroring: false))
+        let (showing, _) = AppDelegate.rowShows(RowFacts(systemMirror: true))
+        XCTAssertTrue(showing, "the row macOS mirrors to")
+    }
+
+    /// Paused only when every row that shows is paused (as Linux and Android say it).
+    func testPausedWhenEveryShowingRowIsPaused() {
+        let playing = (showing: true, paused: false), paused = (showing: true, paused: true)
+        let idle = (showing: false, paused: false)
+        XCTAssertTrue(AppDelegate.allPaused([paused, idle]))
+        XCTAssertFalse(AppDelegate.allPaused([paused, playing]))
+        XCTAssertFalse(AppDelegate.allPaused([idle]))
+        XCTAssertFalse(AppDelegate.allPaused([]))
+    }
 }
