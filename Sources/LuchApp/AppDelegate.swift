@@ -132,6 +132,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
     private(set) var engine: Engine? { didSet { caster.presenter.mirroring(engine.map { !$0.options.soundOnly } ?? false) } }
     /// What is happening now, first in the menu; "Idle" shows nothing.
     var state = "Idle"
+    /// Told once when the next mirror started (nil) or could not (the words): a move of the mirror waits on it.
+    var mirrorStarted: ((String?) -> Void)?
     private var statsLine = ""
     private var statsItem: NSMenuItem?
     /// macOS refused Screen Recording: the menu shows the way to the switch and a restart, which it needs.
@@ -802,7 +804,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
 
     private func beginMirror(_ receiver: Receiver, soundOnly: Bool, extend: Bool, ultra: UltraPriority?,
                              window: CGWindowID?, displayID: CGDirectDisplayID?) {
-        guard screenRecordingAllowed(for: receiver) else { return }
+        guard screenRecordingAllowed(for: receiver) else { return mirrorResult(state) }
 
         stopMirror()
         DispatchQueue.global(qos: .userInitiated).async { [together] in together.stop() }
@@ -881,6 +883,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                 let codec = engine.plan?.codec.label ?? ""
                 let batteryNote = engine.deviceOnBattery ? " · 🔋 on battery" : ""
                 DispatchQueue.main.async {
+                    self?.mirrorResult(nil)
                     self?.state = soundOnly ? "Playing sound on \(receiver.name)"
                         : extend ? "\(receiver.name) is a second screen · \(codec)"
                         : ultra != nil ? "Mirroring to \(receiver.name) at its \(engine.ultraMode.map { "\($0)" } ?? "") · \(codec)"
@@ -899,12 +902,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                     } else {
                         ShownFailure.report("session", "start failed: \(error.localizedDescription)")
                         self?.state = Plain.problem(error.localizedDescription).map { "\(receiver.name): \($0)" } ?? "Idle"
+                        self?.mirrorResult(Plain.problem(error.localizedDescription) ?? error.localizedDescription)
                     }
                     self?.engine = nil
                     self?.rebuildMenu()
                 }
             }
         }
+    }
+
+    /// The next mirror started (nil) or could not (why): told to whoever waits on it, once.
+    func mirrorResult(_ why: String?) {
+        let f = mirrorStarted
+        mirrorStarted = nil
+        f?(why)
     }
 
     private func apply(_ stats: SessionStats) {
@@ -1102,6 +1113,8 @@ extension AppDelegate {
         }
 
         addShowControls(to: m, receiver: r)
+        // Last among the show's controls (PROTOCOL.md 4p).
+        if let move = moveItem(r) { m.addItem(move) }
 
         m.addItem(.separator())
         m.addItem(volumeItem(r))

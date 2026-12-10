@@ -131,7 +131,7 @@ extension Handover {
     }
 
     /// Why `way` cannot take a show of `kind`, or nil when it can. `mirrors`: the ways this sender mirrors to.
-    static func refusal(_ kind: String, way: String, modes: [String]?, mirrors: [String]) -> String? {
+    public static func refusal(_ kind: String, way: String, modes: [String]?, mirrors: [String]) -> String? {
         let has = { (m: String) in modes.map { $0.isEmpty || $0.contains(m) } ?? true }
         switch kind {
         // Only the ways that play a link: Miracast and anything not known show no video.
@@ -269,7 +269,7 @@ extension Handover {
 
     /// A typed media_state as JSON. The typed `sel` drops a `"sub": null`; a receiver writes `sel` with both keys
     /// (PROTOCOL.md 4b), so a `sel` without a subtitle is subtitles off.
-    static func json(_ state: MediaStatePayload) -> [String: Any] {
+    public static func json(_ state: MediaStatePayload) -> [String: Any] {
         var d = Message.mediaState(state).dictionary.jsonObject as? [String: Any] ?? [:]
         if var sel = d["sel"] as? [String: Any], sel["sub"] == nil {
             sel["sub"] = NSNull()

@@ -24,6 +24,77 @@ final class Caster {
     /// Chromecasts and DLNA TVs: found, and what plays on them (Caster+TV.swift).
     let tvs = TVs()
 
+    /// What this Mac cast to a row last: a move (PROTOCOL.md 4p, Mover.swift) sends the same again elsewhere.
+    struct Sent {
+        var items: [String]
+        var options: [String: Any]
+        /// The browser's host that cast it, if one did: the new TV's episodes go on to it.
+        var host: String?
+        /// The answer's kind: "media", "photo", "doc" or "app".
+        var kind: String
+        var at: Date
+    }
+    /// Each row's last cast, and its last media_state as JSON with when it was heard. Guarded by `lock`.
+    private var sent: [String: Sent] = [:]
+    private var heard: [String: (state: [String: Any], at: Date)] = [:]
+    /// Moves under way, told every media_state of every row. Guarded by `lock`.
+    private var listeners: [UUID: (String, [String: Any]) -> Void] = [:]
+
+    init() {
+        tvs.onState = { [weak self] row, m in
+            if case let .mediaState(s) = m { self?.heardState(row, Handover.json(s)) }
+        }
+    }
+
+    /// A media_state of `row`: kept as its last, and told to the moves under way.
+    private func heardState(_ row: String, _ state: [String: Any]) {
+        let told = lock.withLock { () -> [(String, [String: Any]) -> Void] in
+            heard[row] = (state, Date())
+            return Array(listeners.values)
+        }
+        told.forEach { $0(row, state) }
+    }
+
+    /// What this Mac cast to `row` last; nil when nothing.
+    func lastCast(_ row: String) -> Sent? {
+        lock.withLock { sent[row] }
+    }
+
+    /// The last media_state of `row` since its last cast, and how long ago it was heard; nil before any.
+    func lastState(_ row: String) -> (state: [String: Any], elapsed: TimeInterval)? {
+        lock.withLock { heard[row].map { ($0.state, Date().timeIntervalSince($0.at)) } }
+    }
+
+    /// Whether a state is the end of what played.
+    static func over(_ state: [String: Any]) -> Bool {
+        ["ended", "stopped", "error"].contains(state["state"] as? String ?? "")
+    }
+
+    /// The media this Mac cast to `row` still plays there (not ended, failed or stopped): it may move.
+    func ownMedia(_ row: String) -> Bool {
+        guard lastCast(row)?.kind == "media" else { return false }
+        let on = existing(row)?.showing == "media" || tvs.session(row) != nil
+        return on && !(lastState(row).map { Self.over($0.state) } ?? false)
+    }
+
+    /// Every media_state from now on, until `unlisten`. Called on any thread.
+    func listen(_ f: @escaping (String, [String: Any]) -> Void) -> UUID {
+        let id = UUID()
+        lock.withLock { listeners[id] = f }
+        return id
+    }
+
+    func unlisten(_ id: UUID) {
+        _ = lock.withLock { listeners.removeValue(forKey: id) }
+    }
+
+    /// A cast to `row` was taken: what a move sends again.
+    private func remember(_ request: [String: Any], row: String, kind: String) {
+        let s = Sent(items: request["items"] as? [String] ?? [], options: request["options"] as? [String: Any] ?? [:],
+                     host: request["host"] as? String, kind: kind, at: Date())
+        lock.withLock { sent[row] = s }
+    }
+
     /// `mirroring`: the receiver the app mirrors or plays sound to, which counts as being shown on.
     private func find(_ request: [String: Any], in receivers: [Receiver], mirroring: String?) -> Receiver? {
         let wanted = (request["id"] as? String) ?? (request["name"] as? String)
@@ -54,6 +125,7 @@ final class Caster {
             self?.heardShow(r, m)
         }
         onShow?(r.id, .welcome(s.welcome))
+        s.onState = { [weak self] st in self?.heardState(r.id, Handover.json(st)) }
         s.onWait = { [weak self] w in self?.onWait?(r, w) }
         lock.lock()
         sessions[r.id] = s
@@ -107,7 +179,9 @@ final class Caster {
 
     /// Keeps a session opened elsewhere as the one with its receiver (the tests' own, opened against a fake TV).
     func adopt(_ s: CastSession) {
-        lock.withLock { sessions[s.receiver.id] = s }
+        let id = s.receiver.id
+        s.onState = { [weak self] st in self?.heardState(id, Handover.json(st)) }
+        lock.withLock { sessions[id] = s }
     }
 
     /// Whether a receiver or another TV shows something of this Mac's now (a file it serves, a document, a link).
@@ -169,7 +243,14 @@ final class Caster {
             }
             return ["error": receivers.isEmpty ? "no receivers found" : "receiver not found; there are \(names)"]
         }
-        if let answer = tvCommand(request, row: r, receivers: receivers) { return answer }
+        // A new cast: the states heard of the show before it are not this one's.
+        if request["cmd"] as? String == "cast" { _ = lock.withLock { heard.removeValue(forKey: r.id) } }
+        if let answer = tvCommand(request, row: r, receivers: receivers) {
+            if request["cmd"] as? String == "cast", answer["ok"] as? Bool == true {
+                remember(request, row: r.id, kind: answer["kind"] as? String ?? "media")
+            }
+            return answer
+        }
         do {
             switch request["cmd"] as? String ?? "" {
             case "cast":
@@ -179,6 +260,7 @@ final class Caster {
                 let server = try files()
                 let kind = try runBlocking { try await s.cast(items, options: options, server: server) }
                 lock.withLock { owners[r.id] = request["host"] as? String }
+                remember(request, row: r.id, kind: kind)
                 // The TV's screen did not come up: the show waits there, and the person is told what to do.
                 if s.waiting != nil { return ["ok": true, "kind": kind, "note": Plain.screenNotShown] }
                 return ["ok": true, "kind": kind]

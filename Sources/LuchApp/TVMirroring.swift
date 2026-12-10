@@ -32,7 +32,7 @@ final class TVMirroring: @unchecked Sendable {
     var files: (() throws -> FileServer)?
     /// Told when a row starts and stops playing this Mac's sound (its own volume is set then: TVs.playsSound).
     var soundRow: ((String, Bool) -> Void)?
-    private var soundOnly = false
+    private(set) var soundOnly = false
     /// A speaker being told to play (LiveSoundLink.play in flight): Stop stops it too, so it does not start after.
     private let inFlight = InFlight()
 
@@ -321,19 +321,20 @@ extension AppDelegate {
         guard let device = caster.tvs.device(way.id) else {
             state = "\(r.name) went away"
             rebuildMenu()
-            return
+            return mirrorResult("it went away")
         }
         if case .airplay(let info) = device.control, !soundOnly, system || !info.mirrors {
             stopMirror()
             state = "Asking macOS to mirror to \(device.name)…"
             rebuildMenu()
             SystemAirPlay.mirror(deviceID: info.deviceID, name: device.name) { [weak self] words in
+                self?.mirrorResult(words)
                 self?.state = words ?? "macOS mirrors to \(device.name) (AirPlay): stop it in Control Center"
                 self?.rebuildMenu()
             }
             return
         }
-        guard soundOnly || screenRecordingAllowed(for: r) else { return }
+        guard soundOnly || screenRecordingAllowed(for: r) else { return mirrorResult(state) }
         stopMirror()
         DispatchQueue.global(qos: .userInitiated).async { [together] in together.stop() }
         state = MirrorStep.launching.say(device.name)
@@ -346,8 +347,11 @@ extension AppDelegate {
                           },
                           done: { [weak self] result in
                               switch result {
-                              case .success(let line): self?.state = line
+                              case .success(let line):
+                                  self?.mirrorResult(nil)
+                                  self?.state = line
                               case .failure(let e):
+                                  self?.mirrorResult(Plain.problem(e.localizedDescription) ?? e.localizedDescription)
                                   ShownFailure.report("tv-mirror", "start failed: \(e.localizedDescription)")
                                   self?.state = "\(r.name): \(Plain.problem(e.localizedDescription) ?? e.localizedDescription)"
                               }
