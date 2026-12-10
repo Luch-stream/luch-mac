@@ -103,7 +103,7 @@ public struct TVShowing: Equatable, Sendable {
     }
 
     /// Cleaned by the shared text rule, then cut to 60 code points with … when cut.
-    static func cut(_ s: String) -> String {
+    public static func cut(_ s: String) -> String {
         let line = OneLine.text(s, limit: Int.max)
         guard line.unicodeScalars.count > maxText else { return line }
         return OneLine.text(line, limit: maxText) + "…"

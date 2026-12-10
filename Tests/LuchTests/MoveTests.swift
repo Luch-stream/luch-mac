@@ -9,6 +9,7 @@ import XCTest
 @testable import LuchApp
 @testable import LuchCast
 @testable import LuchNet
+import LuchTV
 
 /// A Luch receiver on a plain port: answers a hello with its welcome and a media with media_ready (or `refuse`), keeps
 /// what it was sent, and says what the test tells it.
@@ -21,7 +22,8 @@ private final class FakeLuchTV: @unchecked Sendable {
     private let lock = NSLock()
     private var got: [[String: Any]] = []
 
-    init(id: String, name: String, modes: [String] = ["media", "mirror"], refuse: [String: Any]? = nil) {
+    init(id: String, name: String, modes: [String] = ["media", "mirror"], refuse: [String: Any]? = nil,
+         afterReady: [[String: Any]] = []) {
         self.id = id
         self.name = name
         let listener = socket(AF_INET, SOCK_STREAM, 0)
@@ -52,7 +54,9 @@ private final class FakeLuchTV: @unchecked Sendable {
                     lock.withLock { got.append(m) }
                     switch m["t"] as? String {
                     case "hello": say(["t": "welcome", "v": 1, "name": name, "modes": modes])
-                    case "media": say(refuse ?? ["t": "media_ready"])
+                    case "media":
+                        say(refuse ?? ["t": "media_ready"])
+                        if refuse == nil { afterReady.forEach(say) }
                     default: break
                     }
                 }
@@ -87,8 +91,15 @@ private final class FakeSteps: MoveSteps, @unchecked Sendable {
     private let lock = NSLock()
     private var log: [String] = []
     let start: MoveStart
+    /// Whether the old show is gone once the new one was asked (a mirror's one session).
+    var gone = false
 
-    init(_ start: MoveStart) { self.start = start }
+    init(_ start: MoveStart, gone: Bool = false) {
+        self.start = start
+        self.gone = gone
+    }
+
+    func oldIsGone() -> Bool { gone }
 
     private func put(_ s: String) { lock.withLock { log.append(s) } }
     var written: [String] { lock.withLock { log } }
@@ -135,19 +146,20 @@ final class MoveTests: XCTestCase {
 
     // MARK: - the order, on fake steps
 
+    private let oldState: [String: Any] = ["state": "playing", "pos": 60.0, "dur": 600.0, "rate": 1.0,
+                                           "tracks": ["audio": [["id": "a1", "lang": "de"], ["id": "a2", "lang": "en"]]],
+                                           "sel": ["audio": "a2", "sub": NSNull()]]
+    private let listed: [String: Any] = ["state": "loading",
+                                         "tracks": ["audio": [["id": "1", "lang": "en"], ["id": "2", "lang": "de"]],
+                                                    "sub": [["id": "3", "lang": "en"]]],
+                                         "sel": ["audio": "2", "sub": "3"]]
+
     func testTheNewTVPlaysThenTheOldOneStopsAndItsTracksAreAskedOnce() {
-        let old: [String: Any] = ["state": "playing", "pos": 60.0, "dur": 600.0, "rate": 1.0,
-                                  "tracks": ["audio": [["id": "a1", "lang": "de"], ["id": "a2", "lang": "en"]]],
-                                  "sel": ["audio": "a2", "sub": NSNull()]]
-        let plan = Handover.plan(old, way: "cast", elapsed: 2)
+        let plan = Handover.plan(oldState, way: "cast", elapsed: 2)
         XCTAssertEqual(plan.start, 62)
         let steps = FakeSteps(.waits)
         let move = Move(from: "Living room TV", to: "Bedroom TV", plan: plan, steps: steps, within: 5)
         let out = run(move)
-        let listed: [String: Any] = ["state": "loading",
-                                     "tracks": ["audio": [["id": "1", "lang": "en"], ["id": "2", "lang": "de"]],
-                                                "sub": [["id": "3", "lang": "en"]]],
-                                     "sel": ["audio": "2", "sub": "3"]]
         move.heardNew(listed)
         // Listed again: the person's own choice there stays.
         move.heardNew(listed)
@@ -156,6 +168,57 @@ final class MoveTests: XCTestCase {
         XCTAssertEqual(out.value?.0, true)
         XCTAssertEqual(steps.written, ["start_new", "track audio 1", "track sub null", "stop_old",
                                        "say Moved to Bedroom TV"])
+    }
+
+    /// Review: the Android receiver says `{"audio":[],"sub":[]}` while it loads: that lists no tracks and does not use
+    /// up the one ask; tracks that come only after it plays are still asked for, up to 5 s after the move.
+    func testEmptyTrackListsDoNotUseUpTheAskAndLateTracksAreStillAsked() {
+        let steps = FakeSteps(.waits)
+        let move = Move(from: "A", to: "B", plan: Handover.plan(oldState, way: "luch", elapsed: 0), steps: steps,
+                        within: 5, tracksWindow: 0.4)
+        let out = run(move)
+        move.heardNew(["state": "loading", "tracks": ["audio": [], "sub": []], "sel": [:]])
+        move.heardNew(["state": "playing", "tracks": ["audio": [], "sub": []]])
+        wait("it moved") { out.value != nil }
+        var after = listed
+        after["state"] = "playing"
+        move.heardNew(after)
+        wait("the late tracks were asked") { steps.written.count == 5 }
+        XCTAssertEqual(steps.written, ["start_new", "stop_old", "say Moved to B", "track audio 1", "track sub null"])
+        // After the window, the person's own choice on the new TV stays.
+        let later = FakeSteps(.waits)
+        let quick = Move(from: "A", to: "B", plan: Handover.plan(oldState, way: "luch", elapsed: 0), steps: later,
+                         within: 5, tracksWindow: 0.1)
+        let done = run(quick)
+        quick.heardNew(["state": "playing"])
+        wait("it moved") { done.value != nil }
+        Thread.sleep(forTimeInterval: 0.3)
+        quick.heardNew(after)
+        Thread.sleep(forTimeInterval: 0.1)
+        XCTAssertEqual(later.written, ["start_new", "stop_old", "say Moved to B"])
+    }
+
+    /// Review: a state of the new TV heard before the request was sent (an older show there) is not its answer.
+    func testAStateHeardBeforeTheRequestIsNotTheAnswer() {
+        let steps = FakeSteps(.waits)
+        let move = Move(from: "A", to: "B", plan: Handover.Plan(), steps: steps, within: 0.3)
+        let out = Outcome()
+        move.done = { out.set($0, $1) }
+        move.heardNew(["state": "playing"])
+        move.begin()
+        wait("it gave up") { out.value != nil }
+        XCTAssertEqual(steps.written.last, "say Could not move to B: it did not start within 30 s. Still on A.")
+    }
+
+    /// Review: one move of a TV at a time; the TVs of a move are given back when it ends.
+    func testOneMovePerTVAtATime() {
+        let rows = MoveRows()
+        XCTAssertTrue(rows.claim(["a", "b"]))
+        XCTAssertFalse(rows.claim(["b", "c"]), "b moves already")
+        XCTAssertTrue(rows.isMoving("a"))
+        XCTAssertFalse(rows.isMoving("c"))
+        rows.release(["a", "b"])
+        XCTAssertTrue(rows.claim(["b", "c"]))
     }
 
     func testARefusalLeavesTheOldTVAsItWas() {
@@ -203,35 +266,164 @@ final class MoveTests: XCTestCase {
         XCTAssertEqual(steps.written, ["start_new", "say Moved to B"])
     }
 
-    /// The mirror: this Mac holds one at a time, so the old one ends as the new one starts and a failure says no
-    /// "Still on".
-    func testAMirrorMovesInOneSession() {
-        let shown = FakeSteps(.shows)
-        let ok = run(Move(from: "A", to: "B", plan: nil, steps: shown, oneSession: true))
-        wait("it moved") { ok.value != nil }
-        XCTAssertEqual(shown.written, ["start_new", "say Moved to B"])
+    /// The mirror's steps with what the app would do written down.
+    private final class MirrorApp: @unchecked Sendable {
+        private let lock = NSLock()
+        private var log: [String] = []
+        var probe: String?
+        /// What the new mirror says once started: nil started, words when not; `never` says nothing.
+        var result: String?
+        var never = false
+        /// Whether starting the new mirror ends the old one (it does once the TV was probed).
+        var endsOld = true
+        private var oldOn = true
 
-        let refused = FakeSteps(.refused("the TV refused the screen"))
-        let no = run(Move(from: "A", to: "B", plan: nil, steps: refused, oneSession: true))
-        wait("it gave up") { no.value != nil }
-        XCTAssertEqual(refused.written, ["start_new", "stop_new", "say Could not move to B: the TV refused the screen."])
+        func put(_ s: String) { lock.withLock { log.append(s) } }
+        var written: [String] { lock.withLock { log } }
+
+        var hooks: MirrorMove.Hooks {
+            MirrorMove.Hooks(
+                probe: { self.put("probe"); return self.probe },
+                start: { told in
+                    self.put("start")
+                    if self.endsOld { self.lock.withLock { self.oldOn = false } }
+                    if !self.never { told(self.result) }
+                },
+                oldGone: { self.lock.withLock { !self.oldOn } },
+                stopNew: { self.put("stop new") })
+        }
+    }
+
+    /// Review: the new TV is probed (reachable, paired, shows a screen) before the old mirror is touched; a refusal
+    /// there leaves the old mirror as it was and says so.
+    func testAMirrorTVThatCannotTakeItLeavesTheOldMirrorOn() {
+        let app = MirrorApp()
+        app.probe = "cannot show this screen"
+        let words = runMirror(app)
+        // Nothing was started, so the old mirror was not touched; stopping "the new one" stops only one on B.
+        XCTAssertEqual(app.written, ["probe", "stop new"])
+        XCTAssertEqual(words, "Could not move to B: cannot show this screen. Still on A.")
+    }
+
+    func testAMirrorMovesOnceTheNewOneStarted() {
+        let app = MirrorApp()
+        XCTAssertEqual(runMirror(app), "Moved to B")
+        XCTAssertEqual(app.written, ["probe", "start"])
+    }
+
+    /// The old mirror ended as the new one started (this Mac holds one): a failure then says no "Still on" and
+    /// stops only the new TV's.
+    func testAMirrorThatFailsAfterTheOldOneEndedSaysNoStillOn() {
+        let app = MirrorApp()
+        app.result = "the TV refused the screen"
+        XCTAssertEqual(runMirror(app), "Could not move to B: the TV refused the screen.")
+        XCTAssertEqual(app.written, ["probe", "start", "stop new"])
+    }
+
+    /// Review: the old mirror is counted as gone only once it really ended: a start that failed before ending it
+    /// leaves it on.
+    func testAMirrorThatFailedBeforeEndingTheOldOneSaysStillOn() {
+        let app = MirrorApp()
+        app.endsOld = false
+        app.result = "it went away"
+        XCTAssertEqual(runMirror(app), "Could not move to B: it went away. Still on A.")
+    }
+
+    /// Review: 30 s from the new TV's acceptance (its probe), and the words say so.
+    func testAMirrorThatNeverStartsRunsOutTheTime() {
+        let app = MirrorApp()
+        app.never = true
+        XCTAssertEqual(runMirror(app, within: 0.2), "Could not move to B: it did not start within 30 s.")
+        XCTAssertEqual(app.written, ["probe", "start", "stop new"])
+    }
+
+    private func runMirror(_ app: MirrorApp, within: TimeInterval = 5) -> String? {
+        let out = Outcome()
+        let steps = MirrorMove(hooks: app.hooks, within: within) { _, _ in }
+        let move = Move(from: "A", to: "B", plan: nil, steps: steps, within: within)
+        move.done = { out.set($0, $1) }
+        move.begin()
+        wait("it ended") { out.value != nil }
+        return out.value?.1
+    }
+
+    /// Review: the waiter for a mirror's start is the one attempt's on the one TV: another TV's start says nothing to
+    /// it, and a new mirror or move started meanwhile ends the wait.
+    func testAMirrorStartIsToldOnlyToItsOwnAttempt() {
+        let waiters = MirrorWaiters()
+        var heard: [String?] = []
+        let token = waiters.wait(row: "b") { heard.append($0) }
+        waiters.result(row: "c", nil)
+        XCTAssertEqual(heard.count, 0, "another TV's start")
+        waiters.startingOther(except: token)
+        XCTAssertEqual(heard.count, 0, "its own start")
+        XCTAssertEqual(waiters.token(for: "b"), token)
+        waiters.result(row: "b", nil)
+        XCTAssertEqual(heard, [nil])
+        waiters.result(row: "b", "late")
+        XCTAssertEqual(heard.count, 1, "told once")
+
+        var cancelled: [String?] = []
+        _ = waiters.wait(row: "b") { cancelled.append($0) }
+        waiters.startingOther(except: nil)
+        XCTAssertEqual(cancelled, ["another show was started"])
     }
 
     // MARK: - what is offered and asked
 
+    private func row(_ id: String, _ name: String) -> Receiver {
+        Receiver(id: id, name: name, model: "", address: "10.0.0.2", interfaceName: "", interfaceIndex: 0, port: 7000,
+                 service: "")
+    }
+
     func testTheTVsOfferedFollowTheirWays() {
         let caster = Caster()
-        let rows = [Receiver(id: "luch-a", name: "Living room TV", model: "", address: "10.0.0.2", interfaceName: "",
-                             interfaceIndex: 0, port: 7000, service: ""),
-                    Receiver(id: "dlna:uuid-1", name: "Kitchen TV", model: "", address: "10.0.0.3", interfaceName: "",
-                             interfaceIndex: 0, port: 1400, service: "dlna"),
-                    Receiver(id: "miracast:aa", name: "Projector", model: "", address: "10.0.0.4", interfaceName: "",
-                             interfaceIndex: 0, port: 7236, service: "miracast")]
+        let rows = [row("luch-a", "Living room TV"), row("dlna:uuid-1", "Kitchen TV"), row("miracast:aa", "Projector")]
         let media = Mover.targets(kind: "media", on: "luch-a", rows: rows, caster: caster).map(\.label)
         XCTAssertEqual(media, ["Kitchen TV", "Projector — does not play videos"])
         let mirror = Mover.targets(kind: "mirror", on: "luch-a", rows: rows, caster: caster).map(\.label)
         XCTAssertEqual(mirror, ["Kitchen TV — cannot show this screen", "Projector"])
         XCTAssertEqual(Mover.targets(kind: "photo", on: "luch-a", rows: rows, caster: caster), [])
+    }
+
+    /// Review: a way that cannot take the show is no way for it: a Cast speaker (nothing to look at) takes neither
+    /// the mirror nor a video; a TV whose ways all cannot is greyed out.
+    func testASpeakerIsOfferedNeitherTheMirrorNorAVideo() {
+        let rows = [row("luch-a", "Living room TV"), row("cast:spk", "Kitchen speaker"), row("cast:tv", "Bedroom TV")]
+        let groups = [[Entry(kind: .luch, id: "luch-a", name: "Living room TV", model: "", address: "10.0.0.2", port: 7000)],
+                      [Entry(kind: .cast, id: "cast:spk", name: "Kitchen speaker", model: "", address: "10.0.0.3",
+                             port: 8009, screen: false)],
+                      [Entry(kind: .cast, id: "cast:tv", name: "Bedroom TV", model: "", address: "10.0.0.4", port: 8009)]]
+        let tvs = { (kind: String) in Mover.tvs(rows, groups: groups, kind: kind) { _ in nil } }
+        let mirror = Handover.targets(kind: "mirror", on: "luch-a", tvs: tvs("mirror"), mirrors: Mover.mirrors)
+        XCTAssertEqual(mirror.map(\.label), ["Kitchen speaker — cannot show this screen", "Bedroom TV"])
+        let media = Handover.targets(kind: "media", on: "luch-a", tvs: tvs("media"), mirrors: Mover.mirrors)
+        XCTAssertEqual(media.map(\.label), ["Kitchen speaker — does not play videos", "Bedroom TV"])
+    }
+
+    /// Review: a way picked by hand in "Other ways…" is the move's too, when it plays the video.
+    func testAWayPickedByHandIsTaken() {
+        let tv = Handover.TV(id: "luch-b", name: "B", ways: ["luch", "cast", "miracast"])
+        XCTAssertEqual(Mover.way("media", to: tv, picked: nil), "luch")
+        XCTAssertEqual(Mover.way("media", to: tv, picked: "cast"), "cast")
+        XCTAssertEqual(Mover.way("media", to: tv, picked: "miracast"), "luch", "Miracast plays no video")
+        XCTAssertEqual(Mover.way("media", to: tv, picked: "dlna"), "luch", "not one of its ways")
+    }
+
+    /// Review: a Luch TV that asks for pairing is waited for while the code is typed, then asked again; the move
+    /// fails only when nobody pairs it.
+    func testAPairingQuestionDoesNotFailTheMove() {
+        var asked = 0
+        let paired = CastMove(send: { _ in
+            asked += 1
+            return asked == 1 ? ["error": "Bedroom TV asks for pairing: enter the code it shows"] : ["ok": true]
+        }, from: "a", to: "b", request: [:], pairing: { _, then in then() }, pairWait: 1) { _, _ in }
+        XCTAssertEqual(paired.startNew(), .waits)
+        XCTAssertEqual(asked, 2)
+
+        let nobody = CastMove(send: { _ in ["error": "Bedroom TV asks for pairing: enter the code it shows"] },
+                              from: "a", to: "b", request: [:], pairing: { _, _ in }, pairWait: 0.1) { _, _ in }
+        XCTAssertEqual(nobody.startNew(), .refused("it was not paired"))
     }
 
     func testBeforeAnyStateTheMoveStartsFromWhatWasSent() {
@@ -249,6 +441,10 @@ final class MoveTests: XCTestCase {
         XCTAssertNil(o["transport"], "the TV's best way is taken by itself")
         XCTAssertEqual(Mover.options([:], plan: Handover.Plan(start: 0), way: "cast", best: "luch")["transport"] as? String,
                        "cast")
+        // This side's own waiting or loading state has no position: the start sent is where it is.
+        let (own, ago) = Mover.startingState((["state": "waiting", "reason": "screen_not_shown"], 7),
+                                             options: ["start": 30, "rate": 2])
+        XCTAssertEqual(Handover.plan(own, way: "luch", elapsed: ago), Handover.Plan(start: 30, rate: 2))
     }
 
     // MARK: - through the Caster, between two fake receivers
@@ -257,8 +453,8 @@ final class MoveTests: XCTestCase {
         let files = FileServer()
         try files.start(port: 0, address: "127.0.0.1")
         caster.useFiles(files)
-        let answer = caster.handle(["cmd": "cast", "items": [video()], "options": ["title": "Film"], "id": old.id],
-                                   receivers: [old.receiver])
+        let answer = caster.handle(["cmd": "cast", "items": [video()], "options": ["title": "Film"], "id": old.id,
+                                    "host": "browser-host"], receivers: [old.receiver])
         XCTAssertEqual(answer["ok"] as? Bool, true, "\(answer)")
         XCTAssertTrue(caster.ownMedia(old.id), "this Mac's own cast may move")
         return files
@@ -278,7 +474,7 @@ final class MoveTests: XCTestCase {
 
         let out = Outcome()
         let move = Mover.media(from: old.receiver, to: new.receiver, rows: [old.receiver, new.receiver], caster: caster,
-                               within: 5) { out.set($1, $0) }
+                               within: 5, pairing: { _, _ in }) { out.set($1, $0) }
         guard case .success = move else { return XCTFail("\(move)") }
         wait("the new TV was asked") { !new.heard("media").isEmpty }
         let media = new.heard("media")[0]
@@ -304,6 +500,46 @@ final class MoveTests: XCTestCase {
         XCTAssertEqual(cmds.last?["do"] as? String, "sub")
         XCTAssertTrue(cmds.last?["id"] is NSNull, "subtitles off is id null: \(cmds)")
         XCTAssertEqual(caster.lastCast(new.id)?.kind, "media", "the moved show moves on again from there")
+        // Review: the browser's host that cast it follows it: its polls of the old TV answer from the new one.
+        let answer = caster.handle(["cmd": "media_state", "id": old.id, "host": "browser-host"],
+                                   receivers: [old.receiver, new.receiver])
+        XCTAssertEqual(answer["moved_to"] as? String, new.id, "\(answer)")
+        XCTAssertEqual((answer["state"] as? [String: Any])?["state"] as? String, "playing")
+        let other = caster.handle(["cmd": "media_state", "id": old.id, "host": "another"],
+                                  receivers: [old.receiver, new.receiver])
+        XCTAssertNil(other["moved_to"], "only the host that cast it")
+        XCTAssertTrue(Mover.rows.isMoving(old.id) == false && Mover.rows.isMoving(new.id) == false,
+                      "the TVs are free again once it moved")
+    }
+
+    /// Review: a stop from the new TV before its first media_state is a refusal at once, not after the time.
+    func testAStopFromTheNewReceiverBeforeAnyStateIsARefusalAtOnce() throws {
+        let old = FakeLuchTV(id: "living", name: "Living room TV")
+        let new = FakeLuchTV(id: "bedroom", name: "Bedroom TV", afterReady: [["t": "stop", "reason": "receiver"]])
+        let caster = Caster()
+        let files = try casting(old, caster)
+        defer { files.stop() }
+        let out = Outcome()
+        let began = ProcessInfo.processInfo.systemUptime
+        _ = Mover.media(from: old.receiver, to: new.receiver, rows: [old.receiver, new.receiver], caster: caster,
+                        within: 20, pairing: { _, _ in }) { out.set($1, $0) }
+        wait("it gave up") { out.value != nil }
+        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - began, 5)
+        XCTAssertEqual(out.value?.1, "Could not move to Bedroom TV: it did not start. Still on Living room TV.")
+        XCTAssertTrue(old.heard("stop").isEmpty, "the old TV plays on")
+    }
+
+    /// Review: a cast that fails keeps what was heard of the show before it.
+    func testAFailedCastKeepsTheLastState() throws {
+        let old = FakeLuchTV(id: "living", name: "Living room TV")
+        let caster = Caster()
+        let files = try casting(old, caster)
+        defer { files.stop() }
+        old.say(["t": "media_state", "state": "playing", "pos": 12])
+        wait("heard") { caster.lastState(old.id) != nil }
+        let answer = caster.handle(["cmd": "cast", "items": [String](), "id": old.id], receivers: [old.receiver])
+        XCTAssertNotNil(answer["error"], "\(answer)")
+        XCTAssertEqual(caster.lastState(old.id)?.state["pos"] as? Double, 12)
     }
 
     func testARefusingReceiverLeavesTheOldOnePlaying() throws {
@@ -315,7 +551,7 @@ final class MoveTests: XCTestCase {
         defer { files.stop() }
         let out = Outcome()
         _ = Mover.media(from: old.receiver, to: new.receiver, rows: [old.receiver, new.receiver], caster: caster,
-                        within: 5) { out.set($1, $0) }
+                        within: 5, pairing: { _, _ in }) { out.set($1, $0) }
         wait("it gave up", within: 15) { out.value != nil }
         XCTAssertEqual(out.value?.0, false)
         let words = out.value?.1 ?? ""
@@ -334,7 +570,7 @@ final class MoveTests: XCTestCase {
         defer { files.stop() }
         let out = Outcome()
         _ = Mover.media(from: old.receiver, to: new.receiver, rows: [old.receiver, new.receiver], caster: caster,
-                        within: 0.5) { out.set($1, $0) }
+                        within: 0.5, pairing: { _, _ in }) { out.set($1, $0) }
         wait("the new TV was asked") { !new.heard("media").isEmpty }
         new.say(["t": "media_state", "state": "loading"])
         wait("it gave up") { out.value != nil }

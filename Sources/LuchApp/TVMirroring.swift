@@ -321,20 +321,20 @@ extension AppDelegate {
         guard let device = caster.tvs.device(way.id) else {
             state = "\(r.name) went away"
             rebuildMenu()
-            return mirrorResult("it went away")
+            return mirrorWaiters.result(row: r.id, "it went away")
         }
         if case .airplay(let info) = device.control, !soundOnly, system || !info.mirrors {
             stopMirror()
             state = "Asking macOS to mirror to \(device.name)…"
             rebuildMenu()
             SystemAirPlay.mirror(deviceID: info.deviceID, name: device.name) { [weak self] words in
-                self?.mirrorResult(words)
+                self?.mirrorWaiters.result(row: r.id, words)
                 self?.state = words ?? "macOS mirrors to \(device.name) (AirPlay): stop it in Control Center"
                 self?.rebuildMenu()
             }
             return
         }
-        guard soundOnly || screenRecordingAllowed(for: r) else { return mirrorResult(state) }
+        guard soundOnly || screenRecordingAllowed(for: r) else { return mirrorWaiters.result(row: r.id, state) }
         stopMirror()
         DispatchQueue.global(qos: .userInitiated).async { [together] in together.stop() }
         state = MirrorStep.launching.say(device.name)
@@ -348,10 +348,11 @@ extension AppDelegate {
                           done: { [weak self] result in
                               switch result {
                               case .success(let line):
-                                  self?.mirrorResult(nil)
+                                  self?.mirrorWaiters.result(row: r.id, nil)
                                   self?.state = line
                               case .failure(let e):
-                                  self?.mirrorResult(Plain.problem(e.localizedDescription) ?? e.localizedDescription)
+                                  self?.mirrorWaiters.result(row: r.id,
+                                                             Plain.problem(e.localizedDescription) ?? e.localizedDescription)
                                   ShownFailure.report("tv-mirror", "start failed: \(e.localizedDescription)")
                                   self?.state = "\(r.name): \(Plain.problem(e.localizedDescription) ?? e.localizedDescription)"
                               }

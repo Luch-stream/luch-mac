@@ -32,11 +32,13 @@ final class Caster {
         var host: String?
         /// The answer's kind: "media", "photo", "doc" or "app".
         var kind: String
-        var at: Date
     }
-    /// Each row's last cast, and its last media_state as JSON with when it was heard. Guarded by `lock`.
+    /// Each row's last cast, and its last media_state as JSON with when it was heard (uptime). Guarded by `lock`.
     private var sent: [String: Sent] = [:]
-    private var heard: [String: (state: [String: Any], at: Date)] = [:]
+    private var heard: [String: (state: [String: Any], at: TimeInterval)] = [:]
+    /// Where this Mac's show on a row was moved to (Mover): the browser's host that cast it follows it there.
+    /// Guarded by `lock`.
+    private var movedTo: [String: String] = [:]
     /// Moves under way, told every media_state of every row. Guarded by `lock`.
     private var listeners: [UUID: (String, [String: Any]) -> Void] = [:]
 
@@ -49,7 +51,7 @@ final class Caster {
     /// A media_state of `row`: kept as its last, and told to the moves under way.
     private func heardState(_ row: String, _ state: [String: Any]) {
         let told = lock.withLock { () -> [(String, [String: Any]) -> Void] in
-            heard[row] = (state, Date())
+            heard[row] = (state, uptime())
             return Array(listeners.values)
         }
         told.forEach { $0(row, state) }
@@ -62,7 +64,7 @@ final class Caster {
 
     /// The last media_state of `row` since its last cast, and how long ago it was heard; nil before any.
     func lastState(_ row: String) -> (state: [String: Any], elapsed: TimeInterval)? {
-        lock.withLock { heard[row].map { ($0.state, Date().timeIntervalSince($0.at)) } }
+        lock.withLock { heard[row].map { ($0.state, uptime() - $0.at) } }
     }
 
     /// Whether a state is the end of what played.
@@ -88,11 +90,30 @@ final class Caster {
         _ = lock.withLock { listeners.removeValue(forKey: id) }
     }
 
-    /// A cast to `row` was taken: what a move sends again.
-    private func remember(_ request: [String: Any], row: String, kind: String) {
+    /// A cast to `row` sent at `since` (uptime) was taken: what a move sends again. What was heard of the show
+    /// before it is not this one's.
+    private func remember(_ request: [String: Any], row: String, kind: String, since: TimeInterval) {
         let s = Sent(items: request["items"] as? [String] ?? [], options: request["options"] as? [String: Any] ?? [:],
-                     host: request["host"] as? String, kind: kind, at: Date())
-        lock.withLock { sent[row] = s }
+                     host: request["host"] as? String, kind: kind)
+        lock.withLock {
+            sent[row] = s
+            movedTo[row] = nil
+            if let h = heard[row], h.at < since { heard[row] = nil }
+        }
+    }
+
+    /// This Mac's show on `from` moved to `to`.
+    func moved(from: String, to: String) {
+        lock.withLock { movedTo[from] = to }
+    }
+
+    /// The row the browser's host `host` follows on `row`: where its cast moved to, when it moved and the host is the
+    /// one that cast it there; nil otherwise.
+    private func following(_ row: String, host: String?) -> String? {
+        lock.withLock {
+            guard let host, let to = movedTo[row], owners[to] == host else { return nil }
+            return to
+        }
     }
 
     /// `mirroring`: the receiver the app mirrors or plays sound to, which counts as being shown on.
@@ -152,6 +173,8 @@ final class Caster {
             onShow?(r.id, m)
         case let .stop(s):
             onShowEnded?(r.id)
+            // Its show ended, also before it said any state (a move waits on it).
+            heardState(r.id, ["state": "stopped", "reason": s.reason ?? "receiver"])
             if s.reason?.hasPrefix(TVShowing.stoppedElsewhere) == true, let words = Plain.stopped(s.reason ?? "") {
                 onStoppedElsewhere?(r, words)
             }
@@ -236,18 +259,33 @@ final class Caster {
 
     func handle(_ request: [String: Any], receivers: [Receiver], mirroring: String? = nil) -> [String: Any] {
         if request["cmd"] as? String == "quiet" { return presenter.quiet(request["mode"] as? String) }
-        guard let r = find(request, in: receivers, mirroring: mirroring) else {
+        guard var r = find(request, in: receivers, mirroring: mirroring) else {
             let names = receivers.map { "\"\($0.name)\"" }.joined(separator: ", ")
             if request["id"] == nil, request["name"] == nil, receivers.count > 1 {
                 return ["error": "several receivers, name one with --to: \(names)"]
             }
             return ["error": receivers.isEmpty ? "no receivers found" : "receiver not found; there are \(names)"]
         }
-        // A new cast: the states heard of the show before it are not this one's.
-        if request["cmd"] as? String == "cast" { _ = lock.withLock { heard.removeValue(forKey: r.id) } }
+        // The browser's host asks after the TV it cast to: once the show moved, the TV it moved to answers, and
+        // says where (PROTOCOL.md 4p), so its episodes follow the show.
+        var movedTo: String?
+        if ["media_state", "media_nav", "nav_failed"].contains(request["cmd"] as? String ?? ""),
+           let to = following(r.id, host: request["host"] as? String),
+           let there = receivers.first(where: { $0.id == to }) {
+            r = there
+            movedTo = to
+        }
+        if movedTo != nil {
+            var q = request
+            q["id"] = r.id
+            var answer = handle(q, receivers: receivers, mirroring: mirroring)
+            answer["moved_to"] = movedTo
+            return answer
+        }
+        let since = uptime()
         if let answer = tvCommand(request, row: r, receivers: receivers) {
             if request["cmd"] as? String == "cast", answer["ok"] as? Bool == true {
-                remember(request, row: r.id, kind: answer["kind"] as? String ?? "media")
+                remember(request, row: r.id, kind: answer["kind"] as? String ?? "media", since: since)
             }
             return answer
         }
@@ -260,7 +298,7 @@ final class Caster {
                 let server = try files()
                 let kind = try runBlocking { try await s.cast(items, options: options, server: server) }
                 lock.withLock { owners[r.id] = request["host"] as? String }
-                remember(request, row: r.id, kind: kind)
+                remember(request, row: r.id, kind: kind, since: since)
                 // The TV's screen did not come up: the show waits there, and the person is told what to do.
                 if s.waiting != nil { return ["ok": true, "kind": kind, "note": Plain.screenNotShown] }
                 return ["ok": true, "kind": kind]
