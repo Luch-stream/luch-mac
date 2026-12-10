@@ -236,7 +236,7 @@ final class Caster {
         // A local file a Luch receiver cannot play as it is goes converted (PROTOCOL.md 4b, LuchConvert).
         Converter.serve(on: s)
         CastSession.convert = Converter.convert
-        CastSession.unconvert = { Converter.end(server: $0, client: $1) }
+        CastSession.unconvert = { Converter.end(server: $0, client: $1, url: $2) }
         try s.start()
         server = s
         return s

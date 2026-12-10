@@ -309,7 +309,7 @@ final class ConverterTests: XCTestCase {
         let server = try files()
         defer { server.stop() }
         CastSession.convert = Converter.convert
-        CastSession.unconvert = { Converter.end(server: $0, client: $1) }
+        CastSession.unconvert = { Converter.end(server: $0, client: $1, url: $2) }
         defer { (CastSession.convert, CastSession.unconvert) = (nil, nil) }
         func playing(_ tvr: PickyReceiver) throws -> (CastSession, String) {
             let session = try runBlocking { try await CastSession.open(tvr.receiver) }
@@ -371,28 +371,42 @@ final class ConverterTests: XCTestCase {
 /// A Cast, AirPlay or DLNA TV's file is planned for as their models play (PROTOCOL.md 4b, "Cast, AirPlay and DLNA
 /// TVs"), as luch-proto's tv_welcome; a converted playlist is loaded on Cast as fMP4. Needs no FFmpeg.
 final class TVConvertTests: XCTestCase {
-    let hevc4K = Convert.Probe(container: "video/x-matroska", dur: 60,
-                               v: .init(codec: "video/hevc", profile: "main", bits: 8, w: 3840, h: 2160, fps: 24, hdr: ""),
-                               a: [.init(codec: "audio/vnd.dts", ch: 6)])
-    let enc = Convert.Encoders(hw: ["video/hevc", "video/avc"], tenBit: [])
+    func file(_ codec: String, _ bits: Int, _ w: Int, _ h: Int, _ sound: String, _ ch: Int) -> Convert.Probe {
+        Convert.Probe(container: "video/x-matroska", dur: 60,
+                      v: .init(codec: codec, profile: "", bits: bits, w: w, h: h, fps: 24, hdr: ""),
+                      a: [.init(codec: sound, ch: ch)])
+    }
+    var hevc4K: Convert.Probe { file("video/hevc", 10, 3840, 2160, "audio/vnd.dts", 6) }
+    let enc = Convert.Encoders(hw: ["video/hevc", "video/avc"], tenBit: ["video/hevc"])
 
-    func plan(_ way: String, _ model: String, _ sink: [String] = []) -> Convert.Plan {
-        Convert.plan(welcome: Convert.tvWelcome(way: way, model: model, sink: sink), probe: hevc4K, encoders: enc)
+    func plan(_ way: String, _ model: String, _ sink: [String] = [], _ p: Convert.Probe? = nil) -> Convert.Plan {
+        Convert.plan(welcome: Convert.tvWelcome(way: way, model: model, sink: sink), probe: p ?? hevc4K, encoders: enc)
     }
 
+    /// The same as luch-proto's cast_airplay_and_dlna_tvs_are_planned_for_as_their_models_play.
     func testTheirModelsSayWhatTheyPlay() {
-        let old = plan("cast", "Chromecast")
-        XCTAssertEqual(old.way, .video)
-        XCTAssertEqual(old.video.map { [$0.codec, "\($0.w)x\($0.h)"] }, ["video/avc", "1920x1080"])
-        XCTAssertEqual(old.sound?.codec, Convert.ac3, "a Cast TV passes AC-3 through")
-        XCTAssertEqual(plan("cast", "Chromecast with Google TV").way, .sound)
-        XCTAssertEqual(plan("cast", "Chromecast with Google TV HD").video.map { "\($0.w)x\($0.h)" }, "1920x1080")
+        let cast = plan("cast", "Chromecast")
+        XCTAssertEqual(cast.way, .sound, "HEVC 10-bit 4K as it is: it went as it is before")
+        XCTAssertEqual(cast.sound?.codec, Convert.ac3, "DTS 5.1 as AC-3, passed through")
+        XCTAssertEqual(plan("cast", "Chromecast HD").video.map { "\($0.w)x\($0.h)" }, "1920x1080")
+        XCTAssertEqual(plan("cast", "BRAVIA UHD").way, .sound, "HD as a word only")
+        let avc4K = file("video/avc", 8, 3840, 2160, Convert.aac, 2)
+        XCTAssertEqual(plan("cast", "Chromecast Ultra", [], avc4K).video.map { [$0.codec, "\($0.w)x\($0.h)"] },
+                       ["video/hevc", "3840x2160"], "H.264 past 1080p on Cast: HEVC")
+        let flac = Convert.Probe(container: "audio/flac", dur: 60, v: nil, a: [.init(codec: "audio/flac", ch: 2)])
+        XCTAssertEqual(plan("cast", "Chromecast", [], flac).way, .direct)
         XCTAssertEqual(plan("airplay", "AppleTV11,1").way, .sound)
         XCTAssertEqual(plan("airplay", "AppleTV5,3").way, .video)
-        let sink = { (l: [String]) in l.map { "http-get:*:\($0):*" } }
-        XCTAssertEqual(plan("dlna", "", sink(["video/mp4", "video/x-matroska"])).way, .direct, "no HLS: as it is")
-        let dlna = plan("dlna", "", sink(["video/mp4", Convert.hls, "audio/vnd.dolby.dd-raw"]))
-        XCTAssertEqual(dlna.video?.codec, "video/avc")
+        XCTAssertEqual(plan("airplay", "BRAVIA 4K").way, .sound)
+        let sink = { (l: [String]) in l.map { "http-get:*:\($0):DLNA.ORG_PN=X" } }
+        let mkv = Convert.tvWelcome(way: "dlna", model: "", sink: sink(["video/mp4", "video/x-mkv"]))
+        XCTAssertEqual(mkv["media_types"], .array([.string("video/mp4"), .string("video/x-matroska")]))
+        XCTAssertEqual(plan("dlna", "", sink(["video/mp4", "video/x-mkv"])).way, .direct, "no HLS: as it is")
+        let l = sink(["video/mp4", "application/x-mpegURL", "audio/x-ac3"]) + ["rtsp-rtp-udp:*:video/x-msvideo:*"]
+        XCTAssertEqual(Convert.tvWelcome(way: "dlna", model: "", sink: l)["media_types"],
+                       .array([.string("video/mp4"), .string(Convert.hls), .string(Convert.ac3)]))
+        let dlna = plan("dlna", "", l)
+        XCTAssertEqual(dlna.way, .sound)
         XCTAssertEqual(dlna.sound?.codec, Convert.ac3)
     }
 

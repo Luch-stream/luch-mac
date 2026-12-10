@@ -362,28 +362,33 @@ public final class TVs {
         var msg = try Cast.build(items, o: o, server: server, client: d.address, me: me)
         // A local file the TV cannot play as it is goes converted, planned from what such a TV plays (PROTOCOL.md 4b,
         // "Cast, AirPlay and DLNA TVs").
-        var converted = false
+        var converted: String?
         if case var .media(media) = msg, o.sources.isEmpty, let path = CastSession.localMedia(items),
-           let convert = CastSession.convert, let welcome = Self.welcome(d) {
-            if let src = convert(path, welcome, nil, server, d.address, me, { true }) {
-                media.src = [src]
-                media.via = "sender"
-                msg = .media(media)
-                converted = true
-            } else {
-                CastSession.unconvert?(server, d.address)
-            }
+           let convert = CastSession.convert, let welcome = Self.welcome(d),
+           let src = convert(path, welcome, nil, server, d.address, me, { true }) {
+            media.src = [src]
+            media.via = "sender"
+            msg = .media(media)
+            converted = src.url
         }
+        // What it played converted before ends: it plays this now.
+        if converted == nil { CastSession.unconvert?(server, d.address, nil) }
         let kind = msg.type
         var m = try Media(message: msg)
         if kind == "photo" { m.interval = interval }
-        m.fmp4 = converted
+        m.fmp4 = converted != nil
         switch d.kind {
         case .dlna: DLNA.prepare(server, m)
         case .cast: CastV2.prepare(server, &m)
         case .luch, .miracast, .airplay: break
         }
-        return try start(row: row, device: d, m, kind: kind, files: server, wake: wake)
+        do {
+            return try start(row: row, device: d, m, kind: kind, files: server, wake: wake)
+        } catch {
+            // Not taken: its conversion goes too.
+            if let converted { CastSession.unconvert?(server, d.address, converted) }
+            throw error
+        }
     }
 
     /// A PDF to a TV without Luch: its pages drawn as pictures (PDFPages), served, and turned as an album.
@@ -394,6 +399,8 @@ public final class TVs {
         guard u.pathExtension.lowercased() == "pdf" else { throw TVError("\(u.lastPathComponent): not a PDF yet") }
         guard let me = localAddress(for: d.address) else { throw TVError("no way to \(d.address) from here") }
         let pages = try PDFPages(u)
+        // What it played converted before ends: it shows this now.
+        CastSession.unconvert?(server, d.address, nil)
         let title = (options["title"] as? String) ?? u.deletingPathExtension().lastPathComponent
         var m = Media()
         m.photo = true

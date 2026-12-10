@@ -23,9 +23,10 @@ public final class CastSession: @unchecked Sendable {
                                                                _ failed: String?, _ server: FileServer, _ client: String,
                                                                _ me: String, _ still: @escaping @Sendable () -> Bool)
                                                                -> MediaSource?)?
-    /// Ends the conversion the receiver at an address had on a server (it plays something else, or the session
-    /// ended). Set with `convert`.
-    nonisolated(unsafe) public static var unconvert: (@Sendable (_ server: FileServer, _ client: String) -> Void)?
+    /// Ends a conversion shared on a server for the receiver at an address: the one whose playlist is at `url`
+    /// (only it: a newer one goes on), or with nil whichever it has. Set with `convert`.
+    nonisolated(unsafe) public static var unconvert: (@Sendable (_ server: FileServer, _ client: String, _ url: String?)
+                                                        -> Void)?
     /// The local file this session's media was cast from, the media as built for it, and whether it went converted
     /// already: a `cannot_decode` from the receiver has it sent once more, converted.
     private struct Retry {
@@ -40,8 +41,8 @@ public final class CastSession: @unchecked Sendable {
     private var retry: Retry?
     /// Casts and shows so far: one that is no longer the last neither shares a conversion nor is sent.
     private var retries = 0
-    /// The server the receiver's conversion is shared on, until it ends.
-    private var convertedOn: FileServer?
+    /// The server the receiver's conversion is shared on and its playlist's link, until it ends.
+    private var convertedOn: (server: FileServer, url: String)?
     /// The error the first answer to the last show was.
     private var refused: ErrorPayload?
     private var docPages: (page: Int, pages: Int) = (0, 0)
@@ -266,7 +267,11 @@ public final class CastSession: @unchecked Sendable {
                 }
             }
         case .mediaReady:
-            lock.withLock { stopped = false }
+            // Taken: a cannot_decode from now on is this media's (set here, before a media_state behind it is read).
+            lock.withLock {
+                stopped = false
+                retry?.sent = true
+            }
             shownLate()
         case .photoReady, .appOpened:
             shownLate()
@@ -474,10 +479,14 @@ public final class CastSession: @unchecked Sendable {
         let current = lock.withLock { () -> Bool in
             guard retries == number else { return false }
             retry = Retry(path: path, media: base, server: server, tried: src != nil, number: number)
-            if src != nil { convertedOn = server }
+            if let url = src?.url { convertedOn = (server, url) }
             return true
         }
-        guard current else { throw CastError.bad("another cast came first") }
+        guard current else {
+            // Shared before the newer cast came: that conversion alone ends.
+            if let url = src?.url { Self.unconvert?(server, receiver.address, url) }
+            throw CastError.bad("another cast came first")
+        }
         if let src {
             m.src = [src]
             m.via = "sender"
@@ -496,15 +505,15 @@ public final class CastSession: @unchecked Sendable {
 
     deinit {
         // A session let go ends its receiver's conversion too.
-        if let server = convertedOn { Self.unconvert?(server, receiver.address) }
+        if let c = convertedOn { Self.unconvert?(c.server, receiver.address, c.url) }
     }
 
     /// Ends the receiver's conversion, if it has one (outside the lock).
     private func endConversion() {
-        if let server = lock.withLock({ () -> FileServer? in
+        if let c = lock.withLock({ () -> (server: FileServer, url: String)? in
             defer { convertedOn = nil }
             return convertedOn
-        }) { Self.unconvert?(server, receiver.address) }
+        }) { Self.unconvert?(c.server, receiver.address, c.url) }
     }
 
     /// The local file among a cast's items that goes as media.
@@ -536,12 +545,15 @@ public final class CastSession: @unchecked Sendable {
         guard let src = convert(r.path, welcomeJSON, failed, r.server, receiver.address, ctl.localAddress, { [weak self] in
             self?.lock.withLock { self?.retry?.number == number } ?? false
         }) else { return nil }
-        // Still the last after sharing too; else a newer cast's own goes on.
-        guard lock.withLock({ () -> Bool in
+        // Still the last after sharing too; else this conversion alone ends and a newer cast's own goes on.
+        guard let url = src.url, lock.withLock({ () -> Bool in
             guard retry?.number == number else { return false }
-            convertedOn = r.server
+            convertedOn = (r.server, url)
             return true
-        }) else { return nil }
+        }) else {
+            Self.unconvert?(r.server, receiver.address, src.url)
+            return nil
+        }
         var m = r.media
         m.src = [src]
         m.via = "sender"

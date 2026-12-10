@@ -180,9 +180,18 @@ public enum Converter {
         return t
     }
 
-    /// Ends the conversion `client` has (what it plays next goes as it is, or its session ended).
-    public static func end(server: FileServer, client: String) {
-        if let old = lock.withLock({ byClient.removeValue(forKey: client) }) { server.unshare(old.token) }
+    /// Ends the conversion `client` has (what it plays next goes as it is, or its session ended): the one whose
+    /// playlist is at `url` only (a newer one goes on), or with nil whichever it has.
+    public static func end(server: FileServer, client: String, url: String? = nil) {
+        guard let url else {
+            if let old = lock.withLock({ byClient.removeValue(forKey: client) }) { server.unshare(old.token) }
+            return
+        }
+        let parts = url.components(separatedBy: "://").dropFirst().first?.split(separator: "/") ?? []
+        guard parts.count > 1 else { return }
+        let token = String(parts[1])
+        lock.withLock { if byClient[client]?.token == token { byClient[client] = nil } }
+        server.unshare(token)
     }
 
     /// Converts `path` for the receiver of `welcome` if it cannot play it as it is: the `src` to send (via the

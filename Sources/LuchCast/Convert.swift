@@ -311,55 +311,83 @@ public enum Convert {
         return SoundOut(codec: aac, ch: 2, kbps: 192)
     }
 
-    /// A hardware decoder to `w`x`h` at 60 frames a second, in every size class up to it, as hw.play says it.
-    static func decoder(_ w: Int, _ h: Int) -> [String: Any] {
+    /// A hardware decoder to `w`x`h` at 60 frames a second, in every size class up to it, as hw.play says it; `ten`:
+    /// it decodes 10 bits too.
+    static func decoder(_ w: Int, _ h: Int, ten: Bool) -> [String: Any] {
         var fps: [String: Any] = [:]
         for (lw, lh, name) in ladder where lw <= w && lh <= h { fps[name] = 60 }
-        return ["decoder": "", "hw": true, "max": "\(w)x\(h)", "max_fps": 60, "fps": fps]
+        var d: [String: Any] = ["decoder": "", "hw": true, "max": "\(w)x\(h)", "max_fps": 60, "fps": fps]
+        if ten { d["10bit"] = true }
+        return d
+    }
+
+    /// A DLNA sink's MIME type as the protocol names it: the other names renderers use for HLS, Matroska, AVI, AC-3,
+    /// FLAC and WAV.
+    static func sinkMime(_ m: String) -> String {
+        let m = m.lowercased()
+        switch m {
+        case "application/x-mpegurl", "audio/x-mpegurl", "audio/mpegurl": return hls
+        case "video/x-mkv", "video/mkv": return "video/x-matroska"
+        case "video/avi", "video/x-avi": return "video/x-msvideo"
+        case "audio/x-ac3", "audio/vnd.dolby.dd-raw": return ac3
+        case "audio/x-flac": return "audio/flac"
+        case "audio/x-wav": return "audio/wav"
+        default: return m
+        }
+    }
+
+    /// The word `w` stands alone in `s` (an "HD" model, not "UHD" or "HDR").
+    static func hasWord(_ s: String, _ w: String) -> Bool {
+        s.split(omittingEmptySubsequences: true) { !($0.isASCII && ($0.isLetter || $0.isNumber)) }.contains { $0 == w }
     }
 
     /// What a Google Cast, AirPlay or DLNA TV plays, as a Luch receiver's welcome would say it (PROTOCOL.md 4b, "Cast,
     /// AirPlay and DLNA TVs"), for `plan`: `way` is "cast", "airplay" or "dlna", `model` the model it announces, `sink`
-    /// a DLNA renderer's GetProtocolInfo sink. luch-proto's convert::tv_welcome.
+    /// a DLNA renderer's GetProtocolInfo sink. Only what such a TV surely does not play is converted: a model not
+    /// known to stop short is taken to play HEVC to 4K in 10 bits, as it would have been sent before. luch-proto's
+    /// convert::tv_welcome.
     public static func tvWelcome(way: String, model: String, sink: [String] = []) -> [String: JSONValue] {
-        let hd = decoder(1920, 1080), uhd = decoder(3840, 2160)
+        let hd = decoder(1920, 1080, ten: false), hd10 = decoder(1920, 1080, ten: true)
+        let uhd10 = decoder(3840, 2160, ten: true)
         var types: [String], video: [String: Any], sound: [String], pass: [String] = []
         switch way {
         case "cast":
-            let big = ["Ultra", "Google TV", "Streamer"].contains { model.contains($0) }
-            let size = model.contains("HD") ? hd : uhd
-            video = [avc: hd, "video/x-vnd.on2.vp8": hd]
-            if big { (video[avc], video[hevc], video["video/x-vnd.on2.vp9"]) = (size, size, size) }
-            types = ["video/mp4", "video/webm", "audio/mpeg", hls]
-            sound = [aac, "audio/mpeg", "audio/opus", "audio/vorbis", "audio/flac"]
+            // H.264 stops at 1080p on every Cast device (level 4.2); an "HD" one decodes nothing past 1080p.
+            let big = hasWord(model, "HD") ? hd10 : uhd10
+            types = ["video/mp4", "video/webm", "video/ogg", "audio/mpeg", "audio/mp4", "audio/aac", "audio/flac",
+                     "audio/ogg", "audio/wav", hls]
+            video = [avc: hd, "video/x-vnd.on2.vp8": hd, hevc: big, "video/x-vnd.on2.vp9": big]
+            sound = [aac, "audio/mpeg", "audio/opus", "audio/vorbis", "audio/flac", "audio/raw"]
             pass = [ac3, "audio/eac3"]
         case "airplay":
-            let gen = model.hasPrefix("AppleTV")
-                ? Int(model.dropFirst("AppleTV".count).split(separator: ",").first ?? "") ?? 0 : 0
-            video = gen >= 6 ? [avc: uhd, hevc: uhd] : [avc: hd]
-            types = ["video/mp4", "video/quicktime", hls]
-            sound = [aac, "audio/alac", "audio/mpeg"]
+            let gen: Int? = model.hasPrefix("AppleTV")
+                ? model.dropFirst("AppleTV".count).split(separator: ",", omittingEmptySubsequences: false).first
+                    .flatMap { Int($0) }
+                : nil
+            // An Apple TV before the 4K (AppleTV5,3 and older): H.264 to 1080p only.
+            video = (gen.map { $0 < 6 } ?? false) ? [avc: hd] : [avc: uhd10, hevc: uhd10]
+            types = ["video/mp4", "video/quicktime", "audio/mpeg", "audio/mp4", "audio/aac", "audio/wav", hls]
+            sound = [aac, "audio/alac", "audio/mpeg", "audio/raw"]
             pass = [ac3, "audio/eac3"]
         default:
             types = []
             for p in sink {
-                let parts = p.split(separator: ":", omittingEmptySubsequences: false)
-                guard parts.count > 2 else { continue }
-                let m = parts[2].lowercased()
-                if !m.isEmpty, m != "*", types.last != m { types.append(m) }
+                let f = p.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+                guard f.count >= 3, f[0] == "http-get", !f[2].isEmpty, f[2] != "*" else { continue }
+                let m = sinkMime(f[2])
+                if !types.contains(m) { types.append(m) }
             }
-            video = [avc: hd]
-            sound = [aac, "audio/mpeg"]
-            if types.contains(where: { $0 == "audio/ac3" || $0 == "audio/vnd.dolby.dd-raw" }) { sound.append(ac3) }
+            video = [avc: uhd10, hevc: uhd10]
+            sound = [aac, "audio/mpeg"] + [ac3, "audio/eac3"].filter { types.contains($0) }
         }
         var audio: [String: Any] = [:]
         for c in sound { audio[c] = ["by": "decoder"] }
         for c in pass { audio[c] = ["by": "passthrough"] }
-        // Its screen: the biggest its decoders play (none says more).
-        let screen = video.values.contains { ($0 as? [String: Any])?["max"] as? String == "3840x2160" }
-            ? "3840x2160@60" : "1920x1080@60"
+        // Its screen: the biggest its decoders play (none says more), HDR where they decode 10 bits at 4K.
+        let uhd = video.values.contains { ($0 as? [String: Any])?["max"] as? String == "3840x2160" }
+        let display: [String: Any] = uhd ? ["output": "3840x2160@60", "hdr": ["hdr10", "hlg"]] : ["output": "1920x1080@60"]
         return JSONValue.values(["media_types": types,
-                                 "hw": ["display": ["output": screen], "play": ["v": 1, "video": video, "audio": audio]]])
+                                 "hw": ["display": display, "play": ["v": 1, "video": video, "audio": audio]]])
     }
 }
 
