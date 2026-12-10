@@ -126,7 +126,25 @@ public final class Discovery {
     /// How long a resolve may wait for its answer before it is given up.
     static let resolveSeconds: TimeInterval = 10
 
-    public init() {}
+    /// Where the announcement goes: every interface (0), or this Mac alone (a test's kDNSServiceInterfaceIndexLocalOnly).
+    private let announceOn: UInt32
+
+    public init(announceOn: UInt32 = 0) {
+        self.announceOn = announceOn
+        queue.setSpecific(key: Self.onQueue, value: true)
+    }
+
+    private static let onQueue = DispatchSpecificKey<Bool>()
+
+    /// Every reference goes with it, on `queue`, where their results come: none comes for a Discovery that is gone.
+    deinit {
+        let free = { [self] in
+            for ref in [browserRef, registerRef].compactMap({ $0 }) + Array(resolveRefs.values) {
+                DNSServiceRefDeallocate(ref)
+            }
+        }
+        if DispatchQueue.getSpecific(key: Self.onQueue) == true { free() } else { queue.sync(execute: free) }
+    }
 
     public func start() {
         guard !started else { return }
@@ -148,25 +166,42 @@ public final class Discovery {
     }
 
     /// `ask`: the ask port (PROTOCOL.md 4n, AskPort), said as `ask=<port>` and `asks=report` when there is one.
+    /// The registration is made on `queue`, as its later TXT changes (`setAsk`) and its results are: the reference is
+    /// touched on no other thread, and a change asked right after this comes after it.
     public func publish(name: String, id: String, ask: UInt16? = nil) {
-        let txt = Self.txtRecord(Self.senderTXT(name: name, id: id, ask: ask))
-        announced = (name, id)
-        let ctx = Unmanaged.passUnretained(self).toOpaque()
-        let err = txt.withUnsafeBufferPointer { buf in
-            DNSServiceRegister(&registerRef, 0, 0, name, Proto.senderType, nil, nil,
-                               UInt16(9).bigEndian, UInt16(buf.count), buf.baseAddress,
-                               registerCallback, ctx)
+        queue.async { [self] in
+            let entries = Self.senderTXT(name: name, id: id, ask: ask)
+            let txt = Self.txtRecord(entries)
+            let ctx = Unmanaged.passUnretained(self).toOpaque()
+            var ref: DNSServiceRef?
+            let err = txt.withUnsafeBufferPointer { buf in
+                DNSServiceRegister(&ref, 0, announceOn, name, Proto.senderType, nil, nil,
+                                   UInt16(9).bigEndian, UInt16(buf.count), buf.baseAddress,
+                                   registerCallback, ctx)
+            }
+            guard err == kDNSServiceErr_NoError, let ref else {
+                log("bonjour: register \(Proto.senderType) failed: \(err)")
+                return
+            }
+            if let old = registerRef { DNSServiceRefDeallocate(old) }
+            registerRef = ref
+            announced = (name, id)
+            announcedTXT = entries
+            process(ref)
+            log("bonjour: published \(Proto.senderType) as \"\(name)\"")
         }
-        if err != kDNSServiceErr_NoError {
-            log("bonjour: register \(Proto.senderType) failed: \(err)")
-            return
-        }
-        if let ref = registerRef { process(ref) }
-        log("bonjour: published \(Proto.senderType) as \"\(name)\"")
     }
 
-    /// What `publish` announced: the TXT changes (`setAsk`) keep its name and id.
+    /// What `publish` announced: the TXT changes (`setAsk`) keep its name and id. On `queue`, as `registerRef`.
     private var announced: (name: String, id: String)?
+    /// The TXT announced now. On `queue`.
+    private var announcedTXT: [String] = []
+
+    /// The TXT announced now, once what was asked before this is done (a test reads it).
+    var currentTXT: [String] {
+        dispatchPrecondition(condition: .notOnQueue(queue))
+        return queue.sync { announcedTXT }
+    }
 
     static func txtRecord(_ entries: [String]) -> [UInt8] {
         var txt: [UInt8] = []
@@ -182,10 +217,12 @@ public final class Discovery {
     public func setAsk(_ ask: UInt16?) {
         queue.async { [self] in
             guard let ref = registerRef, let p = announced else { return }
-            let txt = Self.txtRecord(Self.senderTXT(name: p.name, id: p.id, ask: ask))
+            let entries = Self.senderTXT(name: p.name, id: p.id, ask: ask)
+            let txt = Self.txtRecord(entries)
             let err = txt.withUnsafeBufferPointer {
                 DNSServiceUpdateRecord(ref, nil, 0, UInt16($0.count), $0.baseAddress, 0)
             }
+            if err == kDNSServiceErr_NoError { announcedTXT = entries }
             log(err == kDNSServiceErr_NoError ? "bonjour: ask port \(ask.map(String.init) ?? "none") announced"
                 : "bonjour: the TXT did not change: \(err)")
         }

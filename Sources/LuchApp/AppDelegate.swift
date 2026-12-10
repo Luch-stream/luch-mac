@@ -269,6 +269,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
     let updates = AppUpdates()
     /// Where a paired TV says it started a problem report (PROTOCOL.md 4n, 6d; AppDelegate+Report.swift).
     var askPort: AskPort?
+    /// When the ask port was announced, and how its failures are retried. On the main thread.
+    var askPortUp: Date?
+    var askRetry = AskPortRetry()
 
     /// Whether this Mac shows or plays something anywhere, or shows another sender's screen: an update waits for it.
     /// On the main thread.

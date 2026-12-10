@@ -41,6 +41,30 @@ public final class ReportStartedGate: @unchecked Sendable {
     }
 }
 
+/// When a failed ask port is opened again: 30 s after its first failure, then twice as long each time, then every
+/// half hour once it failed five times in a row. A port that was up for 10 minutes before it failed starts the count
+/// again (the network changed under it); one that opens and fails at once keeps counting, so it is not reopened every
+/// 30 s forever, nor given up for good.
+public struct AskPortRetry: Sendable, Equatable {
+    public static let maxTries = 5
+    public static let firstDelay: TimeInterval = 30
+    public static let laterDelay: TimeInterval = 1800
+    public static let stableSeconds: TimeInterval = 600
+
+    /// Failures in a row.
+    public private(set) var failures = 0
+
+    public init() {}
+
+    /// The port failed to open (`upFor` nil) or failed after `upFor` seconds up: the wait before the next try.
+    public mutating func failed(upFor: TimeInterval?) -> TimeInterval {
+        if let upFor, upFor >= Self.stableSeconds { failures = 0 }
+        failures += 1
+        guard failures <= Self.maxTries else { return Self.laterDelay }
+        return Self.firstDelay * Double(1 << (failures - 1))
+    }
+}
+
 /// `@unchecked Sendable`: the listener's callbacks run on `queue`; the counts are touched under `lock`.
 public final class AskPort: @unchecked Sendable {
     /// luchd's port, else any free one.
@@ -119,12 +143,14 @@ public final class AskPort: @unchecked Sendable {
         owner.port = self
         // After it was up: a failure (the interface gone, the port taken away) is told once.
         let failed = self.failedBox
-        let onState: @Sendable (NWListener.State) -> Void = { state in
+        // `say` and `onFailed` are held here, not reached through the port: a port let go meanwhile (its opener saw it
+        // failed and stopped it) still tells its failure, so it is opened again.
+        let onState: @Sendable (NWListener.State) -> Void = { [say, onFailed] state in
             guard case let .failed(e) = state, !failed.value else { return }
             failed.value = true
-            owner.port?.say("ask: the port failed: \(e)")
+            say("ask: the port failed: \(e)")
             owner.port?.listener.cancel()
-            owner.port?.onFailed()
+            onFailed()
         }
         listener.stateUpdateHandler = onState
         // A failure between ready and this handler went to start's handler: look at the state once more.
