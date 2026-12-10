@@ -6,7 +6,7 @@
 
 <p align="center"><b>Project anything, anywhere.</b></p>
 
-<p align="center">Your Mac's screen, sound and files on a TV, a projector or another computer, as fast as game streaming.<br>From the menu bar. iPhone and iPad are coming.</p>
+<p align="center">Your Mac's screen, sound and files on a TV, a projector or another computer, as fast as game streaming.<br>From the menu bar.</p>
 
 <p align="center">
   <a href="https://github.com/Luch-stream/luch-mac/releases/latest"><img src="https://img.shields.io/github/v/release/Luch-stream/luch-mac?style=flat-square&label=release" alt="Latest release"></a>
@@ -55,47 +55,47 @@ More in [Install and update](docs/install.md).
 
 ## What it can do
 
-**🍎 Made for the Mac**
+**Made for the Mac**
 - 🔆 Lives in the menu bar. Pick a TV, click Mirror Screen.
 - 📂 Right-click files in Finder: **Show on TV with Luch** or **Present on TV with Luch**. Or drop them on the ray.
 - 🪟 Your Mac can be a receiver too: another Mac, a PC or a Linux laptop shows up in a window.
 - 🎧 Playing on several TVs? Your Mac's own speakers play in step with them.
 - 📱 iPhone and iPad: send your screen or receive one. Coming to the App Store.
 
-**📤 Send from**
+**Send from**
 - 🖥️ The whole screen with its sound, a second virtual screen, one display or a single window.
 - 🔊 Just the sound: the TV becomes a speaker.
-- 🌐 Any video on a web page, with the browser extension for Chrome, Edge, Brave and Firefox.
+- 🌐 Any video on a web page, with the browser extension for Chrome, Edge, Brave, other Chromium browsers and Firefox.
 - ⌨️ A terminal: `luchctl`, with Tab completion for zsh, bash and fish.
 
-**📺 Show on**
-- 📺 Android TVs, projectors and phones with Luch, and other computers running Luch.
+**Show on**
+- 📡 Android TVs, projectors and phones with Luch, and other computers running Luch.
 - 🧩 TVs without Luch: Chromecast and Google TV, DLNA smart TVs, Miracast and AirPlay screens.
 - 🌍 Any browser with WebCodecs, a TV's included.
 - 👥 Several TVs at once, in step. Music in every room, or the picture here and the sound there.
 - ↪️ Move a show to another TV.
 
-**⚡ Fast**
+**Fast**
 - ⏱️ Capture, encode and send in 2 to 5 ms on an M4 Max.
-- 🎞️ HEVC or H.264, picked by what your TV really decodes fastest. HDR stays HDR on an HDR TV.
+- 🎞️ HEVC or H.264, picked by what your TV really decodes fastest. HDR to HDR TVs is coming.
 - 🛰️ Finds TVs where Bonjour can't: a network sweep, Bluetooth, the TV's sound or its QR code. Wi-Fi Direct when there is no shared network.
 - 🛡️ Works with a VPN on. Luch talks to the TV over your local network.
 
-**🎬 Any file**
-- 🎬 Films with their subtitles. A 4K file plays in 4K, whatever your screen is.
+**Any file**
+- 🍿 Films with their subtitles. A 4K file plays in 4K, whatever your screen is.
 - 🔄 A file the TV can't play is converted on the fly.
-- 🖼️ Photos as a slideshow, PDFs and office documents page by page.
+- 🖼️ Photos as a slideshow, PDFs page by page, office documents too (with LibreOffice).
 - ▶️ A YouTube link opens in the TV's own YouTube app.
 - 🎤 Present slides: notes, next slide and a timer here, a laser pointer and ink on the TV.
 
-**🎮 Control**
+**Control**
 - 🖱️ A keyboard, mouse or touch screen on the TV can drive your Mac, once you allow it.
 - ⏯️ The TV remote's play and pause work for Music, Spotify and the browser.
 - ✍️ Receiving on the Mac, drive the other computer with your mouse, keyboard, pen or gamepad.
 - 🌡️ See the TV's battery, and know when it runs hot.
 
-**🔒 Private**
-- 🔑 Pair once with a code on the TV. Then every frame is encrypted.
+**Private**
+- 🔑 Pair once with a code on the TV. Then every frame to it is encrypted.
 - 🙈 The update check sends nothing about your Mac.
 - 📋 A problem report is made on your Mac, with addresses and names hidden. Nothing leaves until you send it.
 - 🧯 Crash reports carry no names, addresses or logs, and you can turn them off.
@@ -117,7 +117,7 @@ More in [Install and update](docs/install.md).
 Found a bug or have an idea? [Open an issue](https://github.com/Luch-stream/luch-mac/issues). Luch's menu has
 **Report a Problem…**, which fills one in for you.
 
-<a href="https://github.com/Luch-stream/luch-mac/graphs/contributors"><img src="https://contrib.rocks/image?repo=Luch-stream/luch-mac" alt="Contributors"></a>
+<p align="center"><a href="https://github.com/Luch-stream/luch-mac/graphs/contributors"><img src="https://contrib.rocks/image?repo=Luch-stream/luch-mac" alt="Contributors"></a></p>
 
 ## License
 

@@ -17,11 +17,11 @@ The README has the short way: download the DMG, drag Luch to Applications, open 
 
 The first time, Luch says where it is and offers **Start Luch when I log in** (ticked).
 
-### The first open: "Luch Not Opened"
+### Before 0.7.0: the first open, "Luch Not Opened"
 
 > Since 0.7.0 the releases are signed with a Developer ID and notarized by Apple: the DMG and the update open with a double-click, and none of this is asked. What follows is for a release before 0.7.0.
 
-The releases are signed ad hoc and not yet notarized by Apple, so macOS stops the first open of a downloaded Luch.
+Those releases were signed ad hoc and not notarized by Apple, so macOS stops the first open of a downloaded Luch.
 Once, then never again:
 
 - **macOS 15, 26 and 27**: the first double-click says **"Luch" Not Opened**: click **Done** (not Move to Trash).
@@ -36,7 +36,7 @@ Once, then never again:
 
 (Both from macOS 27; macOS 15 and 26 show the same words.) Apple's page about it:
 [Open a Mac app from an unknown developer](https://support.apple.com/guide/mac-help/mh40616/mac). From a terminal,
-`xattr -dr com.apple.quarantine /Applications/Luch.app` does the same. A notarized release will open with a
+`xattr -dr com.apple.quarantine /Applications/Luch.app` does the same. A notarized release (0.7.0 and later) opens with a
 double-click.
 
 ### What macOS asks, and when
@@ -53,8 +53,8 @@ Luch's own that says what it is for and what to click.
 | Camera, Bluetooth, Location | finding a TV by its QR code, over Bluetooth, connecting directly | only while asked to |
 | Notifications | an update, or a TV that ran into a problem | one notice each |
 
-Until the releases were signed with a Developer ID (before 0.7.0), macOS ties Screen Recording and Accessibility to each build: after
-an update it asks for them once more (the update says so).
+Before 0.7.0, when the releases were not yet signed with a Developer ID, macOS tied Screen Recording and Accessibility to each build: after
+an update it asked for them once more (the update said so).
 
 ### Updates
 
@@ -75,5 +75,7 @@ installs (once nothing is shown) and `luchctl update auto on|off` is the setting
 
 `luchctl` itself: Luch links it into Homebrew's `bin` at every launch; on a Mac without Homebrew, **Settings ›
 Advanced › Install the luchctl Command…** puts it in `/usr/local/bin` with an administrator's password. The browser
-extension's host (`luchctl browser install`) is set up at every launch for the browsers there are.
+extension's host (`luchctl browser install`) is set up at every launch for the browsers there are. The extension
+(Chrome, Edge, Brave, other Chromium browsers and Firefox) puts a *To TV* button on every web video; Luch must be
+installed here too.
 
