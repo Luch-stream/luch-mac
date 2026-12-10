@@ -457,7 +457,7 @@ screen: open it there), `screen_off` (the sender's screen is off), else `fps` 0 
 start again there), `fps` above 0 (it sends and none arrives: the network drops it), no `fps` at all (an older
 sender: no picture yet). `capture` (optional, protocol/schema/sender_stats.json) is what the sender's capture shows
 now: `screen` (the default), `app_hidden` (Android 14+: MediaProjection's `onCapturedContentVisibilityChanged`; the
-Mac: the one window shared is off the screen, minimized or its app hidden, and gave no frame for a second) or
+Mac: the one window shared is off the screen, minimized or its app hidden, and gave no frame for 3 s) or
 `screen_off` (the Mac: the captured display asleep or the screen locked); a value a receiver does not know reads as
 absent. A sender whose shared app goes off its screen tells its person at once that the TV now gets the sound alone
 (the Mac: a notification). A sender's encoder that makes no first frame in 3 s with its screen on and drawn (the shared

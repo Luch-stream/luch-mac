@@ -343,7 +343,7 @@ the receiver reports an honest `decode_ms`; those measurements are remembered an
 second; Receiver Window ▸ Prefer PCM Sound puts PCM first), played through `AVAudioEngine` by the same playout as
 luch-recv's (Sources/LuchPlayout/Playout.swift): it waits for the network's 95th percentile, never more than 30 ms; a
 lost frame is made up from the sound's own period, a stall is stretched over a period at a time and what it left
-behind caught up by leaving periods out, and every start, stop and jump is a fade or a cross-fade, never a click. A sender that goes quiet is asked for a keyframe after 5 s and let go after 10 s;
+behind caught up by leaving periods out, and every start, stop and jump is a fade or a cross-fade, never a click. A sender that goes quiet is asked for a keyframe after 5 s and let go after 10 s (not while its sound or stats still come: its missing picture is said instead);
 one that sends nothing at all for 4 s is gone. The window keeps its place between launches.
 
 The welcome lists the hardware decoders as `video/avc`, `video/hevc` and `video/av01` (Android's names; `dec=` in the
