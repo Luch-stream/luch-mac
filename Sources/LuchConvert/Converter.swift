@@ -490,6 +490,8 @@ public enum Converter {
             let mime = "video/x-matroska"
             if head { return (200, mime, Data()) }  // asking what it is makes nothing
             switch t.vtt(k, wait: Converter.wait) {
+            // A track with nothing in it (or that could not be written) is no file.
+            case .success(let d) where d.isEmpty: return nil
             case .success(let d): return (200, mime, d)
             case .failure(let e):
                 NSLog("[luch] conversion: %@: %@", name, "\(e)")

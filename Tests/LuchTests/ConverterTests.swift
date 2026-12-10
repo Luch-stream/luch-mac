@@ -415,6 +415,24 @@ final class ConverterTests: XCTestCase {
                                       label: "Signs", default: true, forced: true)])
     }
 
+    /// A picture track with nothing in it comes out as no file, and the text tracks read with it still come; served,
+    /// it is not found (luchd's a_picture_track_with_nothing_in_it_is_no_file).
+    func testAPictureTrackWithNothingInItIsNoFile() throws {
+        try XCTSkipUnless(Converter.available, "a build without FFmpeg converts nothing")
+        let path = media("clip-pgs-empty.mkv")
+        let both = try Converter.vtts(path, index: [1, 2])
+        XCTAssertEqual(both[0], try Converter.vtts(path, index: [1])[0])
+        XCTAssertTrue(both[1].isEmpty)
+        let welcome = JSONValue.values(tv(["sub_types": ["application/pgs"]]))
+        guard let (job, _) = try Converter.prepare(path: path, welcome: welcome) else {
+            return XCTFail("converted: its container")
+        }
+        defer { job.stop() }
+        XCTAssertEqual(job.plan.pics, [1])
+        XCTAssertEqual(job.answer("p1.mks", head: false).status, 404)
+        XCTAssertEqual(job.answer("s0/index.m3u8", head: false).status, 200)
+    }
+
     /// A converted film's text tracks are renditions of its master playlist (and of subs.m3u8, a Luch receiver's),
     /// each a playlist of one WebVTT piece; its picture track shown first, marked forced, is burnt in (VideoToolbox).
     func testTextSubtitlesAreRenditionsOfTheMasterPlaylist() throws {
