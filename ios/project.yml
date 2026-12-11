@@ -59,7 +59,7 @@ targets:
       properties:
         CFBundleDisplayName: Luch
         CFBundleShortVersionString: "0.6.0"
-        NSLocalNetworkUsageDescription: Доступ к локальной сети нужен, чтобы принимать поток со стримера Луча и показывать его на этом устройстве.
+        NSLocalNetworkUsageDescription: Доступ к локальной сети нужен, чтобы принимать поток с отправителя Луча и показывать его на этом устройстве.
         NSPhotoLibraryUsageDescription: Луч показывает ваши фото и видео на телевизоре в исходном качестве. Сами файлы никуда, кроме выбранного телевизора, не уходят.
         # Limited access is handled in the gallery itself (a banner with "Change"): no system alert at every launch.
         PHPhotoLibraryPreventAutomaticLimitedAccessAlert: true

@@ -98,7 +98,7 @@ final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable {
             line?.send(.pairing(step: step, name: tv, reason: nil))
             report(step == "allow"
                 ? tr("разрешите подключение на «\(tv)»", uk: "дозвольте підключення на «\(tv)»")
-                : tr("введите в Луч код с экрана «\(tv)»", uk: "введіть у Luch код з екрана «\(tv)»"))
+                : tr("введите в Луче код с экрана «\(tv)»", uk: "введіть у Luch код з екрана «\(tv)»"))
         case .waitingForAllow:
             // The card in the app says so too: the person is looking at the phone, not at the status line.
             lock.withLock { pairingShown = true }
