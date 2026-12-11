@@ -51,7 +51,7 @@ public enum Icons {
         ("projector", ["projector", "проектор", "проєктор", "xgimi", "mogo"]),
         ("computer", ["laptop", "macbook", "imac", "mac mini", "macmini", "mac studio", "macstudio", "chromebook",
                       "pixelbook", "galaxy book", "desktop", "linux", "windows", "thinkpad", "ноутбук", "компьютер",
-                      "pc", "mac"]),
+                      "комп’ютер", "комп'ютер", "pc", "mac"]),
         ("phone", ["phone", "smartphone", "телефон", "pixel", "iphone", "ipad", "galaxy", "tablet", "планшет"]),
     ]
     static let wholeWords: Set<String> = ["pc", "mac", "deck", "phone"]
