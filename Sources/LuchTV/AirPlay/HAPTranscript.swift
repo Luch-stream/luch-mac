@@ -85,6 +85,10 @@ public enum HAPTranscript {
 
     public static func seedPublic(_ seed: [UInt8]) -> [UInt8] { HAP.seedPublic(seed) }
 
+    /// An item of a plain message (the device's key in verify M2), nil when it has none.
+    public static func item(_ message: [UInt8], _ type: UInt8) throws -> [UInt8]? { TLV8.get(try TLV8.read(message), type) }
+
     public static let signature = TLV8.signature
+    public static let publicKey = TLV8.publicKey
 }
 #endif

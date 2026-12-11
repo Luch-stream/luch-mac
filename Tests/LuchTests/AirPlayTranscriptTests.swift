@@ -92,6 +92,12 @@ final class AirPlayTranscriptTests: XCTestCase {
         return try TLV8.read(try HAP.open(key, HAP.label(label), aad: [], sealed))
     }
 
+    /// `ours` sealed again into a message of `state`: the transcript's when `sig` (its signature) replaces ours.
+    func resealed(_ items: TLV8.Items, state: UInt8, key: [UInt8], label: String, sig: [UInt8]? = nil) -> [UInt8] {
+        let inner = TLV8.write(items.map { ($0.type, $0.type == TLV8.signature ? (sig ?? $0.value) : $0.value) })
+        return TLV8.write([(TLV8.state, [state]), (TLV8.encryptedData, HAP.seal(key, HAP.label(label), aad: [], inner))])
+    }
+
     func testPairSetupWithTheTranscriptsSRPNumberIsItsByteForByte() throws {
         let setup = try HAP.Setup(m2: unhex(T.setupM2), code: T.code, aPriv: unhex(T.srpA))
         XCTAssertEqual(hex(setup.m3), T.wantSetupM3)
@@ -112,6 +118,11 @@ final class AirPlayTranscriptTests: XCTestCase {
             XCTAssertTrue(HAP.verifySignature(unhex(T.wantControllerPublic), try XCTUnwrap(TLV8.get(items, TLV8.signature)),
                                               signed))
         }
+
+        // byte for byte but for the signature: the Mac's frame as it was made, then with the transcript's signature
+        XCTAssertEqual(resealed(ours, state: 5, key: sk, label: "PS-Msg05"), m5)
+        XCTAssertEqual(hex(resealed(ours, state: 5, key: sk, label: "PS-Msg05", sig: TLV8.get(theirs, TLV8.signature))),
+                       T.wantSetupM5)
 
         let pairing = try setup.m6(unhex(T.setupM6), ourID: T.controllerID, seed: unhex(T.controllerSeed))
         XCTAssertEqual(hex(pairing.theirID), T.wantTVID)
@@ -137,6 +148,9 @@ final class AirPlayTranscriptTests: XCTestCase {
             XCTAssertTrue(HAP.verifySignature(unhex(T.wantControllerPublic), try XCTUnwrap(TLV8.get(items, TLV8.signature)),
                                               signed))
         }
+        XCTAssertEqual(resealed(ours, state: 3, key: sk, label: "PV-Msg03"), m3)
+        XCTAssertEqual(hex(resealed(ours, state: 3, key: sk, label: "PV-Msg03", sig: TLV8.get(theirs, TLV8.signature))),
+                       T.wantVerifyM3)
     }
 
     func testAKeyThatIsNoX25519KeyIsRefused() {
