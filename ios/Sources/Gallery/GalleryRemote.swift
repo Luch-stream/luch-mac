@@ -163,14 +163,20 @@ final class GalleryRemote {
         // The step is of this list (made from it just now); the awaits below may see another.
         guard let up = asset(step.up) else { throw Superseded() }
         if step.video {
-            guard r.playsMedia else { throw AssetError.unavailable("\(session.receiver.name) не показывает видео") }
+            guard r.playsMedia else {
+                let name = session.receiver.name
+                throw AssetError.unavailable(tr("\(name) не показывает видео", uk: "\(name) не показує відео"))
+            }
             let (payload, f) = try await AssetServer.shared.video(up, for: r, client: client, host: host)
             try still(gen)
             _ = try await session.show(.media(payload))
             try still(gen)
             form = f
         } else {
-            guard r.showsPhotos else { throw AssetError.unavailable("\(session.receiver.name) не показывает фото") }
+            guard r.showsPhotos else {
+                let name = session.receiver.name
+                throw AssetError.unavailable(tr("\(name) не показывает фото", uk: "\(name) не показує фото"))
+            }
             var items: [PhotoItem] = []
             for p in step.positions {
                 guard let a = asset(p) else { throw Superseded() }

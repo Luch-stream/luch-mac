@@ -68,7 +68,7 @@ final class PhotoLibrary: NSObject {
 
     func reloadAlbums() {
         guard canRead else { albums = []; return }
-        var out = [Album(id: Album.recentsID, title: "Недавние", symbol: "photo.on.rectangle", collection: nil,
+        var out = [Album(id: Album.recentsID, title: tr("Недавние", uk: "Нещодавні"), symbol: "photo.on.rectangle", collection: nil,
                          count: Self.assets(in: nil).count)]
         let smart: [(PHAssetCollectionSubtype, String)] = [
             (.smartAlbumFavorites, "heart"), (.smartAlbumVideos, "video"), (.smartAlbumLivePhotos, "livephoto"),

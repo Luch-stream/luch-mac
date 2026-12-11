@@ -9,6 +9,9 @@ settings:
     ENABLE_DEBUG_DYLIB: NO
 options:
   bundleIdPrefix: dev.luch
+  # Russian is the app's source language: a phone that has neither Russian nor Ukrainian gets it, in the permission
+  # prompts too (Sources/ru.lproj, Sources/uk.lproj). The words in code choose the same way (Sources/SendCore/Words.swift).
+  developmentLanguage: ru
   deploymentTarget:
     iOS: "18.0"
 packages:

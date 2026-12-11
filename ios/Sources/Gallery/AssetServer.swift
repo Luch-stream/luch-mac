@@ -112,12 +112,15 @@ final class AssetServer: @unchecked Sendable {
         case let .original(m):
             mime = m
             key = "photo|" + a.localIdentifier
-            form = SentForm(original: true, text: "Оригинал \(kind) · \(Self.megapixels(a))")
+            form = SentForm(original: true, text: tr("Оригинал \(kind) · \(Self.megapixels(a))",
+                                                     uk: "Оригінал \(kind) · \(Self.megapixels(a))"))
         case .jpeg:
             mime = "image/jpeg"
             key = "jpeg|" + a.localIdentifier
             name = (name as NSString).deletingPathExtension + ".JPG"
-            form = SentForm(original: false, text: "\(kind) → JPEG · \(Self.megapixels(a)), телевизор не читает \(kind)")
+            let size = Self.megapixels(a)
+            form = SentForm(original: false, text: tr("\(kind) → JPEG · \(size), телевизор не читает \(kind)",
+                                                      uk: "\(kind) → JPEG · \(size), телевізор не читає \(kind)"))
         }
         let token = files.share(.provided(key: key), client: client, mime: mime)
         return (PhotoItem(url: files.url(host: host, token: token, name: name), mime: mime, name: name), form)
@@ -146,26 +149,28 @@ final class AssetServer: @unchecked Sendable {
         var (w, h) = (info.width, info.height)
         switch Formats.video(info, for: r) {
         case .unplayable:
-            throw AssetError.unavailable("Этот приёмник не показывает видео")
+            throw AssetError.unavailable(tr("Этот приёмник не показывает видео", uk: "Цей приймач не показує відео"))
         case let .original(m) where url != nil:
             file = url!
             mime = m
-            form = SentForm(original: true, text: "Оригинал · \(Self.describe(info))")
+            form = SentForm(original: true, text: tr("Оригинал · \(Self.describe(info))",
+                                                     uk: "Оригінал · \(Self.describe(info))"))
         case let .original(m):
             // An edited video (a slow-motion one, a trim) has no file of its own: exported once at its size, as is.
             let plan = ExportPlan(codec: info.decoderMime == "video/hevc" ? "hevc" : "avc",
                                   longSide: max(info.width, info.height) > 1920 ? 3840 : 1920, hdr: info.tenBit)
             file = try await export(asset, plan, a.localIdentifier)
             mime = m == "video/quicktime" ? "video/mp4" : m
-            form = SentForm(original: false, text: "Сохранено с правками · \(Self.describe(info))")
+            form = SentForm(original: false, text: tr("Сохранено с правками · \(Self.describe(info))",
+                                                      uk: "Збережено зі змінами · \(Self.describe(info))"))
         case let .export(plan, why):
             file = try await export(asset, plan, a.localIdentifier)
             mime = "video/mp4"
             codec = plan.codec
             let scale = Double(plan.longSide) / Double(max(info.width, info.height))
             if scale < 1 { (w, h) = (Int((Double(w) * scale).rounded()), Int((Double(h) * scale).rounded())) }
-            form = SentForm(original: false,
-                            text: "Перекодировано в \(plan.codec == "hevc" ? "HEVC" : "H.264") \(min(w, h))p: \(why)")
+            let made = "\(plan.codec == "hevc" ? "HEVC" : "H.264") \(min(w, h))p: \(why)"
+            form = SentForm(original: false, text: tr("Перекодировано в \(made)", uk: "Перекодовано в \(made)"))
         }
         onProgress?(nil)
         let name = PHAssetResource.assetResources(for: a).first { $0.type == .video }?.originalFilename
@@ -200,7 +205,7 @@ final class AssetServer: @unchecked Sendable {
                     c.resume(returning: (asset, (asset as? AVURLAsset)?.url))
                 } else {
                     let e = info?[PHImageErrorKey] as? Error
-                    c.resume(throwing: AssetError.unavailable(e?.localizedDescription ?? "Видео недоступно"))
+                    c.resume(throwing: AssetError.unavailable(e?.localizedDescription ?? tr("Видео недоступно", uk: "Відео недоступне")))
                 }
             }
         }
@@ -209,7 +214,7 @@ final class AssetServer: @unchecked Sendable {
     /// What the first video track holds.
     static func info(_ asset: AVAsset, url: URL?) async throws -> VideoInfo {
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
-            throw AssetError.unavailable("В файле нет видео")
+            throw AssetError.unavailable(tr("В файле нет видео", uk: "У файлі немає відео"))
         }
         let (formats, size, transform, fps) = try await track.load(.formatDescriptions, .naturalSize,
                                                                     .preferredTransform, .nominalFrameRate)
@@ -237,7 +242,7 @@ final class AssetServer: @unchecked Sendable {
 
     static func describe(_ v: VideoInfo) -> String {
         let codec = ["video/hevc": "HEVC", "video/avc": "H.264", "video/av01": "AV1"][v.decoderMime] ?? v.codec
-        var parts = [codec + (v.tenBit ? " 10 бит" : "") + (v.hdr ? " HDR" : "")]
+        var parts = [codec + (v.tenBit ? tr(" 10 бит", uk: " 10 біт") : "") + (v.hdr ? " HDR" : "")]
         parts.append("\(v.width)×\(v.height)")
         if v.fps > 0 { parts.append("\(Int(v.fps.rounded())) к/с") }
         return parts.joined(separator: " · ")
@@ -252,7 +257,7 @@ final class AssetServer: @unchecked Sendable {
         default: preset = AVAssetExportPreset1920x1080
         }
         guard let session = AVAssetExportSession(asset: asset, presetName: preset) else {
-            throw AssetError.unavailable("Не получилось перекодировать видео")
+            throw AssetError.unavailable(tr("Не получилось перекодировать видео", uk: "Не вдалося перекодувати відео"))
         }
         if !plan.hdr {
             // Tone-mapped to SDR in BT.709: a TV without a 10-bit decoder shows washed-out colours otherwise.
@@ -325,7 +330,7 @@ final class AssetServer: @unchecked Sendable {
         let parts = key.split(separator: "|", maxSplits: 1).map(String.init)
         guard parts.count == 2,
               let a = PHAsset.fetchAssets(withLocalIdentifiers: [parts[1]], options: nil).firstObject else {
-            throw AssetError.unavailable("Фото больше нет в медиатеке")
+            throw AssetError.unavailable(tr("Фото больше нет в медиатеке", uk: "Фото вже немає в медіатеці"))
         }
         defer { onProgress?(nil) }
         switch parts[0] {
@@ -336,7 +341,9 @@ final class AssetServer: @unchecked Sendable {
 
     /// The photo's own file, byte for byte; downloaded from iCloud when it is only there.
     private func original(_ a: PHAsset) async throws -> URL {
-        guard let r = Self.photoResource(a) else { throw AssetError.unavailable("У фото нет файла") }
+        guard let r = Self.photoResource(a) else {
+            throw AssetError.unavailable(tr("У фото нет файла", uk: "У фото немає файлу"))
+        }
         let out = cache.appendingPathComponent(UUID().uuidString + "-" + r.originalFilename)
         let o = PHAssetResourceRequestOptions()
         o.isNetworkAccessAllowed = true
@@ -362,7 +369,7 @@ final class AssetServer: @unchecked Sendable {
             PHImageManager.default().requestImageDataAndOrientation(for: a, options: o) { data, _, _, info in
                 if let data { c.resume(returning: data) } else {
                     let e = info?[PHImageErrorKey] as? Error
-                    c.resume(throwing: AssetError.unavailable(e?.localizedDescription ?? "Фото недоступно"))
+                    c.resume(throwing: AssetError.unavailable(e?.localizedDescription ?? tr("Фото недоступно", uk: "Фото недоступне")))
                 }
             }
         }
@@ -370,11 +377,13 @@ final class AssetServer: @unchecked Sendable {
         let out = cache.appendingPathComponent(UUID().uuidString + ".jpg")
         guard let src = CGImageSourceCreateWithData(data as CFData, nil),
               let dst = CGImageDestinationCreateWithURL(out as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else {
-            throw AssetError.unavailable("Не получилось прочитать фото")
+            throw AssetError.unavailable(tr("Не получилось прочитать фото", uk: "Не вдалося прочитати фото"))
         }
         let options: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.92]
         CGImageDestinationAddImageFromSource(dst, src, 0, options as CFDictionary)
-        guard CGImageDestinationFinalize(dst) else { throw AssetError.unavailable("Не получилось сделать JPEG") }
+        guard CGImageDestinationFinalize(dst) else {
+            throw AssetError.unavailable(tr("Не получилось сделать JPEG", uk: "Не вдалося зробити JPEG"))
+        }
         return out
     }
 

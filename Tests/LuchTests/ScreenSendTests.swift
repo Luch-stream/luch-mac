@@ -86,7 +86,7 @@ final class ScreenSendTests: XCTestCase {
             return XCTFail("not ended with words: \(states.all)")
         }
         XCTAssertTrue(words.contains("Living room TV"), words)
-        XCTAssertTrue(words.contains("отказ"), words)
+        XCTAssertTrue(words.contains(ScreenSender.tr("отказ", uk: "відмов")), words)
     }
 
     /// Nobody answers on the TV: the broadcast does not wait forever.
@@ -100,7 +100,7 @@ final class ScreenSendTests: XCTestCase {
         guard case let .ended(words?) = states.wait({ if case .ended = $0 { return true } else { return false } }) else {
             return XCTFail("not ended with words: \(states.all)")
         }
-        XCTAssertTrue(words.contains("Разрешить"), words)
+        XCTAssertTrue(words.contains(ScreenSender.tr("Разрешить", uk: "Дозволити")), words)
     }
 
     /// Any other error to the start ends the broadcast with the TV's own words, not in silence.
@@ -125,7 +125,7 @@ final class ScreenSendTests: XCTestCase {
         guard case let .ended(words?) = states.wait({ if case .ended = $0 { return true } else { return false } }) else {
             return XCTFail("not ended with words: \(states.all)")
         }
-        XCTAssertTrue(words.contains("остановили"), words)
+        XCTAssertTrue(words.contains(ScreenSender.tr("остановили", uk: "зупинили")), words)
         XCTAssertTrue(s.takeKeyframeRequest(), "the TV's keyframe request is kept for the encoder")
         XCTAssertFalse(s.takeKeyframeRequest(), "once")
     }
@@ -203,7 +203,7 @@ final class ScreenSendTests: XCTestCase {
         guard case let .ended(words?) = states.wait({ if case .ended = $0 { return true } else { return false } }) else {
             return XCTFail("not ended with words: \(states.all)")
         }
-        XCTAssertTrue(words.contains("код"), words)
+        XCTAssertTrue(words.contains("код"), words)  // the same word in both languages
     }
 
     /// Stopped while the TV waits for its code: the TV is told, nothing hangs.
@@ -228,7 +228,8 @@ final class ScreenSendTests: XCTestCase {
             return XCTFail("not ended with words: \(states.all)")
         }
         XCTAssertTrue(words.contains("Living room TV"), words)
-        XCTAssertTrue(words.contains("потеряна") || words.contains("закрыл"), words)
+        XCTAssertTrue(words.contains(ScreenSender.tr("потеряна", uk: "втрачено"))
+            || words.contains(ScreenSender.tr("закрыл", uk: "закрив")), words)
     }
 
     /// A receiver this phone paired with shows another certificate: refused, in the phone's words (the way out is in
@@ -244,7 +245,7 @@ final class ScreenSendTests: XCTestCase {
         }
         XCTAssertFalse(states.all.contains { if case .streaming = $0 { return true } else { return false } })
         XCTAssertFalse(words.contains("luchctl"), words)
-        XCTAssertTrue(words.contains("Забыть телевизоры") || words.contains("Forget TVs"), words)
+        XCTAssertTrue(["Забыть телевизоры", "Забути телевізори", "Forget TVs"].contains { words.contains($0) }, words)
         XCTAssertNil(tv.messages.first { $0["t"] as? String == "start" }, "nothing asked of the wrong TV")
     }
 
@@ -261,20 +262,41 @@ final class ScreenSendTests: XCTestCase {
         usleep(100_000)
         XCTAssertTrue(tv.heard.isEmpty, "plain words to a paired id: \(tv.heard)")
         XCTAssertFalse(words.contains("luchctl"), words)
-        XCTAssertTrue(words.contains("шифрования") || words.contains("encryption"), words)
+        XCTAssertTrue(["шифрования", "шифрування", "encryption"].contains { words.contains($0) }, words)
     }
 
-    /// Both languages say what to do on the phone, and neither names the Mac's command line.
+    /// All three languages say what to do on the phone, and none names the Mac's command line.
     func testRefusalWordsForPhones() {
-        for russian in [true, false] {
+        let buttons = ["ru": "Забыть телевизоры", "uk": "Забути телевізори", "en": "Forget TVs"]
+        for (language, button) in buttons {
             for why in ["Living room TV: \(pinMismatch). If it was reset, `luchctl forget tv-1` and pair again",
                         "Living room TV was paired but now offers no encryption: refused. `luchctl forget tv-1`"] {
-                let words = ScreenSender.words(refused: why, tv: "Living room TV", russian: russian)
+                let words = ScreenSender.words(refused: why, tv: "Living room TV", language: language)
                 XCTAssertFalse(words.contains("luchctl"), words)
-                XCTAssertEqual(words.contains("Забыть телевизоры"), russian, words)
-                XCTAssertEqual(words.contains("Forget TVs"), !russian, words)
+                for other in buttons.values {
+                    XCTAssertEqual(words.contains(other), other == button, words)
+                }
             }
         }
+    }
+
+    /// The app's and the extension's words: Ukrainian for a phone that has it before Russian, else Russian.
+    func testUkrainianWhenItComesBeforeRussian() {
+        XCTAssertTrue(ScreenSender.readsUkrainian(["uk-UA", "ru-UA"]))
+        XCTAssertTrue(ScreenSender.readsUkrainian(["en-GB", "uk"]))
+        XCTAssertFalse(ScreenSender.readsUkrainian(["ru-UA", "uk-UA"]))
+        XCTAssertFalse(ScreenSender.readsUkrainian(["en-US"]))
+        XCTAssertFalse(ScreenSender.readsUkrainian([]))
+    }
+
+    /// A refusal's words: Ukrainian or Russian wherever it stands among the languages, else English.
+    func testTheRefusalsLanguageTreatsBothAlike() {
+        XCTAssertEqual(ScreenSender.language(["en-GB", "uk-UA"]), "uk")
+        XCTAssertEqual(ScreenSender.language(["en-GB", "ru-RU"]), "ru")
+        XCTAssertEqual(ScreenSender.language(["ru-UA", "uk-UA"]), "ru")
+        XCTAssertEqual(ScreenSender.language(["uk-UA", "ru-UA"]), "uk")
+        XCTAssertEqual(ScreenSender.language(["en-US"]), "en")
+        XCTAssertEqual(ScreenSender.language([]), "en")
     }
 
     /// Settings → Forget TVs reaches the extension's own pins: one, or all of them.

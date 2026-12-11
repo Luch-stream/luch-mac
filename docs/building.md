@@ -12,7 +12,7 @@
 | `receiver/` | A patch for luch-android's receiver that makes it a better partner for this sender. |
 
 The sender in this repository grew in luch-linux's `macos/` directory and moved here with its history; the
-receiver, the iOS app and the receiver patch were made here. [OVERVIEW.ru.md](OVERVIEW.ru.md) is a Russian overview of this repository's earlier
+receiver, the iOS app and the receiver patch were made here. [OVERVIEW.uk.md](OVERVIEW.uk.md) (Ukrainian) and [OVERVIEW.ru.md](OVERVIEW.ru.md) (Russian) are overviews of this repository's earlier
 sender, how it was checked and the receiver patch.
 
 | Part | What it uses |

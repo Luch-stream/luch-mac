@@ -16,7 +16,7 @@ struct TVsView: View {
                 if tvs.list.isEmpty {
                     HStack(spacing: 12) {
                         ProgressView()
-                        Text("Ищем телевизоры в этой сети…")
+                        Text(tr("Ищем телевизоры в этой сети…", uk: "Шукаю телевізори в цій мережі…"))
                             .foregroundStyle(LuchStyle.secondaryText)
                     }
                 }
@@ -26,9 +26,10 @@ struct TVsView: View {
                     }
                 }
             } header: {
-                Text("Рядом")
+                Text(tr("Рядом", uk: "Поруч"))
             } footer: {
-                Text("Нужен Luch на телевизоре, проекторе или компьютере в той же сети.")
+                Text(tr("Нужен Luch на телевизоре, проекторе или компьютере в той же сети.",
+                        uk: "Потрібен Luch на телевізорі, проєкторі або комп’ютері в тій самій мережі."))
             }
 
             if let r = tvs.chosen {
@@ -37,18 +38,18 @@ struct TVsView: View {
                         BroadcastStarter.present(target: SendTarget(id: r.id, name: r.name, host: r.address,
                                                                     port: r.port, model: r.model))
                     } label: {
-                        Label("Повтор экрана", systemImage: "rectangle.on.rectangle")
+                        Label(tr("Повтор экрана", uk: "Дублювання екрана"), systemImage: "rectangle.on.rectangle")
                     }
                     if remote.isShowing {
                         Button { remote.presented = true } label: {
-                            Label("Пульт показа", systemImage: "appletvremote.gen4")
+                            Label(tr("Пульт показа", uk: "Пульт показу"), systemImage: "appletvremote.gen4")
                         }
                         Button(role: .destructive) { remote.stop() } label: {
-                            Label("Остановить показ", systemImage: "stop.fill")
+                            Label(tr("Остановить показ", uk: "Зупинити показ"), systemImage: "stop.fill")
                         }
                     }
                 } header: {
-                    Text("Показать на «\(r.name)»")
+                    Text(tr("Показать на «\(r.name)»", uk: "Показати на «\(r.name)»"))
                 } footer: {
                     // What the broadcast extension says (connecting, Allow on the TV, showing), and why it ended.
                     if !tvs.broadcastStatus.isEmpty {
@@ -60,7 +61,7 @@ struct TVsView: View {
         }
         .scrollContentBackground(.hidden)
         .background(LuchStyle.background)
-        .navigationTitle("Телевизоры")
+        .navigationTitle(tr("Телевизоры", uk: "Телевізори"))
     }
 }
 
@@ -83,7 +84,7 @@ struct TVRow: View {
                 }
                 .foregroundStyle(LuchStyle.accent)
                 .frame(width: 30)
-                .accessibilityLabel(Ways.name(.luch, .ru))
+                .accessibilityLabel(Ways.name(.luch, .app))
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text(receiver.name)
@@ -93,15 +94,15 @@ struct TVRow: View {
                             if let image = Ways.image(badge.icon, size: 12) {
                                 Image(uiImage: image)
                                     .foregroundStyle(LuchStyle.secondaryText)
-                                    .accessibilityLabel(Ways.badgeName(badge, .ru))
+                                    .accessibilityLabel(Ways.badgeName(badge, .app))
                             }
                         }
                     }
-                    Text(Ways.line(.luch, .ru))
+                    Text(Ways.line(.luch, .app))
                         .font(.caption)
                         .foregroundStyle(LuchStyle.secondaryText)
                         .lineLimit(2)
-                    Text(paired ? "Сопряжён · \(receiver.address)" : receiver.address)
+                    Text(paired ? tr("Сопряжён · \(receiver.address)", uk: "Сполучено · \(receiver.address)") : receiver.address)
                         .font(.caption2)
                         .foregroundStyle(LuchStyle.secondaryText)
                 }
@@ -125,7 +126,7 @@ struct TVMenu: View {
 
     var body: some View {
         Menu {
-            if tvs.list.isEmpty { Text("Телевизоры не найдены") }
+            if tvs.list.isEmpty { Text(tr("Телевизоры не найдены", uk: "Телевізорів не знайдено")) }
             ForEach(tvs.list, id: \.id) { r in
                 Button { tvs.choose(r) } label: {
                     if tvs.chosenID == r.id { Label(r.name, systemImage: "checkmark") } else { Text(r.name) }
@@ -135,12 +136,12 @@ struct TVMenu: View {
             // The TV's name, not an icon alone: which one the photos go to, and that it is a choice.
             HStack(spacing: 4) {
                 Image(systemName: "tv")
-                Text(tvs.chosen?.name ?? "Выбрать ТВ").lineLimit(1)
+                Text(tvs.chosen?.name ?? tr("Выбрать ТВ", uk: "Вибрати ТБ")).lineLimit(1)
                 Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
             }
             .font(.subheadline.weight(.medium))
         }
-        .accessibilityLabel("Телевизор: \(tvs.chosen?.name ?? "не выбран")")
+        .accessibilityLabel(tr("Телевизор: \(tvs.chosen?.name ?? "не выбран")", uk: "Телевізор: \(tvs.chosen?.name ?? "не вибрано")"))
     }
 }
 
@@ -155,7 +156,8 @@ struct TVPicker: View {
                 if tvs.list.isEmpty {
                     HStack(spacing: 12) {
                         ProgressView()
-                        Text("Ищем телевизоры в этой сети…").foregroundStyle(LuchStyle.secondaryText)
+                        Text(tr("Ищем телевизоры в этой сети…", uk: "Шукаю телевізори в цій мережі…"))
+                            .foregroundStyle(LuchStyle.secondaryText)
                     }
                 }
                 ForEach(tvs.list, id: \.id) { r in
@@ -165,7 +167,7 @@ struct TVPicker: View {
                     }
                 }
             }
-            .navigationTitle("Куда показать")
+            .navigationTitle(tr("Куда показать", uk: "Куди показати"))
             .navigationBarTitleDisplayMode(.inline)
         }
         .presentationDetents([.medium])
@@ -189,21 +191,21 @@ struct PairCodeCard: View {
                     .foregroundStyle(LuchStyle.accent)
                 switch tvs.pairing?.step {
                 case "allow":
-                    Text("Разрешите подключение на «\(tvs.pairing?.name ?? "")»")
+                    Text(tr("Разрешите подключение на «\(tvs.pairing?.name ?? "")»", uk: "Дозвольте підключення на «\(tvs.pairing?.name ?? "")»"))
                         .font(.headline)
                         .multilineTextAlignment(.center)
                     ProgressView()
                 case "failed":
-                    Text(tvs.pairing?.reason ?? "Не получилось")
+                    Text(tvs.pairing?.reason ?? tr("Не получилось", uk: "Не вдалося"))
                         .multilineTextAlignment(.center)
                         .foregroundStyle(LuchStyle.secondaryText)
-                    Button("Попробовать снова") {
+                    Button(tr("Попробовать снова", uk: "Спробувати знову")) {
                         tvs.pairing = nil
                         done()
                     }
                     .buttonStyle(.borderedProminent)
                 default:
-                    Text("Введите код с экрана «\(tvs.pairing?.name ?? "")»")
+                    Text(tr("Введите код с экрана «\(tvs.pairing?.name ?? "")»", uk: "Введіть код з екрана «\(tvs.pairing?.name ?? "")»"))
                         .font(.headline)
                         .multilineTextAlignment(.center)
                     TextField("000000", text: $code)
@@ -216,12 +218,13 @@ struct PairCodeCard: View {
                             code = String(new.filter(\.isNumber).prefix(6))
                             if code.count == 6 { Task { await tvs.pair(code: code); if tvs.pairing == nil { done() } } }
                         }
-                    Text("Код нужен один раз: дальше телефон и телевизор узнают друг друга и шифруют всё, что идёт между ними.")
+                    Text(tr("Код нужен один раз: дальше телефон и телевизор узнают друг друга и шифруют всё, что идёт между ними.",
+                            uk: "Код потрібен лише раз: далі телефон і телевізор впізнають одне одного та шифрують усе, що передається між ними."))
                         .font(.footnote)
                         .foregroundStyle(LuchStyle.secondaryText)
                         .multilineTextAlignment(.center)
                 }
-                Button("Отмена", role: .cancel) { tvs.pairing = nil }
+                Button(tr("Отмена", uk: "Скасувати"), role: .cancel) { tvs.pairing = nil }
             }
             .padding(24)
             .frame(maxWidth: 420)

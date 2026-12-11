@@ -84,9 +84,9 @@ struct ContentView: View {
                 EndedView(
                     symbol: "checkmark.circle.fill",
                     tint: LuchStyle.primaryText,
-                    title: "Трансляция завершена",
-                    message: "Ожидание отправителя",
-                    actionTitle: "Искать снова",
+                    title: tr("Трансляция завершена", uk: "Трансляцію завершено"),
+                    message: tr("Ожидание отправителя", uk: "Очікування відправника"),
+                    actionTitle: tr("Искать снова", uk: "Шукати знову"),
                     action: { viewer.searchAgain() },
                     onSettings: presentSettings)
                     .transition(.opacity)
@@ -94,9 +94,10 @@ struct ContentView: View {
                 EndedView(
                     symbol: "exclamationmark.triangle.fill",
                     tint: LuchStyle.primaryText,
-                    title: "Не удалось запустить приём",
-                    message: "Проверьте подключение к сети и попробуйте снова",
-                    actionTitle: "Попробовать снова",
+                    title: tr("Не удалось запустить приём", uk: "Не вдалося запустити приймання"),
+                    message: tr("Проверьте подключение к сети и попробуйте снова",
+                                uk: "Перевірте підключення до мережі та спробуйте знову"),
+                    actionTitle: tr("Попробовать снова", uk: "Спробувати знову"),
                     action: { viewer.searchAgain() },
                     onSettings: presentSettings)
                     .transition(.opacity)

@@ -1,0 +1,4 @@
+/* The permission prompts in Russian: the same words as project.yml's. Declared so that a phone with Russian before
+   Ukrainian gets these, not uk.lproj's. */
+"NSLocalNetworkUsageDescription" = "Доступ к локальной сети нужен, чтобы принимать поток со стримера Luch и показывать его на этом устройстве.";
+"NSPhotoLibraryUsageDescription" = "Luch показывает ваши фото и видео на телевизоре в исходном качестве. Сами файлы никуда, кроме выбранного телевизора, не уходят.";

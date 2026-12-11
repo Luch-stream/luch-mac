@@ -244,14 +244,19 @@ final class Viewer {
 
     /// The words under the switch.
     var controlLine: String {
-        let who = senderName.isEmpty ? "отправителем" : senderName
+        let who = senderName.isEmpty ? tr("отправителем", uk: "відправником") : senderName
+        // The sentences that begin with the sender need the other case of the words for one with no name.
+        let subject = senderName.isEmpty ? tr("Отправитель", uk: "Відправник") : senderName
         switch control {
         case .unavailable: return ""
-        case .idle, .paused: return controlOn ? "Коснитесь картинки, чтобы управлять: \(who)" : ""
-        case .asking: return "Ждём разрешения на управление: \(who)…"
-        case .controlling: return controlOn ? "Управление: \(who)" : ""
-        case .refused: return "\(who) не разрешил управление"
-        case .takenBack: return "\(who) забрал управление"
+        case .idle, .paused:
+            return controlOn
+                ? tr("Коснитесь картинки, чтобы управлять: \(who)", uk: "Торкніться картинки, щоб керувати: \(who)") : ""
+        case .asking:
+            return tr("Ждём разрешения на управление: \(who)…", uk: "Чекаю дозволу на керування: \(who)…")
+        case .controlling: return controlOn ? tr("Управление: \(who)", uk: "Керування: \(who)") : ""
+        case .refused: return tr("\(subject) не разрешил управление", uk: "\(subject) не дозволив керування")
+        case .takenBack: return tr("\(subject) забрал управление", uk: "\(subject) забрав керування")
         }
     }
 
@@ -352,7 +357,7 @@ final class Viewer {
     private static func displayName(for sender: String) -> String {
         let name = sender.trimmingCharacters(in: .whitespacesAndNewlines)
         let generic: Set<String> = ["", "mirror", "sender", "none"]
-        return generic.contains(name.lowercased()) ? "Компьютер" : name
+        return generic.contains(name.lowercased()) ? tr("Компьютер", uk: "Комп’ютер") : name
     }
 }
 

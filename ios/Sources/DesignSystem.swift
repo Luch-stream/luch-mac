@@ -110,7 +110,7 @@ struct LiveBadge: View {
         .background(.white.opacity(0.12), in: Capsule())
         .fixedSize()
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Прямая трансляция")
+        .accessibilityLabel(tr("Прямая трансляция", uk: "Пряма трансляція"))
     }
 }
 
@@ -162,7 +162,7 @@ struct SettingsIconButton: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Настройки")
+        .accessibilityLabel(tr("Настройки", uk: "Налаштування"))
     }
 }
 

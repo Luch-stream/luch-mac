@@ -192,7 +192,8 @@ public final class ScreenSender: @unchecked Sendable {
             } catch let ConnectError.refused(why) {
                 return Self.words(refused: why, tv: r.name)
             } catch {
-                return "Не удалось подключиться к «\(r.name)»: \(error.localizedDescription)"
+                return Self.tr("Не удалось подключиться к «\(r.name)»: \(error.localizedDescription)",
+                               uk: "Не вдалося підключитися до «\(r.name)»: \(error.localizedDescription)")
             }
         }
         guard let connection else { return nil }
@@ -225,7 +226,7 @@ public final class ScreenSender: @unchecked Sendable {
         guard videoPort > 0, let vtx = UdpSender.open(kind: .video, ip: r.address, port: videoPort,
                                                        interfaceIndex: r.interfaceIndex, dscp: 40, seal: seal,
                                                        from: ctl.localAddress) else {
-            return "«\(r.name)» не дал порт для изображения"
+            return Self.tr("«\(r.name)» не дал порт для изображения", uk: "«\(r.name)» не дав порт для зображення")
         }
         let atx = sound && audioPort > 0
             ? UdpSender.open(kind: .audio, ip: r.address, port: audioPort, interfaceIndex: r.interfaceIndex,
@@ -265,7 +266,8 @@ public final class ScreenSender: @unchecked Sendable {
             }
             if Date() > until {
                 await connector.cancelPairing(r.id)
-                return .ended("«\(r.name)» ждал код слишком долго. Начните трансляцию снова.")
+                return .ended(Self.tr("«\(r.name)» ждал код слишком долго. Начните трансляцию снова.",
+                                      uk: "«\(r.name)» надто довго чекав на код. Почніть трансляцію знову."))
             }
             try? await Task.sleep(for: .milliseconds(100))
         }
@@ -283,20 +285,31 @@ public final class ScreenSender: @unchecked Sendable {
             await ctl.send(start)
             guard let answer = await ctl.waitFor(["ready", "error"], timeout: timing.answer) else {
                 if isStopping { return .ended(nil) }
-                return .ended(await ctl.isClosed ? "«\(tv)» закрыл соединение" : "«\(tv)» не ответил на запрос показа")
+                let closed = await ctl.isClosed
+                return .ended(closed
+                    ? Self.tr("«\(tv)» закрыл соединение", uk: "«\(tv)» закрив з’єднання")
+                    : Self.tr("«\(tv)» не ответил на запрос показа", uk: "«\(tv)» не відповів на запит показу"))
             }
             if case let .ready(ready) = answer { return .ready(ready) }
-            guard case let .error(e) = answer else { return .ended("«\(tv)» ответил непонятно") }
+            guard case let .error(e) = answer else {
+                return .ended(Self.tr("«\(tv)» ответил непонятно", uk: "«\(tv)» відповів незрозуміло"))
+            }
             let detail = e.detail ?? e.code ?? "refused"
-            guard e.code == "not_allowed" else { return .ended("«\(tv)» не начал показ: \(detail)") }
+            guard e.code == "not_allowed" else {
+                return .ended(Self.tr("«\(tv)» не начал показ: \(detail)", uk: "«\(tv)» не почав показ: \(detail)"))
+            }
             if e.for == nil || detail.contains("refused") {
-                return .ended("На «\(tv)» отказали в подключении (\(detail))")
+                return .ended(Self.tr("На «\(tv)» отказали в подключении (\(detail))",
+                                      uk: "На «\(tv)» відмовили в підключенні (\(detail))"))
             }
             if !told {
                 told = true
                 set(.waitingForAllow)
             }
-            if Date() > until { return .ended("На «\(tv)» никто не нажал «Разрешить». Начните трансляцию снова.") }
+            if Date() > until {
+                return .ended(Self.tr("На «\(tv)» никто не нажал «Разрешить». Начните трансляцию снова.",
+                                      uk: "На «\(tv)» ніхто не натиснув «Дозволити». Почніть трансляцію знову."))
+            }
             try? await Task.sleep(for: .seconds(timing.allowRetry))
             if isStopping { return .ended(nil) }
         }
@@ -308,18 +321,20 @@ public final class ScreenSender: @unchecked Sendable {
         while true {
             guard let m = await ctl.waitFor(["keyframe", "stop", "bye", "error"], timeout: 5) else {
                 if isStopping { return nil }
-                if await ctl.isClosed { return "Связь с «\(tv)» потеряна" }
+                if await ctl.isClosed {
+                    return Self.tr("Связь с «\(tv)» потеряна", uk: "Зв’язок із «\(tv)» втрачено")
+                }
                 continue
             }
             switch m {
             case .keyframe:
                 lock.withLock { keyframeWanted = true }
             case .stop:
-                return isStopping ? nil : "Трансляцию остановили на «\(tv)»"
+                return isStopping ? nil : Self.tr("Трансляцию остановили на «\(tv)»", uk: "Трансляцію зупинили на «\(tv)»")
             case .bye:
-                return isStopping ? nil : "«\(tv)» закрыл соединение"
+                return isStopping ? nil : Self.tr("«\(tv)» закрыл соединение", uk: "«\(tv)» закрив з’єднання")
             case let .error(e) where e.for == nil || e.for == "start":
-                return "«\(tv)»: \(e.detail ?? e.code ?? "ошибка")"
+                return "«\(tv)»: \(e.detail ?? e.code ?? Self.tr("ошибка", uk: "помилка"))"
             default:
                 // An error about something else (a request this sender did not make): not the picture's business.
                 continue
@@ -358,37 +373,64 @@ public final class ScreenSender: @unchecked Sendable {
 
     // MARK: - words and the welcome
 
-    /// The Connector's refusal (another certificate than the paired one, a receiver that let this phone in unpaired,
-    /// a paired one that now offers no TLS), in the phone's words: its own `luchctl forget` hint means nothing here.
-    static func words(refused why: String, tv: String, russian: Bool = prefersRussian) -> String {
-        let forget = russian
-            ? "Если Luch на телевизоре переустановили или сбросили, в приложении Luch откройте «Настройки» → "
-                + "«Забыть телевизоры» и начните трансляцию снова: «\(tv)» покажет новый код."
-            : "If Luch on the TV was reinstalled or reset, open Settings → Forget TVs in the Luch app and start the "
-                + "broadcast again: \(tv) will show a new code."
-        if why.contains(pinMismatch) {
-            return (russian
-                ? "«\(tv)» показал не тот ключ, с которым это устройство сопрягалось: подключение отменено. "
-                : "\(tv) showed another key than the one this device paired with: not connected. ") + forget
-        }
-        if why.contains("offers no encryption") {
-            return (russian
-                ? "«\(tv)» был сопряжён, а теперь не предлагает шифрования: подключение отменено (это может быть "
-                    + "другое устройство под его именем или старый Luch). "
-                : "\(tv) was paired but now offers no encryption: not connected (another device under its name, or "
-                    + "an older Luch). ") + forget
-        }
-        if why.contains("without pairing") {
-            return russian
-                ? "«\(tv)» пустил это устройство без сопряжения: ему нельзя доверять, ничего не отправлено."
-                : "\(tv) let this device in without pairing: not trusted, nothing sent."
-        }
-        return russian ? "«\(tv)» не принят: \(why)" : "\(tv) refused: \(why)"
+    /// Ukrainian for a phone that has it before Russian among its languages; the app's and the extension's words are
+    /// in Russian for every other phone.
+    public static let prefersUkrainian: Bool = readsUkrainian(Locale.preferredLanguages)
+
+    static func readsUkrainian(_ preferred: [String]) -> Bool {
+        language(preferred) == "uk"
     }
 
-    /// The phone speaks Russian first: the extension's other words are Russian only, as the app's.
-    static var prefersRussian: Bool {
-        Locale.preferredLanguages.first.map { $0.hasPrefix("ru") } ?? true
+    /// The Russian words, or the Ukrainian ones (`prefersUkrainian`).
+    public static func tr(_ ru: String, uk: String) -> String {
+        prefersUkrainian ? uk : ru
+    }
+
+    /// The Connector's refusal (another certificate than the paired one, a receiver that let this phone in unpaired,
+    /// a paired one that now offers no TLS), in the phone's words: its own `luchctl forget` hint means nothing here.
+    static func words(refused why: String, tv: String, language: String = phoneLanguage) -> String {
+        func say(_ ru: String, _ uk: String, _ en: String) -> String {
+            language == "uk" ? uk : language == "ru" ? ru : en
+        }
+        let forgetRU: String = "Если Luch на телевизоре переустановили или сбросили, в приложении Luch откройте "
+            + "«Настройки» → «Забыть телевизоры» и начните трансляцию снова: «\(tv)» покажет новый код."
+        let forgetUK: String = "Якщо Luch на телевізорі перевстановили або скинули, у застосунку Luch відкрийте "
+            + "«Налаштування» → «Забути телевізори» і почніть трансляцію знову: «\(tv)» покаже новий код."
+        let forgetEN: String = "If Luch on the TV was reinstalled or reset, open Settings → Forget TVs in the Luch "
+            + "app and start the broadcast again: \(tv) will show a new code."
+        let forget = say(forgetRU, forgetUK, forgetEN)
+        if why.contains(pinMismatch) {
+            return say("«\(tv)» показал не тот ключ, с которым это устройство сопрягалось: подключение отменено. ",
+                       "«\(tv)» показав не той ключ, з яким цей пристрій сполучався: підключення скасовано. ",
+                       "\(tv) showed another key than the one this device paired with: not connected. ") + forget
+        }
+        if why.contains("offers no encryption") {
+            let ru: String = "«\(tv)» был сопряжён, а теперь не предлагает шифрования: подключение отменено "
+                + "(это может быть другое устройство под его именем или старый Luch). "
+            let uk: String = "«\(tv)» був сполучений, а тепер не пропонує шифрування: підключення скасовано "
+                + "(це може бути інший пристрій під його іменем або старий Luch). "
+            let en: String = "\(tv) was paired but now offers no encryption: not connected (another device under "
+                + "its name, or an older Luch). "
+            return say(ru, uk, en) + forget
+        }
+        if why.contains("without pairing") {
+            return say("«\(tv)» пустил это устройство без сопряжения: ему нельзя доверять, ничего не отправлено.",
+                       "«\(tv)» впустив цей пристрій без сполучення: йому не можна довіряти, нічого не надіслано.",
+                       "\(tv) let this device in without pairing: not trusted, nothing sent.")
+        }
+        return say("«\(tv)» не принят: \(why)", "«\(tv)» не прийнято: \(why)", "\(tv) refused: \(why)")
+    }
+
+    /// Ukrainian or Russian, whichever comes first among the languages, as `tr` chooses between them; English when
+    /// neither is there.
+    static func language(_ preferred: [String]) -> String {
+        guard let own = preferred.first(where: { $0.hasPrefix("uk") || $0.hasPrefix("ru") }) else { return "en" }
+        return own.hasPrefix("uk") ? "uk" : "ru"
+    }
+
+    /// The refusal's language.
+    static var phoneLanguage: String {
+        language(Locale.preferredLanguages)
     }
 
     /// Settings → Forget TVs in the app, carried over the line (BroadcastLink `forget`): the extension's pin of one
@@ -402,22 +444,28 @@ public final class ScreenSender: @unchecked Sendable {
     /// A pairing that did not end paired (Pairing.explain's words, in English, turned into the person's).
     static func words(pairing reason: String, tv: String) -> String {
         if reason.contains("wrong code") || reason.contains("code check") || reason.contains("digits") {
-            return "Неверный код. Начните трансляцию снова: «\(tv)» покажет новый код."
+            return Self.tr("Неверный код. Начните трансляцию снова: «\(tv)» покажет новый код.",
+                           uk: "Неправильний код. Почніть трансляцію знову: «\(tv)» покаже новий код.")
         }
         if reason.contains("refused the connection") {
-            return "На «\(tv)» отказали в подключении"
+            return Self.tr("На «\(tv)» отказали в подключении", uk: "На «\(tv)» відмовили в підключенні")
         }
         if reason.contains("ignores this computer") || reason.contains("refused too often") {
-            return "«\(tv)» временно не принимает это устройство после отказов. Его можно разблокировать в настройках "
-                + "Luch на телевизоре. (\(reason))"
+            let ru: String = "«\(tv)» временно не принимает это устройство после отказов. Его можно разблокировать "
+                + "в настройках Luch на телевизоре. (\(reason))"
+            let uk: String = "«\(tv)» тимчасово не приймає цей пристрій після відмов. Його можна розблокувати "
+                + "в налаштуваннях Luch на телевізорі. (\(reason))"
+            return Self.tr(ru, uk: uk)
         }
         if reason.contains("in time") || reason.contains("timeout") {
-            return "На «\(tv)» никто не ответил вовремя. Начните трансляцию снова."
+            return Self.tr("На «\(tv)» никто не ответил вовремя. Начните трансляцию снова.",
+                           uk: "На «\(tv)» ніхто не відповів вчасно. Почніть трансляцію знову.")
         }
         if reason.contains("closed on") {
-            return "Запрос закрыли на «\(tv)»"
+            return Self.tr("Запрос закрыли на «\(tv)»", uk: "Запит закрили на «\(tv)»")
         }
-        return "Сопряжение с «\(tv)» не получилось: \(reason)"
+        return Self.tr("Сопряжение с «\(tv)» не получилось: \(reason)",
+                       uk: "Не вдалося сполучитися з «\(tv)»: \(reason)")
     }
 
     /// The welcome as plain JSON, for the codec choice.

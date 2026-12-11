@@ -73,7 +73,7 @@ struct AlbumGrid: View {
     private var countLine: String {
         let photos = fetch.countOfAssets(with: .image)
         let videos = fetch.countOfAssets(with: .video)
-        return "\(photos) фото, \(videos) видео"
+        return tr("\(photos) фото, \(videos) видео", uk: "\(photos) фото, \(videos) відео")
     }
 
     private func cell(_ a: PHAsset, index: Int, side: CGFloat, pixels: CGSize) -> some View {
@@ -100,7 +100,8 @@ struct AlbumGrid: View {
         }
         .buttonStyle(.plain)
         .onAppear { Thumbs.shared.around(index, of: fetch, size: pixels) }
-        .accessibilityLabel(a.mediaType == .video ? "Видео, \(Self.duration(a.duration))" : "Фото")
+        .accessibilityLabel(a.mediaType == .video
+            ? tr("Видео, \(Self.duration(a.duration))", uk: "Відео, \(Self.duration(a.duration))") : "Фото")
         .accessibilityAddTraits(selection.contains(a.localIdentifier) ? .isSelected : [])
     }
 
@@ -146,11 +147,11 @@ struct AlbumGrid: View {
         HStack(spacing: 12) {
             Image(systemName: "photo.badge.checkmark")
                 .foregroundStyle(LuchStyle.accent)
-            Text("Luch видит только выбранные вами фото и видео")
+            Text(tr("Luch видит только выбранные вами фото и видео", uk: "Luch бачить лише вибрані вами фото та відео"))
                 .font(.footnote)
                 .foregroundStyle(LuchStyle.secondaryText)
             Spacer(minLength: 0)
-            Button("Изменить") { library.manageLimitedSelection() }
+            Button(tr("Изменить", uk: "Змінити")) { library.manageLimitedSelection() }
                 .font(.footnote.weight(.semibold))
         }
         .padding(12)
@@ -166,7 +167,7 @@ struct AlbumGrid: View {
             TVMenu(tvs: tvs)
         }
         ToolbarItem(placement: .topBarTrailing) {
-            Button(selecting ? "Готово" : "Выбрать") {
+            Button(selecting ? "Готово" : tr("Выбрать", uk: "Вибрати")) {
                 selecting.toggle()
                 if !selecting { selection.clear() }
             }
@@ -177,7 +178,9 @@ struct AlbumGrid: View {
     private var bottomBar: some View {
         if selecting {
             HStack {
-                Text(selection.isEmpty ? "Выберите фото и видео" : "Выбрано: \(selection.count)")
+                Text(selection.isEmpty
+                    ? tr("Выберите фото и видео", uk: "Виберіть фото та відео")
+                    : tr("Выбрано: \(selection.count)", uk: "Вибрано: \(selection.count)"))
                     .font(.subheadline)
                     .foregroundStyle(LuchStyle.secondaryText)
                 Spacer()
@@ -192,7 +195,7 @@ struct AlbumGrid: View {
                         selection.clear()
                     }
                 } label: {
-                    Label("Показать на ТВ", systemImage: "tv")
+                    Label(tr("Показать на ТВ", uk: "Показати на ТБ"), systemImage: "tv")
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(selection.isEmpty)
@@ -228,7 +231,9 @@ struct NowOnTVBar: View {
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(remote.show.step?.video == true ? "Видео на телевизоре" : "Фото на телевизоре")
+                Text(remote.show.step?.video == true
+                    ? tr("Видео на телевизоре", uk: "Відео на телевізорі")
+                    : tr("Фото на телевизоре", uk: "Фото на телевізорі"))
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(LuchStyle.primaryText)
                 Text(remote.tvs.chosen?.name ?? "")
@@ -240,13 +245,13 @@ struct NowOnTVBar: View {
                 Button { remote.command(MediaCommand.toggle()) } label: {
                     Image(systemName: remote.show.clock?.playing == true ? "pause.fill" : "play.fill")
                 }
-                .accessibilityLabel(remote.show.clock?.playing == true ? "Пауза" : "Воспроизвести")
+                .accessibilityLabel(remote.show.clock?.playing == true ? "Пауза" : tr("Воспроизвести", uk: "Відтворити"))
             } else {
                 Button { remote.next() } label: { Image(systemName: "forward.fill") }
-                    .accessibilityLabel("Следующее")
+                    .accessibilityLabel(tr("Следующее", uk: "Наступне"))
             }
             Button { remote.stop() } label: { Image(systemName: "xmark") }
-                .accessibilityLabel("Остановить показ")
+                .accessibilityLabel(tr("Остановить показ", uk: "Зупинити показ"))
         }
         .font(.title3)
         .foregroundStyle(LuchStyle.primaryText)
