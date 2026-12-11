@@ -28,6 +28,7 @@ final class AirPlayCryptoTests: XCTestCase {
         XCTAssertEqual(AirPlayCodes.clean(" 12 34\n"), "1234")
         XCTAssertEqual(AirPlayCodes.clean("123-456"), "123456")
         XCTAssertEqual(AirPlayCodes.clean("1234 5678"), "12345678")
+        XCTAssertEqual(AirPlayCodes.clean("12\r\n34"), "1234")
         for bad in ["", " ", "123", "123456789", "12a4", "12.34", "１２３４"] {
             XCTAssertNil(AirPlayCodes.clean(bad), bad)
         }

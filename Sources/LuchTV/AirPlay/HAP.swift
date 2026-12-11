@@ -24,8 +24,9 @@ public enum AirPlayCodes {
 
     /// Its digits alone (spaces and dashes typed between them dropped), or nil when it cannot be the TV's code.
     public static func clean(_ typed: String) -> String? {
-        let d = typed.filter { !" -\t\n\r".contains($0) }
-        return digits.contains(d.count) && d.unicodeScalars.allSatisfy({ ("0"..."9").contains($0) }) ? d : nil
+        // By scalars: a pasted CR LF is one Character, and is dropped as luchd drops it.
+        let d = String(String.UnicodeScalarView(typed.unicodeScalars.filter { !" -\t\n\r".unicodeScalars.contains($0) }))
+        return digits.contains(d.unicodeScalars.count) && d.unicodeScalars.allSatisfy({ ("0"..."9").contains($0) }) ? d : nil
     }
 
     /// How many digits the code is likely to have, for the field's hint only (never a limit: nothing in the protocol
