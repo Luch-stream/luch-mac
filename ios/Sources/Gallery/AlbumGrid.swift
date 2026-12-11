@@ -147,7 +147,7 @@ struct AlbumGrid: View {
         HStack(spacing: 12) {
             Image(systemName: "photo.badge.checkmark")
                 .foregroundStyle(LuchStyle.accent)
-            Text(tr("Luch видит только выбранные вами фото и видео", uk: "Luch бачить лише вибрані вами фото та відео"))
+            Text(tr("Луч видит только выбранные вами фото и видео", uk: "Luch бачить лише вибрані вами фото та відео"))
                 .font(.footnote)
                 .foregroundStyle(LuchStyle.secondaryText)
             Spacer(minLength: 0)

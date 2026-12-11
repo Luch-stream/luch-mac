@@ -392,7 +392,7 @@ public final class ScreenSender: @unchecked Sendable {
         func say(_ ru: String, _ uk: String, _ en: String) -> String {
             language == "uk" ? uk : language == "ru" ? ru : en
         }
-        let forgetRU: String = "Если Luch на телевизоре переустановили или сбросили, в приложении Luch откройте "
+        let forgetRU: String = "Если Луч на телевизоре переустановили или сбросили, в приложении Луч откройте "
             + "«Настройки» → «Забыть телевизоры» и начните трансляцию снова: «\(tv)» покажет новый код."
         let forgetUK: String = "Якщо Luch на телевізорі перевстановили або скинули, у застосунку Luch відкрийте "
             + "«Налаштування» → «Забути телевізори» і почніть трансляцію знову: «\(tv)» покаже новий код."
@@ -406,7 +406,7 @@ public final class ScreenSender: @unchecked Sendable {
         }
         if why.contains("offers no encryption") {
             let ru: String = "«\(tv)» был сопряжён, а теперь не предлагает шифрования: подключение отменено "
-                + "(это может быть другое устройство под его именем или старый Luch). "
+                + "(это может быть другое устройство под его именем или старый Луч). "
             let uk: String = "«\(tv)» був сполучений, а тепер не пропонує шифрування: підключення скасовано "
                 + "(це може бути інший пристрій під його іменем або старий Luch). "
             let en: String = "\(tv) was paired but now offers no encryption: not connected (another device under "
@@ -452,7 +452,7 @@ public final class ScreenSender: @unchecked Sendable {
         }
         if reason.contains("ignores this computer") || reason.contains("refused too often") {
             let ru: String = "«\(tv)» временно не принимает это устройство после отказов. Его можно разблокировать "
-                + "в настройках Luch на телевизоре. (\(reason))"
+                + "в настройках Луча на телевизоре. (\(reason))"
             let uk: String = "«\(tv)» тимчасово не приймає цей пристрій після відмов. Його можна розблокувати "
                 + "в налаштуваннях Luch на телевізорі. (\(reason))"
             return Self.tr(ru, uk: uk)
