@@ -447,6 +447,9 @@ public final class TVs {
     /// Plays `m` on `d` for `row` and keeps the session; tells its states.
     private func start(row: String, device d: Device, _ m: Media, kind: String, files server: FileServer,
                        wake: (() throws -> Void)?) throws -> String {
+        // Which way, to what, with what, as every sender logs it (no names, no links): a black screen on the TV is
+        // otherwise a silent log.
+        log("show: \(kind) x\(max(m.photos.count, 1)) to \(d.kind.rawValue) (\(d.model)), \(m.fmp4 ? "converted" : "as it is")")
         let s = try play(d, m, wake: wake) { [weak self] s, v in
             guard let self else { return }
             // A session something newer replaced on this TV is no longer news, and its files stay for the new one.
