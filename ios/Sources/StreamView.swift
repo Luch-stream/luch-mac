@@ -50,7 +50,7 @@ struct StreamView: View {
                                 viewer.controlOn.toggle()
                             }
                             .accessibilityLabel(viewer.controlOn
-                                ? tr("Перестать управлять", uk: "Припинити керувати")
+                                ? tr("Перестать управлять", uk: "Припинити керування")
                                 : tr("Управлять отправителем", uk: "Керувати відправником"))
                         }
 

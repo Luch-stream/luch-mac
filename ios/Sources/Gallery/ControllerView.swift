@@ -281,7 +281,7 @@ struct ControllerView: View {
             }
             Picker(tr("Субтитры", uk: "Субтитри"), selection: Binding(get: { remote.show.selected?.sub ?? "" },
                                                   set: { remote.command(MediaCommand.subtitles($0.isEmpty ? nil : $0)) })) {
-                Text(tr("Выключены", uk: "Вимкнені")).tag("")
+                Text(tr("Выключены", uk: "Вимкнено")).tag("")
                 ForEach(subs, id: \.id) { t in Text(Self.label(t)).tag(t.id ?? "") }
             }
         } label: {

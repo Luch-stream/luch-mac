@@ -289,6 +289,16 @@ final class ScreenSendTests: XCTestCase {
         XCTAssertFalse(ScreenSender.readsUkrainian([]))
     }
 
+    /// A refusal's words: Ukrainian or Russian wherever it stands among the languages, else English.
+    func testTheRefusalsLanguageTreatsBothAlike() {
+        XCTAssertEqual(ScreenSender.language(["en-GB", "uk-UA"]), "uk")
+        XCTAssertEqual(ScreenSender.language(["en-GB", "ru-RU"]), "ru")
+        XCTAssertEqual(ScreenSender.language(["ru-UA", "uk-UA"]), "ru")
+        XCTAssertEqual(ScreenSender.language(["uk-UA", "ru-UA"]), "uk")
+        XCTAssertEqual(ScreenSender.language(["en-US"]), "en")
+        XCTAssertEqual(ScreenSender.language([]), "en")
+    }
+
     /// Settings → Forget TVs reaches the extension's own pins: one, or all of them.
     func testForgetDropsTheExtensionsPins() throws {
         try Pins.pin("tv-1", fp: Array(repeating: 1, count: 32), name: "One", dir: dir)

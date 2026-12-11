@@ -210,7 +210,7 @@ struct HomeView: View {
     private var sendStatusRow: some View {
         statusCard(
             symbol: "rectangle.dashed.badge.record",
-            title: chosen == nil ? tr("Куда показывать", uk: "Куди показувати") : tr("Показываем на", uk: "Показуємо на"),
+            title: chosen == nil ? tr("Куда показывать", uk: "Куди показувати") : tr("Показываем на", uk: "Показую на"),
             subtitle: chosen?.name ?? tr("Выберите приёмник ниже", uk: "Виберіть приймач нижче"),
             footnote: nil,
             chips: sendChips)

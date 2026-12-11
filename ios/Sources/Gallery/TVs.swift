@@ -108,7 +108,7 @@ final class TVs {
     private func startConfigServer() {
         if !configServer.start() {
             broadcastStatus = tr("Повтор экрана недоступен: порт \(BroadcastLink.port) занят другим приложением",
-                                 uk: "Повтор екрана недоступний: порт \(BroadcastLink.port) зайнятий іншим застосунком")
+                                 uk: "Дублювання екрана недоступне: порт \(BroadcastLink.port) зайнятий іншим застосунком")
             broadcastFailed = true
         }
     }
@@ -178,7 +178,7 @@ final class TVs {
             if !configServer.send(.code(code)) {
                 pairing?.step = "failed"
                 pairing?.reason = tr("Трансляция уже закончилась: код никуда не ушёл. Начните повтор экрана снова.",
-                                     uk: "Трансляція вже закінчилася: код нікуди не надіслано. Почніть повтор екрана знову.")
+                                     uk: "Трансляція вже закінчилася: код нікуди не надіслано. Почніть дублювання екрана знову.")
             }
             return
         }

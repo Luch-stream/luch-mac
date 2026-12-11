@@ -38,7 +38,7 @@ struct TVsView: View {
                         BroadcastStarter.present(target: SendTarget(id: r.id, name: r.name, host: r.address,
                                                                     port: r.port, model: r.model))
                     } label: {
-                        Label(tr("Повтор экрана", uk: "Повтор екрана"), systemImage: "rectangle.on.rectangle")
+                        Label(tr("Повтор экрана", uk: "Дублювання екрана"), systemImage: "rectangle.on.rectangle")
                     }
                     if remote.isShowing {
                         Button { remote.presented = true } label: {

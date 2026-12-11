@@ -378,7 +378,7 @@ public final class ScreenSender: @unchecked Sendable {
     public static let prefersUkrainian: Bool = readsUkrainian(Locale.preferredLanguages)
 
     static func readsUkrainian(_ preferred: [String]) -> Bool {
-        preferred.first { $0.hasPrefix("uk") || $0.hasPrefix("ru") }?.hasPrefix("uk") ?? false
+        language(preferred) == "uk"
     }
 
     /// The Russian words, or the Ukrainian ones (`prefersUkrainian`).
@@ -421,14 +421,16 @@ public final class ScreenSender: @unchecked Sendable {
         return say("«\(tv)» не принят: \(why)", "«\(tv)» не прийнято: \(why)", "\(tv) refused: \(why)")
     }
 
-    /// The refusal's language: Ukrainian or Russian as the phone has it, English for any other.
-    static var phoneLanguage: String {
-        prefersUkrainian ? "uk" : prefersRussian ? "ru" : "en"
+    /// Ukrainian or Russian, whichever comes first among the languages, as `tr` chooses between them; English when
+    /// neither is there.
+    static func language(_ preferred: [String]) -> String {
+        guard let own = preferred.first(where: { $0.hasPrefix("uk") || $0.hasPrefix("ru") }) else { return "en" }
+        return own.hasPrefix("uk") ? "uk" : "ru"
     }
 
-    /// The phone speaks Russian first: the extension's other words are Russian or Ukrainian only, as the app's.
-    static var prefersRussian: Bool {
-        Locale.preferredLanguages.first.map { $0.hasPrefix("ru") } ?? true
+    /// The refusal's language.
+    static var phoneLanguage: String {
+        language(Locale.preferredLanguages)
     }
 
     /// Settings → Forget TVs in the app, carried over the line (BroadcastLink `forget`): the extension's pin of one
