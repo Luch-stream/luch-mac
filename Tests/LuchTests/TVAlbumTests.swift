@@ -394,4 +394,14 @@ final class TVAlbumTests: XCTestCase {
         XCTAssertEqual(pickMedia(group([dlna, Entry(paired)]), id: dlna.id, forced: nil)?.kind, .airplay)
         XCTAssertEqual(pickMedia(group([dlna, Entry(old)]), id: dlna.id, forced: .airplay)?.kind, .airplay)
     }
+
+    /// A picture is named in the log by its place and the TV's model only; a refusal keeps the UPnP error and nothing
+    /// that may name an address (as luchd's and luch-win's dlna.rs).
+    func testAPictureIsLoggedByItsPlaceAndARefusalByItsUpnpErrorOnly() {
+        XCTAssertEqual(DLNA.label(1, of: 5, model: "50UK6550PLD"), "photo 2/5 on dlna (50UK6550PLD)")
+        XCTAssertEqual(DLNA.whyRefused("Play: UPnP error 701 (Transition not available)"),
+                       "Play: UPnP error 701 (Transition not available)")
+        XCTAssertEqual(DLNA.whyRefused("SetAVTransportURI: could not connect to http://192.0.2.7:1400/AVTransport"),
+                       "the TV did not answer")
+    }
 }

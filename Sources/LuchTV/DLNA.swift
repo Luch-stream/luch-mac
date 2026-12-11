@@ -135,6 +135,31 @@ public enum DLNA {
     /// Every how often a renderer showing pictures is asked whether it is still there and still ours.
     static let picturePoll = 2.0
 
+    /// How a picture is named in the log, as every sender names it: "photo 2/5 on dlna (model)"; never its name or link.
+    static func label(_ n: Int, of count: Int, model: String) -> String {
+        "photo \(n + 1)/\(count) on dlna (\(model))"
+    }
+
+    /// A refusal as the log keeps it: the TV's UPnP error, else only that it was not reached (a transport error may
+    /// name the TV's address or the link).
+    static func whyRefused(_ e: String) -> String {
+        e.contains("UPnP error") ? e : "the TV did not answer"
+    }
+
+    /// One picture, logged as the phone, luchd and luch-win log it: which picture, how it went, how long it took.
+    static func show(_ av: Soap, _ m: Media, in album: Album, model: String) throws {
+        let n = album.items.firstIndex { $0.url == m.url } ?? album.index
+        let what = label(n, of: album.count, model: model)
+        let t0 = now()
+        do {
+            try show(av, m)
+            log("\(what): \(m.mime.isEmpty ? "a picture" : m.mime), taken in \(Int((now() - t0) * 1000)) ms")
+        } catch let e as TVError {
+            log("\(what): refused, \(whyRefused(e.message))")
+            throw e
+        }
+    }
+
     /// One picture: its link, then Play. A TV that takes no new link while it shows one is stopped first.
     static func show(_ av: Soap, _ m: Media) throws {
         let set = { av.call("SetAVTransportURI", [("InstanceID", "0"), ("CurrentURI", m.url), ("CurrentURIMetaData", didl(m))]) }
@@ -156,7 +181,7 @@ public enum DLNA {
         let album = Album(m)
         try album.ready(album.index)
         _ = av.call("Stop", [("InstanceID", "0")])
-        try show(av, album.shown)
+        try show(av, album.shown, in: album, model: d.model)
         let s = TVSession(device: d, onState: onState)
         s.tell.asked()
         album.say(s.tell)
@@ -167,7 +192,7 @@ public enum DLNA {
             let tell = s.tell
             let why: String = {
                 while true {
-                    album.tick(tell: tell) { try show(av, $0) }
+                    album.tick(tell: tell) { try show(av, $0, in: album, model: d.model) }
                     let until = min(nextPoll, album.deadline ?? nextPoll)
                     if let (a, reply) = s.asks.take(until: until) {
                         switch a {
@@ -179,7 +204,7 @@ public enum DLNA {
                             return "sender"
                         case .cmd(let c):
                             tell.asked()
-                            reply.send(album.answer(c, tell: tell) { try show(av, $0) }
+                            reply.send(album.answer(c, tell: tell) { try show(av, $0, in: album, model: d.model) }
                                 ?? .failure(TVError("pictures turn with next, prev and photo_index")))
                         case .volume(let v):
                             reply.send(rc.map { player.volume($0, v) } ?? .failure(TVError("the TV keeps its volume to itself")))
