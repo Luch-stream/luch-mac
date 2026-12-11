@@ -204,11 +204,17 @@ enum HAP {
         let m3: [UInt8]
 
         init(m2: [UInt8], code: [UInt8]) throws {
+            try self.init(m2: m2, code: code, aPriv: random(32))
+        }
+
+        /// With our SRP private number given instead of drawn: for the tests' fixed transcript only (luch-parity's
+        /// spec/airplay_pairing.json, HAPTranscript in debug builds).
+        init(m2: [UInt8], code: [UInt8], aPriv: [UInt8]) throws {
             let items = try TLV8.read(m2)
             try expect(items, state: 2)
             guard let salt = TLV8.get(items, TLV8.salt) else { throw TVError("the device sent no salt") }
             guard let b = TLV8.get(items, TLV8.publicKey) else { throw TVError("the device sent no key") }
-            srp = try SRP.Client(SRP.group3072, user: user, password: code, salt: salt, bPub: b, aPriv: random(32))
+            srp = try SRP.Client(SRP.group3072, user: user, password: code, salt: salt, bPub: b, aPriv: aPriv)
             m3 = TLV8.write([(TLV8.state, [3]), (TLV8.publicKey, srp.aPub), (TLV8.proof, srp.m1)])
         }
 
@@ -257,11 +263,19 @@ enum HAP {
     // MARK: - pair-verify, our side
 
     struct Verify {
-        private let ours = Curve25519.KeyAgreement.PrivateKey()
+        private let ours: Curve25519.KeyAgreement.PrivateKey
         var m1: [UInt8] { TLV8.write([(TLV8.state, [1]), (TLV8.publicKey, publicKey)]) }
         private var publicKey: [UInt8] { Array(ours.publicKey.rawRepresentation) }
 
-        init() {}
+        init() { ours = Curve25519.KeyAgreement.PrivateKey() }
+
+        /// With our X25519 key given instead of made: for the tests' fixed transcript only (as `Setup`'s `aPriv`).
+        init(privateKey: [UInt8]) throws {
+            guard let k = try? Curve25519.KeyAgreement.PrivateKey(rawRepresentation: privateKey) else {
+                throw TVError("not an X25519 key")
+            }
+            ours = k
+        }
 
         /// From M2 (the device's key and its signed identity): our M3 and the session's secret.
         func m3(_ m2: [UInt8], pairing p: Pairing) throws -> (m3: [UInt8], secret: [UInt8]) {
