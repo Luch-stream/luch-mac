@@ -228,8 +228,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
             let ourName = SCDynamicStoreCopyComputerName(nil, nil) as String? ?? "Mac"
             let t = AirPlayTarget(d, info: info, senderID: senderID, ourName: ourName)
             return try airPlayLink(t, id: d.id, pairings: AirPlayPairings()) { password in
-                Thread.isMainThread ? AirPlayCode.ask(d.name, password: password)
-                    : DispatchQueue.main.sync { AirPlayCode.ask(d.name, password: password) }
+                Thread.isMainThread ? AirPlayCode.ask(d.name, password: password, hint: AirPlayCodes.hint(info))
+                    : DispatchQueue.main.sync {
+                        AirPlayCode.ask(d.name, password: password, hint: AirPlayCodes.hint(info))
+                    }
             }
         }
         startLocalServer()

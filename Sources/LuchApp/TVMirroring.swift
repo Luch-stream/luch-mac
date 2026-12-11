@@ -232,7 +232,9 @@ final class TVMirroring: @unchecked Sendable {
             DispatchQueue.main.async {
                 step(password ? "Type the AirPlay password of \(device.name)" : "Type the code \(device.name) shows")
             }
-            return DispatchQueue.main.sync { AirPlayCode.ask(device.name, password: password) }
+            return DispatchQueue.main.sync {
+                AirPlayCode.ask(device.name, password: password, hint: AirPlayCodes.hint(info))
+            }
         }
         if soundOnly { return try AirPlaySpeaker.start(link) }
         let hevc = airPlayHEVC && want.codecs.contains(MirrorCodec.hevc)
@@ -549,23 +551,30 @@ enum MicePIN {
     }
 }
 
-/// The window for the code an AirPlay TV shows (4 digits) or its AirPlay password. The pairing made with it is kept,
-/// so it is asked once per TV.
+/// The window for the code an AirPlay TV shows or its AirPlay password. The code is as long as the TV makes it (4 to 8
+/// digits: AirPlayCodes), its likely length (an Apple TV's or an LG's 4) only a hint; it goes on Pair or Return only,
+/// never by itself at some length (a TV locks out after wrong tries). The pairing made with it is kept, so it is asked
+/// once per TV.
 enum AirPlayCode {
     static func words(_ name: String, password: Bool) -> String {
         password ? "\(name) asks for its AirPlay password (set in its AirPlay settings)."
-            : "Type the code \(name) shows on its screen. Luch remembers this pairing."
+            : "Type the code on the TV: \(name) shows it now. Luch remembers this pairing."
     }
 
-    /// Asks on the main thread, as a modal window; what was typed, or nil when cancelled.
-    static func ask(_ name: String, password: Bool) -> String? {
+    /// The field's hint: "4 digits" where the TV is known to show 4, else "Code from the TV".
+    static func placeholder(hint: Int?) -> String {
+        hint.map { "\($0) digits" } ?? "Code from the TV"
+    }
+
+    /// Asks on the main thread, as a modal window; the code's digits or the password as typed, or nil when cancelled.
+    static func ask(_ name: String, password: Bool, hint: Int? = nil) -> String? {
         let alert = NSAlert()
         alert.messageText = password ? "AirPlay password for \(name)" : "Pair with \(name)"
         alert.informativeText = words(name, password: password)
         let field: NSTextField = password ? NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
             : NSTextField(frame: NSRect(x: 0, y: 0, width: 220, height: 30))
         if !password {
-            field.placeholderString = "1234"
+            field.placeholderString = placeholder(hint: hint)
             field.font = .monospacedDigitSystemFont(ofSize: 20, weight: .regular)
             field.alignment = .center
         }
@@ -575,8 +584,15 @@ enum AirPlayCode {
         alert.window.initialFirstResponder = field
         NSApp.activate(ignoringOtherApps: true)
         while alert.runModal() == .alertFirstButtonReturn {
-            let typed = field.stringValue.trimmingCharacters(in: .whitespaces)
-            if !typed.isEmpty { return typed }
+            if password {
+                let typed = field.stringValue.trimmingCharacters(in: .whitespaces)
+                if !typed.isEmpty { return typed }
+            } else if let code = AirPlayCodes.clean(field.stringValue) {
+                return code
+            } else {
+                // Too short, too long or not digits: asked again, the TV's code still waiting.
+                alert.informativeText = words(name, password: false) + " The code is its digits alone."
+            }
         }
         return nil
     }

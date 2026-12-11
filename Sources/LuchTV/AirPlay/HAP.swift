@@ -16,6 +16,35 @@ import CryptoKit
 import Foundation
 import Security
 
+/// The code an AirPlay TV shows after `/pair-pin-start`, as the person types it. As long as the TV makes it: 4 digits on
+/// an Apple TV and on LG, Samsung and Roku TVs (GlitchTip 196 was an LG webOS TV), so a few more are let through and
+/// the TV judges them (a wrong code is its "the code or password is wrong"). A password is no code: taken as typed.
+public enum AirPlayCodes {
+    public static let digits = 4...8
+
+    /// Its digits alone (spaces and dashes typed between them dropped), or nil when it cannot be the TV's code.
+    public static func clean(_ typed: String) -> String? {
+        let d = typed.filter { !" -\t\n\r".contains($0) }
+        return digits.contains(d.count) && d.unicodeScalars.allSatisfy({ ("0"..."9").contains($0) }) ? d : nil
+    }
+
+    /// How many digits the code is likely to have, for the field's hint only (never a limit: nothing in the protocol
+    /// says it, the code is SRP's password): 4 for an Apple TV (`model` AppleTV...) and for the AirPlay 2 TVs of other
+    /// makers (their SDK's feature bits, or a `manufacturer` of LG, Samsung, Sony, Vizio, Roku); nil when not known.
+    public static func hint(model: String, manufacturer: String, thirdPartyTV: Bool) -> Int? {
+        let maker = manufacturer.trimmingCharacters(in: .whitespaces).lowercased()
+        let tvMaker = ["lg", "samsung", "sony", "vizio", "roku"].contains {
+            maker == $0 || maker.hasPrefix($0 + " ") || maker.hasPrefix($0 + ",")
+        }
+        return model.hasPrefix("AppleTV") || thirdPartyTV || tvMaker ? 4 : nil
+    }
+
+    /// The hint for a device as announced.
+    public static func hint(_ info: AirPlayInfo) -> Int? {
+        hint(model: info.model, manufacturer: "", thirdPartyTV: AirPlayDNS.thirdParty(info.features))
+    }
+}
+
 enum HAP {
     static let user = "Pair-Setup"
     static let transientCode = Array("3939".utf8)

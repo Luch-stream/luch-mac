@@ -21,6 +21,29 @@ func apHex(_ s: String) -> [UInt8] {
 final class AirPlayCryptoTests: XCTestCase {
     func n(_ s: String) -> BigUInt { BigUInt(hex: s)! }
 
+    /// The code an AirPlay TV shows is as long as the TV makes it: 4 digits on an LG (GlitchTip 196) or an Apple TV,
+    /// 6 or 8 on others; spaces and dashes typed between them go; letters, fewer than 4 or more than 8 do not.
+    func testAnAirPlayCodeIsFourToEightDigits() {
+        XCTAssertEqual(AirPlayCodes.clean("1234"), "1234")
+        XCTAssertEqual(AirPlayCodes.clean(" 12 34\n"), "1234")
+        XCTAssertEqual(AirPlayCodes.clean("123-456"), "123456")
+        XCTAssertEqual(AirPlayCodes.clean("1234 5678"), "12345678")
+        for bad in ["", " ", "123", "123456789", "12a4", "12.34", "１２３４"] {
+            XCTAssertNil(AirPlayCodes.clean(bad), bad)
+        }
+    }
+
+    /// The hint says 4 digits where the TV is known to show 4, and nothing else.
+    func testTheCodeHintIsFourDigitsOnTVsKnownToShowFour() {
+        XCTAssertEqual(AirPlayCodes.hint(model: "AppleTV11,1", manufacturer: "Apple Inc.", thirdPartyTV: false), 4)
+        XCTAssertEqual(AirPlayCodes.hint(model: "OLED55C1", manufacturer: "", thirdPartyTV: true), 4)
+        XCTAssertEqual(AirPlayCodes.hint(model: "", manufacturer: "LG Electronics", thirdPartyTV: false), 4)
+        XCTAssertEqual(AirPlayCodes.hint(model: "", manufacturer: "Roku", thirdPartyTV: false), 4)
+        XCTAssertNil(AirPlayCodes.hint(model: "Mac16,10", manufacturer: "Apple Inc.", thirdPartyTV: false))
+        XCTAssertNil(AirPlayCodes.hint(model: "", manufacturer: "Lgx", thirdPartyTV: false))
+        XCTAssertNil(AirPlayCodes.hint(model: "", manufacturer: "", thirdPartyTV: false))
+    }
+
     func testBigIntegersAddMultiplyAndReduce() {
         let a = n("FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF")
         XCTAssertEqual((a + BigUInt(1)).bytes, [1] + [UInt8](repeating: 0, count: 16))
