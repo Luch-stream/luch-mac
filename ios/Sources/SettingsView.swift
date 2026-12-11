@@ -40,7 +40,7 @@ struct SettingsView: View {
                     .padding(20)
                 }
             }
-            .navigationTitle("Настройки")
+            .navigationTitle(tr("Настройки", uk: "Налаштування"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(LuchStyle.background, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
@@ -61,7 +61,7 @@ struct SettingsView: View {
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(LuchStyle.secondaryText)
 
-            Picker("Видео", selection: $video) {
+            Picker(tr("Видео", uk: "Відео"), selection: $video) {
                 ForEach(VideoPreference.available) { choice in
                     Text(choice.title).tag(choice)
                 }
@@ -77,7 +77,8 @@ struct SettingsView: View {
             .pickerStyle(.segmented)
             .onChange(of: audio) { _, new in CodecSettings.audio = new }
 
-            Text("Auto — порядок, который даёт железо. Выбор уходит приёмнику в welcome и меняет предпочтение отправителя.")
+            Text(tr("Auto — порядок, который даёт железо. Выбор уходит приёмнику в welcome и меняет предпочтение отправителя.",
+                    uk: "Auto — порядок, який задає залізо пристрою. Вибір передається приймачу у welcome і змінює пріоритет відправника."))
                 .font(.caption)
                 .foregroundStyle(LuchStyle.secondaryText)
         }
@@ -87,11 +88,13 @@ struct SettingsView: View {
 
     private var galleryCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Toggle("Видео на ТВ, когда Luch в фоне", isOn: $keepsVideo)
+            Toggle(tr("Видео на ТВ, когда Luch в фоне", uk: "Відео на ТБ, коли Luch у фоні"), isOn: $keepsVideo)
                 .onChange(of: keepsVideo) { _, new in BackgroundKeeper.keepsVideo = new }
                 .font(.subheadline)
-            Text("Телевизор берёт видео с телефона всё время, пока его показывает. Чтобы iOS не остановила Luch, когда вы "
-                 + "переключаетесь на другое приложение или блокируете экран, Luch держит беззвучный звуковой сеанс.")
+            Text(tr("Телевизор берёт видео с телефона всё время, пока его показывает. Чтобы iOS не остановила Luch, когда вы "
+                    + "переключаетесь на другое приложение или блокируете экран, Luch держит беззвучный звуковой сеанс.",
+                    uk: "Телевізор бере відео з телефона весь час, поки його показує. Щоб iOS не зупинила Luch, коли ви "
+                    + "переходите в інший застосунок або блокуєте екран, Luch тримає беззвучний аудіосеанс."))
                 .font(.caption)
                 .foregroundStyle(LuchStyle.secondaryText)
         }
@@ -106,21 +109,26 @@ struct SettingsView: View {
             Button(role: .destructive) {
                 confirmForget = true
             } label: {
-                Label("Забыть телевизоры", systemImage: "lock.open")
+                Label(tr("Забыть телевизоры", uk: "Забути телевізори"), systemImage: "lock.open")
             }
             .font(.subheadline)
-            .confirmationDialog("Забыть все сопряжённые телевизоры?", isPresented: $confirmForget,
+            .confirmationDialog(tr("Забыть все сопряжённые телевизоры?", uk: "Забути всі сполучені телевізори?"),
+                                isPresented: $confirmForget,
                                 titleVisibility: .visible) {
-                Button("Забыть", role: .destructive) {
+                Button(tr("Забыть", uk: "Забути"), role: .destructive) {
                     tvs?.forgetPairings()
                     forgot = true
                 }
             }
             Text(forgot
-                ? "Забыто. Телевизор покажет новый код при следующем показе; повтор экрана забудет свои сопряжения, "
-                    + "когда начнётся."
-                : "Нужно, если Luch на телевизоре переустановили или сбросили и телефон больше к нему не подключается. "
-                    + "Каждый телевизор попросит код снова.")
+                ? tr("Забыто. Телевизор покажет новый код при следующем показе; повтор экрана забудет свои сопряжения, "
+                        + "когда начнётся.",
+                     uk: "Забуто. Під час наступного показу телевізор покаже новий код; повтор екрана забуде свої "
+                        + "сполучення, коли почнеться.")
+                : tr("Нужно, если Luch на телевизоре переустановили или сбросили и телефон больше к нему не подключается. "
+                        + "Каждый телевизор попросит код снова.",
+                     uk: "Потрібно, якщо Luch на телевізорі перевстановили або скинули і телефон більше не підключається "
+                        + "до нього. Кожен телевізор знову попросить код."))
                 .font(.caption)
                 .foregroundStyle(LuchStyle.secondaryText)
         }
@@ -131,11 +139,11 @@ struct SettingsView: View {
 
     private var infoCard: some View {
         VStack(spacing: 0) {
-            row("Устройство", value: UIDevice.current.name)
+            row(tr("Устройство", uk: "Пристрій"), value: UIDevice.current.name)
             Rectangle()
                 .fill(LuchStyle.separator)
                 .frame(height: 0.5)
-            row("Версия", value: version)
+            row(tr("Версия", uk: "Версія"), value: version)
         }
         .padding(.horizontal, 16)
         .glassSurface(cornerRadius: 20)
@@ -143,13 +151,14 @@ struct SettingsView: View {
 
     private var hintCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Как начать")
+            Text(tr("Как начать", uk: "Як почати"))
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(LuchStyle.secondaryText)
-            Text(
+            Text(tr(
                 "Откройте Luch на компьютере и выберите это устройство — картинка появится здесь. "
-                    + "Компьютер и приёмник должны быть в одной сети."
-            )
+                    + "Компьютер и приёмник должны быть в одной сети.",
+                uk: "Відкрийте Luch на комп’ютері та виберіть цей пристрій — картинка з’явиться тут. "
+                    + "Комп’ютер і приймач мають бути в одній мережі."))
             .font(.footnote)
             .foregroundStyle(LuchStyle.secondaryText)
             .fixedSize(horizontal: false, vertical: true)

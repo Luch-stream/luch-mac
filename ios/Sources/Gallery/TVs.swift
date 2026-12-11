@@ -69,7 +69,7 @@ final class TVs {
             self?.broadcastFailed = false
         }
         configServer.onEnded = { [weak self] words in
-            self?.broadcastStatus = words ?? "Трансляция остановлена"
+            self?.broadcastStatus = words ?? tr("Трансляция остановлена", uk: "Трансляцію зупинено")
             self?.broadcastFailed = words != nil
         }
         configServer.forgetAll = Self.forgetBroadcastPins
@@ -107,7 +107,8 @@ final class TVs {
 
     private func startConfigServer() {
         if !configServer.start() {
-            broadcastStatus = "Повтор экрана недоступен: порт \(BroadcastLink.port) занят другим приложением"
+            broadcastStatus = tr("Повтор экрана недоступен: порт \(BroadcastLink.port) занят другим приложением",
+                                 uk: "Повтор екрана недоступний: порт \(BroadcastLink.port) зайнятий іншим застосунком")
             broadcastFailed = true
         }
     }
@@ -153,7 +154,7 @@ final class TVs {
     /// The cast channel to the chosen TV, opened now when there is none (or the old one closed).
     func connect() async throws -> CastSession {
         if let session, !session.isOver, await session.isOpen { return session }
-        guard let r = chosen else { throw CastError.bad("Выберите телевизор") }
+        guard let r = chosen else { throw CastError.bad(tr("Выберите телевизор", uk: "Виберіть телевізор")) }
         connecting = true
         defer { connecting = false }
         do {
@@ -176,7 +177,8 @@ final class TVs {
             // line: the broadcast is over, and the code would go nowhere.
             if !configServer.send(.code(code)) {
                 pairing?.step = "failed"
-                pairing?.reason = "Трансляция уже закончилась: код никуда не ушёл. Начните повтор экрана снова."
+                pairing?.reason = tr("Трансляция уже закончилась: код никуда не ушёл. Начните повтор экрана снова.",
+                                     uk: "Трансляція вже закінчилася: код нікуди не надіслано. Почніть повтор екрана знову.")
             }
             return
         }

@@ -28,7 +28,7 @@ public enum Badge: String, CaseIterable, Sendable {
 }
 
 public enum Lang: String, Sendable {
-    case en, ru
+    case en, ru, uk
 }
 
 /// One way to a TV as an "Other ways…" item shows it.
@@ -49,7 +49,14 @@ public enum Ways {
         struct Text: Decodable, Sendable {
             let en: String
             let ru: String
-            func `in`(_ lang: Lang) -> String { lang == .ru ? ru : en }
+            let uk: String
+            func `in`(_ lang: Lang) -> String {
+                switch lang {
+                case .en: return en
+                case .ru: return ru
+                case .uk: return uk
+                }
+            }
         }
         struct WayEntry: Decodable, Sendable {
             let name: Text

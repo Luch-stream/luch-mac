@@ -34,7 +34,7 @@ struct HomeView: View {
             if receiveOnly {
                 NavigationStack {
                     receiveScreen
-                        .navigationTitle("Приём")
+                        .navigationTitle(tr("Приём", uk: "Приймання"))
                         .navigationBarTitleDisplayMode(sideBySide ? .inline : .large)
                 }
             } else if wideLayout {
@@ -80,7 +80,7 @@ struct HomeView: View {
                     .navigationBarTitleDisplayMode(.large)
                     .toolbar { settingsItem }
             }
-            .tabItem { Label("Принимать", systemImage: "wifi") }
+            .tabItem { Label(tr("Принимать", uk: "Приймати"), systemImage: "wifi") }
             .tag(0)
 
             NavigationStack {
@@ -89,7 +89,7 @@ struct HomeView: View {
                     .navigationBarTitleDisplayMode(.large)
                     .toolbar { settingsItem }
             }
-            .tabItem { Label("Отправлять", systemImage: "rectangle.dashed.badge.record") }
+            .tabItem { Label(tr("Отправлять", uk: "Надсилати"), systemImage: "rectangle.dashed.badge.record") }
             .tag(1)
         }
     }
@@ -97,19 +97,19 @@ struct HomeView: View {
     private var splitHome: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             List {
-                modeRow(0, "Принимать", "wifi")
-                modeRow(1, "Отправлять", "rectangle.dashed.badge.record")
+                modeRow(0, tr("Принимать", uk: "Приймати"), "wifi")
+                modeRow(1, tr("Отправлять", uk: "Надсилати"), "rectangle.dashed.badge.record")
             }
             .navigationTitle("Luch")
             .toolbar { settingsItem }
         } detail: {
             if pageIndex == 0 {
                 receiveScreen
-                    .navigationTitle("Отправители рядом")
+                    .navigationTitle(tr("Отправители рядом", uk: "Відправники поруч"))
                     .navigationBarTitleDisplayMode(.inline)
             } else {
                 sendScreen
-                    .navigationTitle("Приёмники рядом")
+                    .navigationTitle(tr("Приёмники рядом", uk: "Приймачі поруч"))
                     .navigationBarTitleDisplayMode(.inline)
             }
         }
@@ -201,8 +201,8 @@ struct HomeView: View {
     private var receiveStatus: some View {
         statusCard(
             symbol: "wifi",
-            title: "Готов принимать",
-            subtitle: "Телефон виден в сети как «\(deviceName)»",
+            title: tr("Готов принимать", uk: "Готовий приймати"),
+            subtitle: tr("Телефон виден в сети как «\(deviceName)»", uk: "Телефон видно в мережі як «\(deviceName)»"),
             footnote: nil,
             chips: receiveChips)
     }
@@ -210,8 +210,8 @@ struct HomeView: View {
     private var sendStatusRow: some View {
         statusCard(
             symbol: "rectangle.dashed.badge.record",
-            title: chosen == nil ? "Куда показывать" : "Показываем на",
-            subtitle: chosen?.name ?? "Выберите приёмник ниже",
+            title: chosen == nil ? tr("Куда показывать", uk: "Куди показувати") : tr("Показываем на", uk: "Показуємо на"),
+            subtitle: chosen?.name ?? tr("Выберите приёмник ниже", uk: "Виберіть приймач нижче"),
             footnote: nil,
             chips: sendChips)
     }
@@ -222,7 +222,7 @@ struct HomeView: View {
             Button {
                 BroadcastStarter.present(target: chosen)
             } label: {
-                Text("Начать трансляцию")
+                Text(tr("Начать трансляцию", uk: "Почати трансляцію"))
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
@@ -278,9 +278,10 @@ struct HomeView: View {
         Group {
             if viewer.senders.isEmpty {
                 emptyState(
-                    title: "Пока не найдены",
+                    title: tr("Пока не найдены", uk: "Поки не знайдено"),
                     symbol: "laptopcomputer",
-                    message: "Откройте Luch на компьютере в этой же сети")
+                    message: tr("Откройте Luch на компьютере в этой же сети",
+                                uk: "Відкрийте Luch на комп’ютері в цій самій мережі"))
             } else {
                 LazyVGrid(columns: columns, spacing: 12) {
                     ForEach(viewer.senders) { sender in
@@ -300,9 +301,9 @@ struct HomeView: View {
         Group {
             if targets.isEmpty {
                 emptyState(
-                    title: "Пока не найдены",
+                    title: tr("Пока не найдены", uk: "Поки не знайдено"),
                     symbol: "display",
-                    message: "Приёмник должен быть в этой же сети")
+                    message: tr("Приёмник должен быть в этой же сети", uk: "Приймач має бути в цій самій мережі"))
             } else {
                 LazyVGrid(columns: columns, spacing: 12) {
                     ForEach(targets) { target in
@@ -345,7 +346,7 @@ struct HomeView: View {
                     if let image = Ways.image(badge.icon, size: 14) {
                         Image(uiImage: image)
                             .foregroundStyle(LuchStyle.secondaryText)
-                            .accessibilityLabel(Ways.badgeName(badge, .ru))
+                            .accessibilityLabel(Ways.badgeName(badge, .app))
                     }
                 }
             }
@@ -353,7 +354,7 @@ struct HomeView: View {
                 .font(.headline)
                 .foregroundStyle(LuchStyle.primaryText)
                 .lineLimit(1)
-            Text(Ways.line(way, can: ["mirror", "audio"], .ru))
+            Text(Ways.line(way, can: ["mirror", "audio"], .app))
                 .font(.caption)
                 .foregroundStyle(LuchStyle.secondaryText)
                 .lineLimit(2)
@@ -410,7 +411,7 @@ struct HomeView: View {
 
     private var receiveChips: [Chip] {
         var chips = [
-            Chip(LocalAddress.preferred() ?? "без адреса", "wifi"),
+            Chip(LocalAddress.preferred() ?? tr("без адреса", uk: "без адреси"), "wifi"),
             Chip("47800", "number"),
         ]
         for label in DeviceCapabilities.labels(for: advertisedVideo) {
@@ -471,7 +472,7 @@ struct HomeView: View {
         ToolbarItem(placement: .topBarTrailing) {
             Button(action: onSettings) {
                 // A title as well as a symbol: the vertical bar and the overflow menu need it.
-                Label("Настройки", systemImage: "gearshape.fill")
+                Label(tr("Настройки", uk: "Налаштування"), systemImage: "gearshape.fill")
                     .labelStyle(.iconOnly)
                     .foregroundStyle(LuchStyle.primaryText)
             }

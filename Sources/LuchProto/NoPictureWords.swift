@@ -43,7 +43,7 @@ public enum NoPictureWords {
         case (.notArriving, _):
             return "Sound comes from \(s), but its picture does not reach this screen. The network drops it: try another Wi-Fi, or bring the two closer."
         case (.unknown, "ru"): return "Звук от \(s) идёт, изображения пока нет. Если оно не появится, остановите показ там и начните снова."
-        case (.unknown, "uk"): return "Звук від \(s) іде, зображення поки немає. Якщо воно не з'явиться, зупиніть показ там і почніть знову."
+        case (.unknown, "uk"): return "Звук від \(s) іде, зображення поки немає. Якщо воно не з’явиться, зупиніть показ там і почніть знову."
         case (.unknown, "it"): return "Arriva l'audio da \(s), ma ancora nessuna immagine. Se non arriva, ferma la trasmissione lì e riavviala."
         case (.unknown, _): return "Sound comes from \(s), but no picture yet. If it does not come, stop the show there and start it again."
         }

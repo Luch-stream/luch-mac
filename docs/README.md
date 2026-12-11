@@ -8,7 +8,7 @@ This repository holds the Apple side of it: the Mac as a **sender** (its screen 
 speaks the protocol of [PROTOCOL.md](https://github.com/Toxblh/luch-android/blob/main/PROTOCOL.md), so the same
 receivers and senders work with it unchanged.
 
-Русский: [OVERVIEW.ru.md](OVERVIEW.ru.md#установка).
+Українською: [OVERVIEW.uk.md](OVERVIEW.uk.md#встановлення). Русский: [OVERVIEW.ru.md](OVERVIEW.ru.md#установка).
 
 ## Using Luch
 

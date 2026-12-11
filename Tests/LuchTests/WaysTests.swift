@@ -9,20 +9,25 @@ import LuchWays
 @testable import LuchApp
 
 final class WaysTests: XCTestCase {
-    func testTheWordsCoverEveryWayAndBadgeInBothLanguages() {
+    func testTheWordsCoverEveryWayAndBadgeInAllLanguages() {
         for way in Way.allCases {
             XCTAssertFalse(Ways.name(way).isEmpty)
             XCTAssertFalse(Ways.line(way, .ru).isEmpty)
+            XCTAssertFalse(Ways.line(way, .uk).isEmpty)
             XCTAssertNotEqual(Ways.line(way, .en), Ways.line(way, .ru), way.rawValue)
+            XCTAssertNotEqual(Ways.line(way, .en), Ways.line(way, .uk), way.rawValue)
+            XCTAssertNotEqual(Ways.line(way, .ru), Ways.line(way, .uk), way.rawValue)
             XCTAssertNotNil(Ways.shapes(way.icon), way.icon)
         }
         for b in Badge.allCases {
             XCTAssertFalse(Ways.badgeName(b, .ru).isEmpty)
+            XCTAssertFalse(Ways.badgeName(b, .uk).isEmpty)
             XCTAssertNotNil(Ways.shapes(b.icon), b.icon)
         }
         XCTAssertTrue(Set(Way.allCases.map(\.icon) + Badge.allCases.map(\.icon)).isSubset(of: Set(Ways.iconNames)))
         XCTAssertEqual(Ways.word("via", way: .cast), "via Google Cast")
         XCTAssertEqual(Ways.word("via", way: .luch, .ru), "через Луч")
+        XCTAssertEqual(Ways.word("via", way: .luch, .uk), "через Luch")
         XCTAssertEqual(Ways.greyed("mirror", way: .dlna), "DLNA cannot show this screen")
     }
 

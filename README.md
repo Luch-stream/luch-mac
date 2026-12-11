@@ -110,6 +110,7 @@ More in [Install and update](docs/install.md).
 - [Receiving on this Mac](docs/receiving.md) · [Pairing and encryption](docs/pairing.md) · [Report a problem](docs/report-a-problem.md)
 - [iOS](docs/ios.md) · [Codec, size and quality](docs/codec.md) · [Numbers and notes](docs/numbers.md) · [What works](docs/status.md)
 - [Build, run and test](docs/building.md) · [Signing a release](docs/signing.md) · [The protocol](docs/PROTOCOL.md)
+- Українською: [OVERVIEW.uk.md](docs/OVERVIEW.uk.md#встановлення)
 - Русский: [OVERVIEW.ru.md](docs/OVERVIEW.ru.md#установка)
 - All of it: [docs/](docs/README.md), and the [Luch docs portal](https://luch-stream.github.io/)
 

@@ -90,7 +90,7 @@ struct ControllerView: View {
                         .shadow(radius: 8)
                 }
             }
-            .accessibilityLabel(a.mediaType == .video ? "Видео" : "Фото")
+            .accessibilityLabel(a.mediaType == .video ? tr("Видео", uk: "Відео") : "Фото")
     }
 
     // MARK: - bars
@@ -102,9 +102,9 @@ struct ControllerView: View {
                     .font(.title3.weight(.semibold))
                     .frame(width: 44, height: 44)
             }
-            .accessibilityLabel("Свернуть")
+            .accessibilityLabel(tr("Свернуть", uk: "Згорнути"))
             VStack(spacing: 2) {
-                Label(remote.tvs.chosen?.name ?? "Телевизор", systemImage: "tv")
+                Label(remote.tvs.chosen?.name ?? tr("Телевизор", uk: "Телевізор"), systemImage: "tv")
                     .font(.subheadline.weight(.semibold))
                 Text(status)
                     .font(.caption)
@@ -118,7 +118,7 @@ struct ControllerView: View {
                     .font(.title3)
                     .frame(width: 44, height: 44)
             }
-            .accessibilityLabel("Остановить показ")
+            .accessibilityLabel(tr("Остановить показ", uk: "Зупинити показ"))
         }
         .foregroundStyle(LuchStyle.primaryText)
         .padding(.horizontal, 8)
@@ -133,16 +133,16 @@ struct ControllerView: View {
         if let p = remote.preparingCurrent {
             let pct = Int((p.fraction * 100).rounded())
             switch p.stage {
-            case .download: return "Загрузка из iCloud · \(pct)%"
-            case .convert: return "Готовим JPEG…"
-            case .export: return "Перекодирование · \(pct)%"
-            case .send: return "Передаём на ТВ · \(pct)%"
+            case .download: return tr("Загрузка из iCloud · \(pct)%", uk: "Завантаження з iCloud · \(pct)%")
+            case .convert: return tr("Готовим JPEG…", uk: "Готую JPEG…")
+            case .export: return tr("Перекодирование · \(pct)%", uk: "Перекодування · \(pct)%")
+            case .send: return tr("Передаём на ТВ · \(pct)%", uk: "Передаю на ТБ · \(pct)%")
             }
         }
-        if remote.tvs.connecting { return "Подключение…" }
-        if remote.busy && !remote.isShowing { return "Отправляем…" }
+        if remote.tvs.connecting { return tr("Подключение…", uk: "Підключаю…") }
+        if remote.busy && !remote.isShowing { return tr("Отправляем…", uk: "Надсилаю…") }
         if let f = remote.form { return f.text }
-        return remote.isShowing ? "Показывается" : ""
+        return remote.isShowing ? tr("Показывается", uk: "Показується") : ""
     }
 
     @ViewBuilder
@@ -166,18 +166,19 @@ struct ControllerView: View {
         HStack(spacing: 20) {
             Button { remote.previous() } label: { Image(systemName: "chevron.left").frame(width: 44, height: 44) }
                 .disabled(remote.position == 0)
-                .accessibilityLabel("Предыдущее")
+                .accessibilityLabel(tr("Предыдущее", uk: "Попереднє"))
             Spacer()
-            Text("\(remote.position + 1) из \(remote.assets.count)" + zoomText)
+            Text(tr("\(remote.position + 1) из \(remote.assets.count)", uk: "\(remote.position + 1) з \(remote.assets.count)")
+                 + zoomText)
                 .font(.subheadline.monospacedDigit())
                 .foregroundStyle(LuchStyle.secondaryText)
             Spacer()
             Menu {
                 Button { remote.toggleSlideshow() } label: {
-                    Label(remote.slideshow == nil ? "Слайд-шоу" : "Остановить слайд-шоу",
+                    Label(remote.slideshow == nil ? "Слайд-шоу" : tr("Остановить слайд-шоу", uk: "Зупинити слайд-шоу"),
                           systemImage: remote.slideshow == nil ? "play" : "stop")
                 }
-                Picker("Каждые", selection: Binding(
+                Picker(tr("Каждые", uk: "Кожні"), selection: Binding(
                     get: { remote.slideshow?.interval ?? 5 },
                     set: { remote.toggleSlideshow(interval: $0) })) {
                     ForEach([3.0, 5, 10, 20], id: \.self) { Text("\(Int($0)) с").tag($0) }
@@ -188,10 +189,10 @@ struct ControllerView: View {
             } primaryAction: {
                 remote.toggleSlideshow()
             }
-            .accessibilityLabel(remote.slideshow == nil ? "Слайд-шоу" : "Остановить слайд-шоу")
+            .accessibilityLabel(remote.slideshow == nil ? "Слайд-шоу" : tr("Остановить слайд-шоу", uk: "Зупинити слайд-шоу"))
             Button { remote.next() } label: { Image(systemName: "chevron.right").frame(width: 44, height: 44) }
                 .disabled(remote.position + 1 >= remote.assets.count)
-                .accessibilityLabel("Следующее")
+                .accessibilityLabel(tr("Следующее", uk: "Наступне"))
         }
         .font(.title3)
         .foregroundStyle(LuchStyle.primaryText)
@@ -218,14 +219,14 @@ struct ControllerView: View {
                 }
                 .tint(LuchStyle.accent)
                 .disabled(clock.live || clock.dur == nil)
-                .accessibilityLabel("Позиция")
+                .accessibilityLabel(tr("Позиция", uk: "Позиція"))
                 HStack {
                     Text(Self.time(pos))
                     Spacer()
                     if clock.by == "receiver" && clock.state == "paused" {
-                        Text("Пауза на телевизоре").foregroundStyle(LuchStyle.accent)
+                        Text(tr("Пауза на телевизоре", uk: "Пауза на телевізорі")).foregroundStyle(LuchStyle.accent)
                     } else if clock.state == "loading" {
-                        Text("Загрузка…")
+                        Text(tr("Загрузка…", uk: "Завантаження…"))
                     }
                     Spacer()
                     Text(clock.dur.map { "-" + Self.time(max(0, $0 - pos)) } ?? "")
@@ -242,9 +243,9 @@ struct ControllerView: View {
                             .font(.largeTitle)
                             .frame(width: 52)
                     }
-                    .accessibilityLabel(clock.playing ? "Пауза" : "Воспроизвести")
+                    .accessibilityLabel(clock.playing ? "Пауза" : tr("Воспроизвести", uk: "Відтворити"))
                     Button { remote.command(MediaCommand.skip(10)) } label: { Image(systemName: "goforward.10") }
-                        .accessibilityLabel("Вперёд на 10 секунд")
+                        .accessibilityLabel(tr("Вперёд на 10 секунд", uk: "Вперед на 10 секунд"))
                     Spacer()
                     tracksMenu
                 }
@@ -256,7 +257,8 @@ struct ControllerView: View {
 
     private func speedMenu(_ rate: Double) -> some View {
         Menu {
-            Picker("Скорость", selection: Binding(get: { rate }, set: { remote.command(MediaCommand.rate($0)) })) {
+            Picker(tr("Скорость", uk: "Швидкість"),
+                   selection: Binding(get: { rate }, set: { remote.command(MediaCommand.rate($0)) })) {
                 ForEach(MediaCommand.rates, id: \.self) { Text(Self.rate($0)).tag($0) }
             }
         } label: {
@@ -264,7 +266,7 @@ struct ControllerView: View {
                 .font(.subheadline.weight(.semibold).monospacedDigit())
                 .frame(minWidth: 44, minHeight: 44)
         }
-        .accessibilityLabel("Скорость \(Self.rate(rate))")
+        .accessibilityLabel(tr("Скорость \(Self.rate(rate))", uk: "Швидкість \(Self.rate(rate))"))
     }
 
     private var tracksMenu: some View {
@@ -277,9 +279,9 @@ struct ControllerView: View {
                     ForEach(audio, id: \.id) { t in Text(Self.label(t)).tag(t.id ?? "") }
                 }
             }
-            Picker("Субтитры", selection: Binding(get: { remote.show.selected?.sub ?? "" },
+            Picker(tr("Субтитры", uk: "Субтитри"), selection: Binding(get: { remote.show.selected?.sub ?? "" },
                                                   set: { remote.command(MediaCommand.subtitles($0.isEmpty ? nil : $0)) })) {
-                Text("Выключены").tag("")
+                Text(tr("Выключены", uk: "Вимкнені")).tag("")
                 ForEach(subs, id: \.id) { t in Text(Self.label(t)).tag(t.id ?? "") }
             }
         } label: {
@@ -287,7 +289,7 @@ struct ControllerView: View {
                 .frame(width: 44, height: 44)
         }
         .disabled(audio.count < 2 && subs.isEmpty)
-        .accessibilityLabel("Звуковая дорожка и субтитры")
+        .accessibilityLabel(tr("Звуковая дорожка и субтитры", uk: "Звукова доріжка та субтитри"))
     }
 
     static func label(_ t: MediaTrack) -> String {

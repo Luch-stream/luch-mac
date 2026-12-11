@@ -1,6 +1,6 @@
 # Luch's symbolic icons, copied from luch-linux assets/transports by its sync.py: do not edit the copies, run it again.
 # Tools/gen-ways.py makes Sources/LuchWays/WaysData.swift of them (template images, no resource bundle).
-source luch-linux 2616636da2302c8069c900d7727698b4d581c324
+source luch-linux 4b961a59e58098ea6474a8b519bb90e25c08e5ef
 cf5d036cc38cf12b3ba6943e470456bbd07e3de560ddfdbc652045f59aca3f18 symbolic/badge-audio-symbolic.svg Tools/icons/badge-audio-symbolic.svg
 161b5ffbf3ba734c210ec2663744caf015e63cdc5387b9e2df463ec8016cc40d symbolic/badge-fast-symbolic.svg Tools/icons/badge-fast-symbolic.svg
 b460dbf906380d344e1594c5cc4107ca6a768982b9292c97b38934ce6fd8a71a symbolic/badge-media-symbolic.svg Tools/icons/badge-media-symbolic.svg
@@ -29,5 +29,5 @@ d0455a56c7935082cf19e61183a9bef22d7c7120358d654e1bc6c11f9fc90c15 symbolic/way-dl
 7d351fc3ea5f543888c6908ddeff1661c6596e4a150d722d20423d6d0ffbfccd symbolic/way-luch-symbolic.svg Tools/icons/way-luch-symbolic.svg
 3ba1af983aa36157d566947658449f2f58c4571d0e76d8686c2f678227dcc58d symbolic/way-mice-symbolic.svg Tools/icons/way-mice-symbolic.svg
 2d3686d0c9fd4a777d73c0737444781b3485538b5035a1edcac2ec348fd47be5 symbolic/way-miracast-symbolic.svg Tools/icons/way-miracast-symbolic.svg
-d965acda7bc0e290d27f63a3e22d4b87ffb18d8975f14ec714334901ce0a7b23 ways.json Tools/icons/ways.json
+c83f6f048083064bdcc74189c08bfab748ef749a2d7ef5ac7607741a01add150 ways.json Tools/icons/ways.json
 a8abfedd30a568d739cdf29b6f40499aea0bc891a7bdd9b42189d04113b713f1 icons.json Tools/icons/icons.json
