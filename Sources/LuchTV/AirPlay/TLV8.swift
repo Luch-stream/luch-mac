@@ -13,6 +13,8 @@ enum TLV8 {
     static let encryptedData: UInt8 = 0x05
     static let state: UInt8 = 0x06
     static let error: UInt8 = 0x07
+    /// With `errBackoff`: how many seconds the device refuses new tries (an integer, little endian).
+    static let retryDelay: UInt8 = 0x08
     static let signature: UInt8 = 0x0a
     static let flags: UInt8 = 0x13
 

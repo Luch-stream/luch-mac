@@ -228,12 +228,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
             let ourName = SCDynamicStoreCopyComputerName(nil, nil) as String? ?? "Mac"
             let t = AirPlayTarget(d, info: info, senderID: senderID, ourName: ourName)
             return try airPlayLink(t, id: d.id, pairings: AirPlayPairings()) { password in
-                Thread.isMainThread ? AirPlayCode.ask(d.name, password: password, hint: AirPlayCodes.hint(info))
+                let waits: (() -> Bool)? = password ? nil : { AirPlayGate.shared.codeWaits(d.id) }
+                return Thread.isMainThread
+                    ? AirPlayCode.ask(d.name, password: password, hint: AirPlayCodes.hint(info), waits: waits)
                     : DispatchQueue.main.sync {
-                        AirPlayCode.ask(d.name, password: password, hint: AirPlayCodes.hint(info))
+                        AirPlayCode.ask(d.name, password: password, hint: AirPlayCodes.hint(info), waits: waits)
                     }
             }
         }
+        // A show asked for while an AirPlay TV's code waits (any way in): its window comes forward, nothing goes.
+        AirPlayGate.shared.onAskAgain = { _ in AirPlayCode.front() }
         startLocalServer()
         caster.onChange = { [weak self] in DispatchQueue.main.async { self?.rebuildMenu() } }
         caster.onWait = { r, w in ScreenNotices.tell(r, w) }

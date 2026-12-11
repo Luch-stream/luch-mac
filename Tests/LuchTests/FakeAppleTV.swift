@@ -46,12 +46,25 @@ final class FakeAppleTV: @unchecked Sendable {
         var fpMode: UInt8 = 3
         /// The first this many mirroring sessions end after their first frame.
         var endsAtOnce = 0
+        /// A TV that locks pair-setup out after a wrong code (HomeKit's backoff): every pair-setup M1 for this many
+        /// seconds after it is answered with error 3 and this retry delay.
+        var lockAfterWrong: UInt8?
+        /// A code TV that says so in its `/info` (status flag 3); without it, as an LG says it: "pair once" (flag 9),
+        /// a transient pairing refused with 470, the code shown after `/pair-pin-start`.
+        var pinInInfo = true
     }
 
     final class Log: @unchecked Sendable {
         let lock = NSLock()
         var requests: [String] = []
         var pinShown = false
+        /// Each `/pair-pin-start` (each a new code on the screen), each pair-setup M1 (and the transient ones), each
+        /// wrong code at M3, and until when it refuses pair-setup (`Config.lockAfterWrong`).
+        var pinStarts = 0
+        var setupM1s = 0
+        var transientM1s = 0
+        var wrongCodes = 0
+        var lockedUntil: Double?
         var paired: [AirPlayDevice.Controller] = []
         var setupSession: [String: Any]?
         var setupStream: [String: Any]?
@@ -256,7 +269,7 @@ final class FakeAppleTV: @unchecked Sendable {
             case ("GET", "/info"):
                 var flags: UInt64 = 0
                 switch cfg.pairing {
-                case .code: flags |= 1 << 3
+                case .code: flags |= cfg.pinInInfo ? 1 << 3 : 1 << 9
                 case .refuse: flags |= 1 << 9
                 case .transient: break
                 }
@@ -272,15 +285,34 @@ final class FakeAppleTV: @unchecked Sendable {
                 return (200, plist(["statusFlags": flags, "name": "Fake speaker", "model": "AudioAccessory5,1"]), nil)
             case ("POST", "/pair-pin-start"):
                 guard case .code = cfg.pairing else { return (403, [], nil) }
-                log.with { $0.pinShown = true }
+                log.with {
+                    $0.pinShown = true
+                    $0.pinStarts += 1
+                }
                 return (200, [], nil)
             case ("POST", "/pair-setup"):
                 if cfg.pairing == .refuse { return (403, [], nil) }
                 let items = (try? TLV8.read(m.body)) ?? []
                 let transient = TLV8.get(items, TLV8.flags) == [0x10]
+                if TLV8.get(items, TLV8.state) == [1] {
+                    let until = log.with { l -> Double? in
+                        l.setupM1s += 1
+                        if transient { l.transientM1s += 1 }
+                        return l.lockedUntil
+                    }
+                    if let secs = cfg.lockAfterWrong, let until, Date().timeIntervalSince1970 < until {
+                        return (200, TLV8.write([(TLV8.state, [2]), (TLV8.error, [TLV8.errBackoff]), (0x08, [secs])]), nil)
+                    }
+                }
                 if transient && cfg.pairing != .transient { return (470, [], nil) }
                 let (out, controller) = setup.step(m.body)
                 let o = (try? TLV8.read(out)) ?? []
+                if TLV8.get(o, TLV8.state) == [4] && TLV8.get(o, TLV8.error) != nil {
+                    log.with { l in
+                        l.wrongCodes += 1
+                        if let secs = cfg.lockAfterWrong { l.lockedUntil = Date().timeIntervalSince1970 + Double(secs) }
+                    }
+                }
                 if let c = controller { log.with { $0.paired.append(c) } }
                 let done = TLV8.get(o, TLV8.state) == [4] && TLV8.get(o, TLV8.error) == nil && setup.transient
                 return (200, out, done ? setup.key : nil)

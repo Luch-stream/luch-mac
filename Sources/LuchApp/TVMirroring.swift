@@ -233,7 +233,8 @@ final class TVMirroring: @unchecked Sendable {
                 step(password ? "Type the AirPlay password of \(device.name)" : "Type the code \(device.name) shows")
             }
             return DispatchQueue.main.sync {
-                AirPlayCode.ask(device.name, password: password, hint: AirPlayCodes.hint(info))
+                AirPlayCode.ask(device.name, password: password, hint: AirPlayCodes.hint(info),
+                                waits: password ? nil : { AirPlayGate.shared.codeWaits(device.id) })
             }
         }
         if soundOnly { return try AirPlaySpeaker.start(link) }
@@ -566,8 +567,24 @@ enum AirPlayCode {
         hint.map { "\($0) digits" } ?? "Code from the TV"
     }
 
+    /// The window open now, if any: brought forward when a show is asked for again while its code waits.
+    @MainActor private static var open: NSWindow?
+
+    /// Brings the window of a code that waits forward (any thread): the same code is asked for, no new try.
+    static func front() {
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                guard let w = open else { return }
+                NSApp.activate(ignoringOtherApps: true)
+                w.makeKeyAndOrderFront(nil)
+            }
+        }
+    }
+
     /// Asks on the main thread, as a modal window; the code's digits or the password as typed, or nil when cancelled.
-    static func ask(_ name: String, password: Bool, hint: Int? = nil) -> String? {
+    /// `waits`: whether the TV's code still waits (3 min, until the TV takes it away): the window closes once it does
+    /// not, and nothing typed goes.
+    static func ask(_ name: String, password: Bool, hint: Int? = nil, waits: (() -> Bool)? = nil) -> String? {
         let alert = NSAlert()
         alert.messageText = password ? "AirPlay password for \(name)" : "Pair with \(name)"
         alert.informativeText = words(name, password: password)
@@ -583,7 +600,20 @@ enum AirPlayCode {
         alert.addButton(withTitle: "Cancel")
         alert.window.initialFirstResponder = field
         NSApp.activate(ignoringOtherApps: true)
+        var timer: Timer?
+        if let waits {
+            timer = Timer(timeInterval: 0.5, repeats: true) { _ in
+                if !waits() { NSApp.abortModal() }
+            }
+            RunLoop.main.add(timer!, forMode: .modalPanel)
+        }
+        MainActor.assumeIsolated { open = alert.window }
+        defer {
+            timer?.invalidate()
+            MainActor.assumeIsolated { open = nil }
+        }
         while alert.runModal() == .alertFirstButtonReturn {
+            if let waits, !waits() { return nil }
             if password {
                 let typed = field.stringValue.trimmingCharacters(in: .whitespaces)
                 if !typed.isEmpty { return typed }

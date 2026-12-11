@@ -120,6 +120,14 @@ final class TCPConn: @unchecked Sendable {
         return n > 0 ? .data(Data(buf[0..<n])) : .closed
     }
 
+    /// Whether the other side closed it (or it broke), looked at without taking anything that came.
+    var peerClosed: Bool {
+        var b: UInt8 = 0
+        let n = recv(fd, &b, 1, MSG_PEEK | MSG_DONTWAIT)
+        if n == 0 { return true }
+        return n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR
+    }
+
     @discardableResult
     func write(_ d: Data) -> Bool {
         writeLock.lock()
