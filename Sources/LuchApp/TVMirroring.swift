@@ -233,7 +233,7 @@ final class TVMirroring: @unchecked Sendable {
                 step(password ? "Type the AirPlay password of \(device.name)" : "Type the code \(device.name) shows")
             }
             return DispatchQueue.main.sync {
-                AirPlayCode.ask(device.name, password: password, hint: AirPlayCodes.hint(info),
+                AirPlayCode.ask(device.name, password: password, hint: AirPlayCodes.hint(info), id: device.id,
                                 waits: password ? nil : { AirPlayGate.shared.codeWaits(device.id) })
             }
         }
@@ -567,14 +567,14 @@ enum AirPlayCode {
         hint.map { "\($0) digits" } ?? "Code from the TV"
     }
 
-    /// The window open now, if any: brought forward when a show is asked for again while its code waits.
-    @MainActor private static var open: NSWindow?
+    /// The code windows open now, by TV id: brought forward when a show is asked for again while its code waits.
+    @MainActor private static var open: [String: NSWindow] = [:]
 
-    /// Brings the window of a code that waits forward (any thread): the same code is asked for, no new try.
-    static func front() {
+    /// Brings the window of TV `id`'s code forward (any thread): the same code is asked for, no new try.
+    static func front(_ id: String) {
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
-                guard let w = open else { return }
+                guard let w = open[id] else { return }
                 NSApp.activate(ignoringOtherApps: true)
                 w.makeKeyAndOrderFront(nil)
             }
@@ -584,7 +584,8 @@ enum AirPlayCode {
     /// Asks on the main thread, as a modal window; the code's digits or the password as typed, or nil when cancelled.
     /// `waits`: whether the TV's code still waits (3 min, until the TV takes it away): the window closes once it does
     /// not, and nothing typed goes.
-    static func ask(_ name: String, password: Bool, hint: Int? = nil, waits: (() -> Bool)? = nil) -> String? {
+    static func ask(_ name: String, password: Bool, hint: Int? = nil, id: String? = nil,
+                    waits: (() -> Bool)? = nil) -> String? {
         let alert = NSAlert()
         alert.messageText = password ? "AirPlay password for \(name)" : "Pair with \(name)"
         alert.informativeText = words(name, password: password)
@@ -602,15 +603,16 @@ enum AirPlayCode {
         NSApp.activate(ignoringOtherApps: true)
         var timer: Timer?
         if let waits {
-            timer = Timer(timeInterval: 0.5, repeats: true) { _ in
-                if !waits() { NSApp.abortModal() }
+            // Only its own window: another modal above it (a second TV's code) is left alone until it is gone.
+            timer = Timer(timeInterval: 0.5, repeats: true) { [window = alert.window] _ in
+                if !waits(), NSApp.modalWindow === window { NSApp.abortModal() }
             }
             RunLoop.main.add(timer!, forMode: .modalPanel)
         }
-        MainActor.assumeIsolated { open = alert.window }
+        if let id, !password { MainActor.assumeIsolated { open[id] = alert.window } }
         defer {
             timer?.invalidate()
-            MainActor.assumeIsolated { open = nil }
+            if let id, !password { MainActor.assumeIsolated { open[id] = nil } }
         }
         while alert.runModal() == .alertFirstButtonReturn {
             if let waits, !waits() { return nil }

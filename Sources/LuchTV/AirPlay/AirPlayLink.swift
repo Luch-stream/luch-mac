@@ -22,6 +22,8 @@ public struct AirPlayTarget: Sendable {
     /// Who we are to it: a MAC-like id and a name.
     public var ourID: String
     public var ourName: String
+    /// It showed a code before (AirPlayGate): asked for one straight away, whatever its flags say.
+    var pinFirst = false
 
     public init(name: String, host: String, port: UInt16, interface: UInt32 = 0, flags: UInt64 = 0,
                 features: UInt64 = 0, homeOnly: Bool = false, ourID: String, ourName: String) {
@@ -175,7 +177,7 @@ public final class AirPlayLink: @unchecked Sendable {
             let r = try c.request("GET", "/info")
             let info = r.plist ?? [:]
             // The code flag from the caller too: a TV that showed a code before is asked for one again (AirPlayGate).
-            let flags = (PL.u64(info["statusFlags"]) ?? t.flags) | (t.flags & AirPlayFlags.pin)
+            let flags = (PL.u64(info["statusFlags"]) ?? t.flags) | (t.pinFirst ? AirPlayFlags.pin : 0)
             if flags & AirPlayFlags.busy != 0 { throw AirPlayFail.busy }
             let secret: [UInt8]
             let how: String
@@ -577,7 +579,7 @@ public func airPlayLink(_ t: AirPlayTarget, id: String, pairings: AirPlayPairing
     var t = t
     // A TV that showed a code in this run is asked for its code straight away: a transient pairing tried first would
     // fail there anyway, and a TV may count it as a wrong code.
-    if gate.showedCode(id) { t.flags |= AirPlayFlags.pin }
+    t.pinFirst = gate.showedCode(id)
     var kept = pairings.pairing(id)
     for _ in 0..<3 {
         do {
@@ -612,7 +614,7 @@ public func airPlayLink(_ t: AirPlayTarget, id: String, pairings: AirPlayPairing
             kept = made
         } catch AirPlayFail.password {
             gate.asksPassword(id)
-            t.flags &= ~AirPlayFlags.pin
+            t.pinFirst = false
             guard let pw = ask(true) else { throw AirPlayFail.other("pairing cancelled") }
             let p: HAPPairing
             do {

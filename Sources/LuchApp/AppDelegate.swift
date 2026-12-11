@@ -230,14 +230,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
             return try airPlayLink(t, id: d.id, pairings: AirPlayPairings()) { password in
                 let waits: (() -> Bool)? = password ? nil : { AirPlayGate.shared.codeWaits(d.id) }
                 return Thread.isMainThread
-                    ? AirPlayCode.ask(d.name, password: password, hint: AirPlayCodes.hint(info), waits: waits)
+                    ? AirPlayCode.ask(d.name, password: password, hint: AirPlayCodes.hint(info), id: d.id, waits: waits)
                     : DispatchQueue.main.sync {
-                        AirPlayCode.ask(d.name, password: password, hint: AirPlayCodes.hint(info), waits: waits)
+                        AirPlayCode.ask(d.name, password: password, hint: AirPlayCodes.hint(info), id: d.id, waits: waits)
                     }
             }
         }
         // A show asked for while an AirPlay TV's code waits (any way in): its window comes forward, nothing goes.
-        AirPlayGate.shared.onAskAgain = { _ in AirPlayCode.front() }
+        AirPlayGate.shared.onAskAgain = { id in AirPlayCode.front(id) }
         startLocalServer()
         caster.onChange = { [weak self] in DispatchQueue.main.async { self?.rebuildMenu() } }
         caster.onWait = { r, w in ScreenNotices.tell(r, w) }
