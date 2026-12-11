@@ -34,7 +34,7 @@ final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable {
         case let .connected(l):
             line = l
         case .noApp, .garbled:
-            finish(tr("Откройте Luch, выберите телевизор и начните трансляцию оттуда",
+            finish(tr("Откройте Луч, выберите телевизор и начните трансляцию оттуда",
                       uk: "Відкрийте Luch, виберіть телевізор і почніть трансляцію звідти"))
             return
         }
@@ -98,7 +98,7 @@ final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable {
             line?.send(.pairing(step: step, name: tv, reason: nil))
             report(step == "allow"
                 ? tr("разрешите подключение на «\(tv)»", uk: "дозвольте підключення на «\(tv)»")
-                : tr("введите в Luch код с экрана «\(tv)»", uk: "введіть у Luch код з екрана «\(tv)»"))
+                : tr("введите в Луч код с экрана «\(tv)»", uk: "введіть у Luch код з екрана «\(tv)»"))
         case .waitingForAllow:
             // The card in the app says so too: the person is looking at the phone, not at the status line.
             lock.withLock { pairingShown = true }
@@ -129,7 +129,7 @@ final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable {
             let picture = "«\(tv)»: \(width)×\(height) \(codec == "video/avc" ? "H.264" : "HEVC")"
             report(tr("показываю на \(picture)", uk: "показую на \(picture)")
                 + (sealed ? ", зашифровано"
-                    : tr(", без шифрования (старый Luch на телевизоре)", uk: ", без шифрування (старий Luch на телевізорі)")))
+                    : tr(", без шифрования (старый Луч на телевизоре)", uk: ", без шифрування (старий Luch на телевізорі)")))
         case let .ended(words):
             tellAppEnded(words)
             finish(words ?? tr("Трансляция остановлена", uk: "Трансляцію зупинено"))

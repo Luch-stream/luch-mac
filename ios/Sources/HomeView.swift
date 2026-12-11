@@ -280,7 +280,7 @@ struct HomeView: View {
                 emptyState(
                     title: tr("Пока не найдены", uk: "Поки не знайдено"),
                     symbol: "laptopcomputer",
-                    message: tr("Откройте Luch на компьютере в этой же сети",
+                    message: tr("Откройте Луч на компьютере в этой же сети",
                                 uk: "Відкрийте Luch на комп’ютері в цій самій мережі"))
             } else {
                 LazyVGrid(columns: columns, spacing: 12) {
