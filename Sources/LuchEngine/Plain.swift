@@ -175,12 +175,17 @@ public enum Plain {
     /// there is nothing to tell (they cancelled it themselves).
     ///
     /// `airPlay`: the text is surely an AirPlay TV's pairing or show failing (its row's id is "airplay:..."): a step
-    /// failure no kind knows is told as the TV ending the connection at that step (`pairStepOther`).
+    /// failure no kind knows is told as the TV ending the connection at that step (`pairStepOther`), unless its words
+    /// say what to do or what the TV said (`keepTheirWords`), which are shown as they are, step and all (a 453's
+    /// "busy playing for another device (M2)" too, rather than the busy kind's words without the step).
     public static func problem(_ text: String, language: String = NoPictureWords.language(),
                                airPlay: Bool = false) -> String? {
         var k = kind(text)
         if k == "cancelled" { return nil }
-        if airPlay, k == "other", step(text) != nil { k = "pairStepOther" }
+        if airPlay, k == "other" || k == "busy", step(text) != nil {
+            if keepTheirWords.contains(where: { text.localizedCaseInsensitiveContains($0) }) { return text }
+            if k == "other" { k = "pairStepOther" }
+        }
         guard let w = stepWords[language]?[k] ?? words[k] else { return text }
         // A lockout kept from before names no step: its words go without the brackets.
         var out = step(text).map { w.replacingOccurrences(of: "{step}", with: $0) }
@@ -195,6 +200,13 @@ public enum Plain {
         }
         return out
     }
+
+    /// An AirPlay step failure whose own words are worth more than the generic ones: what to allow, what the TV said
+    /// (as luch-gui's pairing.rs KEEP_THEIR_WORDS; the Mac's spelling of AirPlayLink's refusedWords and homeOnlyWords).
+    static let keepTheirWords = ["code or password is wrong", "refuses new tries", "Anyone on the Same Network",
+                                 "lets only the people of its Apple Home", "asks for a code first",
+                                 "does not take the fixed code", "cannot take more paired devices",
+                                 "busy playing for another device"]
 
     private static let waitMark = try! NSRegularExpression(pattern: "try again in (\\d+) (s|min)")
 

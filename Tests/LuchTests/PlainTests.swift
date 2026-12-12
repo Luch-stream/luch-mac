@@ -47,6 +47,22 @@ final class PlainTests: XCTestCase {
         XCTAssertEqual(Plain.problem(odd, language: "en"), odd)
         XCTAssertEqual(Plain.problem(odd, language: "ru", airPlay: true),
                        "ТВ прервал подключение на шаге M6. Попробуйте снова: он покажет новый код.")
+        // What to do, or what the TV said, stays as written at any step, never the generic words.
+        let refused = "on a Mac, set System Settings > General > AirDrop & Handoff > AirPlay Receiver > \"Allow AirPlay "
+            + "for\" to \"Anyone on the Same Network\" or \"Everyone\"; on a TV or speaker, allow AirPlay from everyone"
+        for words in [tv + "it refused this Mac: " + refused + " (pin-start)",
+                      tv + "it refused this Mac: " + refused + " (M2)",
+                      tv + "it refused this Mac: it lets only the people of its Apple Home use it (M2)",
+                      tv + "it refused this Mac: it asks for a code first (M2)",
+                      tv + "it refused this Mac: it does not take the fixed code of a pairing for one session (M4)",
+                      tv + "it cannot take more paired devices (M2)",
+                      tv + "it is busy playing for another device (M2)"] {
+            XCTAssertEqual(Plain.problem(words, language: "ru", airPlay: true), words)
+        }
+        XCTAssertEqual(Plain.problem(tv + "the code or password is wrong (M4)", language: "en", airPlay: true),
+                       "The code or password did not fit (M4). Try again.")
+        XCTAssertEqual(Plain.problem(tv + "it is busy playing for another device", language: "en", airPlay: true),
+                       "The TV is showing another device. Stop that there, or wait.", "no step: the busy words")
         XCTAssertEqual(Plain.problem("TV (M2) office: it does not pair now (M4)", language: "en"),
                        "The TV does not take new connections now (M4). Try again later.", "the last step named")
     }

@@ -29,6 +29,9 @@ enum AirPlayDevice {
         case m6NoIdentifier = "m6_no_identifier"
         /// M6 sealed with another key.
         case m6Undecryptable = "m6_undecryptable"
+        /// M6 without its key, or without its signature (the Mac's tests only).
+        case m6NoKey = "m6_no_key"
+        case m6NoSignature = "m6_no_signature"
         /// pair-verify M2 signed with another key than the one paired.
         case v2BadSignature = "v2_bad_signature"
         /// pair-verify M4 with error 2 (it forgot us).
@@ -90,8 +93,13 @@ enum AirPlayDevice {
                 // A signature over other bytes: the key and identifier are right, the signature is not.
                 let sig = Array(try! me.signature(for: fault == .m6BadSignature ? Array("not what M6 signs".utf8)
                                                       : ax + id + pk))
-                let mine = fault == .m6NoIdentifier ? TLV8.write([(TLV8.publicKey, pk), (TLV8.signature, sig)])
-                    : TLV8.write([(TLV8.identifier, id), (TLV8.publicKey, pk), (TLV8.signature, sig)])
+                let mine: [UInt8]
+                switch fault {
+                case .m6NoIdentifier: mine = TLV8.write([(TLV8.publicKey, pk), (TLV8.signature, sig)])
+                case .m6NoKey: mine = TLV8.write([(TLV8.identifier, id), (TLV8.signature, sig)])
+                case .m6NoSignature: mine = TLV8.write([(TLV8.identifier, id), (TLV8.publicKey, pk)])
+                default: mine = TLV8.write([(TLV8.identifier, id), (TLV8.publicKey, pk), (TLV8.signature, sig)])
+                }
                 let sealKey = fault == .m6Undecryptable ? HAP.random(32) : sk
                 let out = TLV8.write([(TLV8.state, [6]),
                                       (TLV8.encryptedData, HAP.seal(sealKey, HAP.label("PS-Msg06"), aad: [], mine))])

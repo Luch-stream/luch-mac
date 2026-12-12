@@ -22,7 +22,7 @@ public enum HAPTranscript {
         /// The SRP key once M4's proof is checked.
         public func m4(_ m4: [UInt8]) throws -> [UInt8] { try setup.m4(m4) }
         public func m5(ourID: String, seed: [UInt8]) -> [UInt8] { setup.m5(ourID: ourID, seed: seed) }
-        /// The device's pairing id and key, its signature checked.
+        /// The device's pairing id and key (a signature that does not match is not held against it: HAP.Setup.checkedM6).
         public func m6(_ m6: [UInt8], ourID: String, seed: [UInt8]) throws -> (id: [UInt8], key: [UInt8]) {
             let p = try setup.m6(m6, ourID: ourID, seed: seed)
             return (p.theirID, p.theirKey)
