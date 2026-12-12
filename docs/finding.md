@@ -44,8 +44,18 @@ luchctl direct off                          # leave its network now and go back
 ## IPv6 and AWDL
 
 IPv6 works end to end (PROTOCOL.md 2, luch-parity spec/addresses.json): DNS-SD resolves every address of a receiver,
-both families, and takes IPv4 first, a global or unique-local IPv6 address when there is none, a link-local IPv6 one
-with its zone (`fe80::…%en0`) after that (`pickAddress`, LuchProto's `HostAddress`). The plain and TLS control
+both families, and keeps every one worth trying in order (`orderAddresses`): IPv4 on one of this Mac's networks
+first, other IPv4, global or unique-local IPv6, a link-local IPv6 one with its zone (`fe80::…%en0`), IPv4
+link-local last. An address on a network this Mac has on a container's or VM's bridge (Docker's `172.17.0.1`) is that
+bridge, never the receiver, and is left out. A connection races them (`raceConnect`, `TLSLink.race`): the first at
+once, the next when it fails (a refusal) or 250 ms after it started; the first connection made is kept, every
+failure is logged, and the session's media goes to the address that answered. A receiver that announces an IPv6
+address it does not listen on is still reached over IPv4.
+
+The Mac's receiver registers its service once per interface `announceAddresses` gives (its LANs, the default route's
+first, never a VPN or a container's or VM's bridge; Internet Sharing's `bridge100` is a LAN here), plus Apple's
+peer-to-peer Wi-Fi, and registers again when the interfaces change. Its host's A and AAAA records are
+mDNSResponder's, answered on each interface with that interface's addresses. The plain and TLS control
 channels, the probe, the media, the ask port and the file server the TV fetches from all take either family, bound to
 the interface (`IPV6_BOUND_IF`, or the zone); the receiver listens dual-stack and takes media only from the control
 connection's address in either family. QR links and "Add by address" read `host=[2001:db8::20]`, a zone dropped, and

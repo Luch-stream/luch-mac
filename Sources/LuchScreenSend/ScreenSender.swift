@@ -175,7 +175,7 @@ public final class ScreenSender: @unchecked Sendable {
 
     /// The whole broadcast; returns why it ended, nil when stopped here.
     private func session() async -> String? {
-        let r = setup.receiver
+        var r = setup.receiver
         set(.connecting)
         let hello = HelloPayload(app: setup.app, id: setup.id, name: setup.name, v: Int(Proto.version),
                                  want: ["mirror"])
@@ -197,6 +197,8 @@ public final class ScreenSender: @unchecked Sendable {
             }
         }
         guard let connection else { return nil }
+        // The media goes where the control connection was made (of all its addresses, the first that answered).
+        r = connection.receiver
         let ctl = connection.channel
         lock.withLock { channel = ctl }
         if isStopping { return nil }

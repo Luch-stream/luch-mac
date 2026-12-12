@@ -61,6 +61,30 @@ public actor AsyncControlChannel {
         return await start(link: link, secure: false)
     }
 
+    /// The plain port over the first of `targets` that answers (the race of `raceConnect`), and which one it is.
+    public static func open(_ targets: [ReceiverAddress], port: UInt16,
+                            timeout: TimeInterval = 5) async -> (AsyncControlChannel, Int)? {
+        guard let won = try? await offloaded({ () -> (ControlLink, Int)? in
+            let r = raceConnect(targets, port: port, each: timeout)
+            guard let fd = r.fd, let at = r.winner else { return nil }
+            log("control: connected to \(hostPort(targets[at].address, port)) via ifindex \(targets[at].interfaceIndex)")
+            return (SocketLink(fd: fd), at)
+        }) else { return nil }
+        return (await start(link: won.0, secure: false), won.1)
+    }
+
+    /// TLS over the first of `targets` that answers (TLSLink.race), and which one it is.
+    public static func openTLS(_ targets: [ReceiverAddress], port: UInt16, me: SenderCertificate,
+                               pinned: Fingerprint?, timeout: TimeInterval = 5) async throws
+        -> (AsyncControlChannel, Fingerprint, Int) {
+        let won = try await offloaded {
+            try TLSLink.race(targets, port: port, identity: me.identity, pinned: pinned, timeout: timeout)
+        }
+        let t = targets[won.winner]
+        log("control: TLS to \(hostPort(t.address, port)) via ifindex \(t.interfaceIndex)")
+        return (await start(link: won.link, secure: true), won.fp, won.winner)
+    }
+
     /// TLS to the receiver's TLS port (PROTOCOL.md 3a); the receiver's certificate is taken only when pinned.
     public static func openTLS(ip: String, port: UInt16, interfaceIndex: UInt32, me: SenderCertificate,
                                pinned: Fingerprint?, timeout: TimeInterval = 5) async throws

@@ -29,6 +29,9 @@ public enum ConnectError: Error, LocalizedError {
 public struct Connection: Sendable {
     public let channel: AsyncControlChannel
     public let welcome: Message
+    /// The receiver at the address the connection was made to (of all it has, the first that answered): the media
+    /// goes there.
+    public let receiver: Receiver
     public var secure: Bool { channel.secure }
 }
 
@@ -98,27 +101,34 @@ public final class Connector: @unchecked Sendable {
 
         let ctl: AsyncControlChannel
         var theirs: Fingerprint?
+        // Every address it has, raced (PROTOCOL.md 2): one that refuses (an IPv6 address the receiver does not
+        // listen on) gives the next its turn at once.
+        let tries = r.tries
+        var reached = r
         if let me {
             do {
-                (ctl, theirs) = try await AsyncControlChannel.openTLS(ip: r.address, port: r.tlsPort,
-                                                                     interfaceIndex: r.interfaceIndex, me: me,
-                                                                     pinned: pinned, timeout: timeout)
+                let won: Int
+                (ctl, theirs, won) = try await AsyncControlChannel.openTLS(tries, port: r.tlsPort, me: me,
+                                                                          pinned: pinned, timeout: timeout)
+                reached = r.at(tries[won])
             } catch TLSError.pinMismatch {
                 throw ConnectError.refused("\(r.name): \(pinMismatch). If it was reset or Luch was reinstalled on it, "
                     + "`luchctl forget \(r.id)` and pair again")
             } catch {
                 throw ConnectError.failed("\(r.name) (\(r.address)%\(r.interfaceName)): \(error.localizedDescription)")
             }
+            let at = reached
             await ctl.onReports { [weak ctl, dir] msg in
                 guard let ctl else { return }
-                await Reports.take(msg, from: r, on: ctl, base: dir)
+                await Reports.take(msg, from: at, on: ctl, base: dir)
             }
         } else {
-            guard let plain = await AsyncControlChannel.open(ip: r.address, port: r.port,
-                                                             interfaceIndex: r.interfaceIndex, timeout: timeout) else {
-                throw ConnectError.failed("\(r.name) (\(r.address):\(r.port)): cannot connect")
+            guard let (plain, won) = await AsyncControlChannel.open(tries, port: r.port, timeout: timeout) else {
+                throw ConnectError.failed("\(r.name) (\(tries.map { hostPort($0.address, r.port) }.joined(separator: ", "))): "
+                    + "cannot connect")
             }
             ctl = plain
+            reached = r.at(tries[won])
         }
 
         var h = hello
@@ -141,8 +151,8 @@ public final class Connector: @unchecked Sendable {
             await ctl.bye()
             throw ConnectError.refused("\(r.name) let this computer in without pairing: not trusted, nothing sent")
         case .welcome:
-            log("connected to \(r.name) (\(r.address) via \(r.interfaceName)\(ctl.secure ? ", TLS" : ", not encrypted"))")
-            return Connection(channel: ctl, welcome: first)
+            log("connected to \(r.name) (\(reached.address) via \(reached.interfaceName)\(ctl.secure ? ", TLS" : ", not encrypted"))")
+            return Connection(channel: ctl, welcome: first, receiver: reached)
         case let .pair(pair) where !mayPair:
             await ctl.closeChannel("pairing not asked for")
             throw ConnectError.pairingNeeded(id: r.id, name: r.name, allowFirst: pair.step == "allow")

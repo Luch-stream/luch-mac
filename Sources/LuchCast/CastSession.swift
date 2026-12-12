@@ -214,7 +214,7 @@ public final class CastSession: @unchecked Sendable {
         let c = try await connector.open(r, hello: HelloPayload(app: app, id: id, name: name, v: Int(Proto.version),
                                                                 want: ["media", "photo", "reports", "show"]))
         guard case let .welcome(welcome) = c.welcome else { throw CastError.bad("\(r.name): not a welcome") }
-        let s = CastSession(receiver: r, ctl: c.channel, welcome: welcome)
+        let s = CastSession(receiver: c.receiver, ctl: c.channel, welcome: welcome)
         s.volumeNow = welcome.volume
         let stream = await c.channel.eventStream()
         s.events = Task { [weak s] in

@@ -44,6 +44,214 @@ final class AddressTests: XCTestCase {
         }
     }
 
+    private func found(_ r: [String: Any]) -> [(address: String, interface: String)] {
+        (r["found"] as? [[String: Any]] ?? []).map {
+            (address: $0["addr"] as? String ?? "", interface: $0["iface"] as? String ?? "")
+        }
+    }
+
+    func testTheOrderTriedIsTheSpecs() throws {
+        let rows = try spec()["order"] as? [[String: Any]] ?? []
+        XCTAssertEqual(rows.count, 13)
+        for r in rows {
+            let id = r["id"] as? String ?? ""
+            let own = try (r["own"] as? [[String: Any]] ?? []).map {
+                try XCTUnwrap(OwnAddress(interface: $0["iface"] as? String ?? "", cidr: $0["addr"] as? String ?? ""), id)
+            }
+            XCTAssertEqual(orderAddresses(found(r), own: own), r["want"] as? [String], id)
+            // pick is order with no own addresses, its first.
+            if own.isEmpty { XCTAssertEqual(pickAddress(found(r)), orderAddresses(found(r), own: []).first, id) }
+        }
+    }
+
+    func testWhatIsAnnouncedIsTheSpecs() throws {
+        let rows = try spec()["announce"] as? [[String: Any]] ?? []
+        XCTAssertEqual(rows.count, 11)
+        for r in rows {
+            let id = r["id"] as? String ?? ""
+            let ifaces = (r["ifaces"] as? [[String: Any]] ?? []).map { i in
+                AnnounceInterface(name: i["name"] as? String ?? "",
+                                  addresses: (i["addrs"] as? [String] ?? []).compactMap {
+                                      OwnAddress(interface: "", cidr: $0)?.address
+                                  },
+                                  up: i["up"] as? Bool ?? false, loopback: i["loopback"] as? Bool ?? false,
+                                  defaultRoute: i["default_route"] as? Bool ?? false)
+            }
+            let listens = try XCTUnwrap(Listens(rawValue: r["listens"] as? String ?? ""), id)
+            let got = announceAddresses(ifaces, listens: listens, only: r["only"] as? String)
+            let want = (r["want"] as? [[String: Any]] ?? []).map { "\($0["iface"] as? String ?? "") \($0["addr"] as? String ?? "")" }
+            XCTAssertEqual(got.map { "\($0.interface) \($0.address)" }, want, id)
+        }
+    }
+
+    /// The race on real sockets on loopback: a refused port and a listening one.
+    func testTheRaceIsTheSpecs() throws {
+        let rows = try spec()["fallback"] as? [[String: Any]] ?? []
+        XCTAssertEqual(rows.count, 3)
+        for r in rows {
+            let id = r["id"] as? String ?? ""
+            let (targets, ports, keep) = try loopbackTargets(r["targets"] as? [[String: Any]] ?? [])
+            defer { keep.forEach { close($0) } }
+            let want = try XCTUnwrap(r["want"] as? [String: Any], id)
+            // A receiver has one port on all its addresses: one port free on both loopback addresses serves them.
+            let start = Date()
+            let got = raceConnect(targets, port: ports, each: 2)
+            let ms = Date().timeIntervalSince(start) * 1000
+            if let fd = got.fd { close(fd) }
+            XCTAssertEqual(got.winner.map { targets[$0].address }, want["connected"] as? String, id)
+            XCTAssertEqual(got.failed.map { targets[$0.at].address }, want["failed"] as? [String], id)
+            XCTAssertLessThan(ms, Double(want["within_ms"] as? Int ?? 0), id)
+        }
+    }
+
+    /// One port free on both loopback addresses; each target listening there or closed (it refuses).
+    private func loopbackTargets(_ rows: [[String: Any]]) throws -> ([ReceiverAddress], UInt16, [Int32]) {
+        for _ in 0..<20 {
+            var keep: [Int32] = []
+            var port: UInt16 = 0
+            var ok = true
+            for t in rows {
+                let a = try XCTUnwrap(HostAddress(t["addr"] as? String ?? ""))
+                let fd = socket(a.socketFamily, SOCK_STREAM, 0)
+                var on: Int32 = 1
+                setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, socklen_t(MemoryLayout<Int32>.size))
+                if a.isV6 { setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &on, socklen_t(MemoryLayout<Int32>.size)) }
+                guard a.withSockaddr(port: port, { Darwin.bind(fd, $0, $1) }) == 0 else {
+                    close(fd)
+                    ok = false
+                    break
+                }
+                if port == 0 { port = socketPort(fd) }
+                if t["listens"] as? Bool == true { Darwin.listen(fd, 4) }
+                keep.append(fd)
+            }
+            if ok {
+                // Closed once every one is bound: the port refuses there (a socket bound but not listening on macOS
+                // drops the connection instead, a silent address).
+                for (i, t) in rows.enumerated() where t["listens"] as? Bool != true {
+                    close(keep[i])
+                    keep[i] = -1
+                }
+                keep.removeAll { $0 < 0 }
+                let targets = try rows.map { t -> ReceiverAddress in
+                    let a = try XCTUnwrap(HostAddress(t["addr"] as? String ?? ""))
+                    return ReceiverAddress(address: a.description, interfaceIndex: 0)
+                }
+                return (targets, port, keep)
+            }
+            keep.forEach { close($0) }
+        }
+        throw XCTSkip("no port free on both loopback addresses")
+    }
+
+    func testNotALanIsTheSpecs() throws {
+        let o = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: fixture("not_a_lan.json"))) as? [String: Any])
+        XCTAssertEqual(notALan, o["not_a_lan"] as? [String])
+        XCTAssertFalse(notALan.contains { "bridge100".hasPrefix($0) }, "Internet Sharing's bridge is a LAN on a Mac")
+    }
+
+    /// The field report: a receiver on Wi-Fi with Docker's bridge, the sender with Docker too. The bridge's address
+    /// is this Mac's own bridge, never the receiver; the Wi-Fi's IPv4 comes first, IPv6 after it, nothing dropped.
+    func testADockerBridgeIsNeverTriedAndEveryOtherAddressIs() {
+        let own = [OwnAddress(interface: "en0", cidr: "192.168.0.10/24")!,
+                   OwnAddress(interface: "bridge100", cidr: "192.168.2.1/24")!,
+                   OwnAddress(interface: "docker0", cidr: "172.17.0.1/16")!,
+                   OwnAddress(interface: "vmnet8", cidr: "172.16.5.1/24")!]
+        let got = orderAddresses([("fe80::1c78:19ff:fe7f:d6dd", "en0"), ("172.17.0.1", "en0"), ("2001:db8::26", "en0"),
+                                  ("172.16.5.7", "en0"), ("192.168.0.26", "en0"), ("192.168.2.5", "bridge100"),
+                                  ("fe80::42:acff:fe11:1", "docker0")], own: own)
+        XCTAssertEqual(got, ["192.168.0.26", "192.168.2.5", "2001:db8::26", "fe80::1c78:19ff:fe7f:d6dd%en0"])
+    }
+
+    /// A receiver that announced an IPv6 address it does not listen on: the refusal gives the IPv4 one its turn at
+    /// once (not after the 250 ms), and the connection is the IPv4 one.
+    func testARefusingIPv6AddressGivesTheNextItsTurnAtOnce() throws {
+        let (targets, port, keep) = try loopbackTargets([["addr": "::1", "listens": false],
+                                                         ["addr": "127.0.0.1", "listens": true]])
+        defer { keep.forEach { close($0) } }
+        let start = Date()
+        let got = raceConnect(targets, port: port, each: 2)
+        defer { if let fd = got.fd { close(fd) } }
+        XCTAssertLessThan(Date().timeIntervalSince(start), AddressRace.stagger)
+        XCTAssertEqual(got.winner, 1)
+        XCTAssertEqual(got.failed.map(\.at), [0])
+        XCTAssertNotNil(got.fd)
+    }
+
+    /// An address that never answers (a black hole) holds the next back 250 ms, no longer.
+    func testASilentAddressHoldsTheNextBackAQuarterSecond() throws {
+        let (targets, port, keep) = try loopbackTargets([["addr": "127.0.0.1", "listens": true]])
+        defer { keep.forEach { close($0) } }
+        // TEST-NET-1: routed nowhere, a connect there waits.
+        let start = Date()
+        let got = raceConnect([ReceiverAddress(address: "192.0.2.1", interfaceIndex: 0)] + targets, port: port, each: 2)
+        defer { if let fd = got.fd { close(fd) } }
+        let s = Date().timeIntervalSince(start)
+        XCTAssertEqual(got.winner, 1)
+        if got.failed.isEmpty { XCTAssertGreaterThanOrEqual(s, AddressRace.stagger * 0.9) }
+        XCTAssertLessThan(s, 1.5)
+    }
+
+    /// The field report end to end: a receiver listening on IPv4 alone, announced at IPv6 first. The connector
+    /// reaches it over IPv4, and the session's receiver (where the media goes) is the address that answered.
+    func testTheConnectorReachesAReceiverWhoseFirstAddressRefuses() throws {
+        let rx = LoopbackReceiver(id: "v4-rx", name: "Four", family: AF_INET)
+        let all = [ReceiverAddress(address: "::1", interfaceIndex: 0),
+                   ReceiverAddress(address: "127.0.0.1", interfaceIndex: 0)]
+        let r = LuchNet.Receiver(id: "v4-rx", name: "Four", model: "", address: "::1", interfaceName: "lo0",
+                                 interfaceIndex: 0, port: rx.port, service: "v4-rx", addresses: all)
+        let connector = Connector(dir: try tempDir(), certificate: { throw POSIXError(.ENOENT) })
+        let start = Date()
+        let c = try runBlocking {
+            try await connector.open(r, hello: HelloPayload(app: "test", id: "mac-1", name: "Mac", v: 0, want: ["mirror"]))
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(start), 1)
+        XCTAssertEqual(c.receiver.address, "127.0.0.1")
+        try? runBlocking { await c.channel.bye() }
+    }
+
+    /// TLS races too: an address that never answers holds the next back a quarter second, and the TLS connection is
+    /// the next one's.
+    func testTLSRacesPastASilentAddress() throws {
+        let tv = try FakeTLSReceiver(dir: try tempDir())
+        let me = try SenderCertificate.load(dir: try tempDir())
+        let start = Date()
+        let won = try TLSLink.race([ReceiverAddress(address: "192.0.2.1", interfaceIndex: 0),
+                                    ReceiverAddress(address: "127.0.0.1", interfaceIndex: 0)],
+                                   port: tv.port, identity: me.identity, pinned: nil, timeout: 3)
+        let s = Date().timeIntervalSince(start)
+        XCTAssertEqual(won.winner, 1)
+        XCTAssertEqual(won.fp, tv.certificate.fp)
+        XCTAssertLessThan(s, 1.5)
+        won.link.close()
+    }
+
+    /// The receiver kept by discovery tries its addresses in order; one set by hand is tried alone.
+    func testAReceiverTriesItsAddressesInOrder() {
+        let all = [ReceiverAddress(address: "192.168.0.26", interfaceIndex: 4),
+                   ReceiverAddress(address: "2001:db8::26", interfaceIndex: 4)]
+        var r = LuchNet.Receiver(id: "rx", name: "Living room TV", model: "", address: "192.168.0.26",
+                                 interfaceName: "en0", interfaceIndex: 4, port: 47800, service: "rx", addresses: all)
+        XCTAssertEqual(r.tries, all)
+        XCTAssertEqual(r.at(all[1]).address, "2001:db8::26")
+        r.address = "10.0.0.5"
+        XCTAssertEqual(r.tries.map(\.address), ["10.0.0.5"])
+    }
+
+    /// The app hands the broadcast extension every address (BroadcastLink's `more`); the extension keeps only those
+    /// on this device's network.
+    func testTheExtensionIsHandedEveryAddress() throws {
+        let all = [ReceiverAddress(address: "192.168.0.26", interfaceIndex: 4),
+                   ReceiverAddress(address: "2001:db8::26", interfaceIndex: 4),
+                   ReceiverAddress(address: "fe80::1%lo0", interfaceIndex: 1)]
+        let r = LuchNet.Receiver(id: "rx", name: "Living room TV", model: "", address: "192.168.0.26",
+                                 interfaceName: "en0", interfaceIndex: 4, port: 47800, service: "rx", addresses: all)
+        let line = BroadcastLink.encode(.target(BroadcastLink.Target(r)))
+        guard case let .target(t)? = BroadcastLink.decode(line) else { return XCTFail("no target") }
+        XCTAssertEqual(t.more, Array(all.dropFirst()))
+        XCTAssertEqual(t.receiver.tries.first, all[0])
+    }
+
     func testAnAddressKeepsItsZoneAndReadsWhatASocketSays() throws {
         let ll = try XCTUnwrap(HostAddress("fe80::1%lo0"))
         XCTAssertEqual(ll.description, "fe80::1%lo0")

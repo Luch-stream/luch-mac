@@ -217,7 +217,10 @@ final class ControlServer: @unchecked Sendable {
     private var idleSeconds = 0
     private var lastMessageAt = Date()
     private var askedKeyframe = false
-    private var registerRef: DNSServiceRef?
+    /// The announcement, one registration per interface it goes out on (by DNS-SD's index). On `bonjourQueue`.
+    private var registerRefs: [UInt32: DNSServiceRef] = [:]
+    /// Follows the interfaces coming and going: the announcement follows them (announceOn). On `bonjourQueue`.
+    private var pathMonitor: NWPathMonitor?
     private let bonjourQueue = DispatchQueue(label: "luch.viewer.bonjour")
     private let wantedPort: UInt16
     private let announce: Bool
@@ -279,10 +282,12 @@ final class ControlServer: @unchecked Sendable {
         }
         tlsListener?.cancel()
         tlsListener = nil
-        if let ref = registerRef {
-            // On the queue its replies come in on, as DNS-SD wants it.
-            bonjourQueue.async { DNSServiceRefDeallocate(ref) }
-            registerRef = nil
+        // On the queue its replies come in on, as DNS-SD wants it.
+        bonjourQueue.async { [self] in
+            pathMonitor?.cancel()
+            pathMonitor = nil
+            for ref in registerRefs.values { DNSServiceRefDeallocate(ref) }
+            registerRefs = [:]
         }
     }
 
@@ -297,7 +302,60 @@ final class ControlServer: @unchecked Sendable {
         return entries
     }
 
+    /// The families the plain port takes (its socket's: IPv6 dual-stack, or IPv4 alone where IPv6 is off).
+    private var listens: Listens {
+        var ss = sockaddr_storage()
+        var len = socklen_t(MemoryLayout<sockaddr_storage>.size)
+        let ok = withUnsafeMutablePointer(to: &ss) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(listenFD, $0, &len) }
+        }
+        return ok == 0 && Int32(ss.ss_family) == AF_INET ? .ipv4 : .both
+    }
+
+    /// The DNS-SD interface indexes the announcement goes out on (PROTOCOL.md 2, `announceAddresses`): every LAN
+    /// interface with an address of a family the receiver listens on, never a container's or virtual machine's
+    /// bridge or a VPN (Internet Sharing's bridge100 is a LAN: its clients find this Mac there), and Apple's
+    /// peer-to-peer Wi-Fi as DNS-SD names it (kDNSServiceInterfaceIndexP2P). The host's own A and AAAA records are
+    /// mDNSResponder's: it answers on each interface with that interface's addresses, so an interface left out here
+    /// gives no address of this receiver; which families it announces there is not this app's to choose.
+    static func announceOn(_ ifaces: [AnnounceInterface], listens: Listens) -> [UInt32] {
+        var out: [UInt32] = []
+        for a in announceAddresses(ifaces, listens: listens, only: nil) {
+            let index = isPeerToPeer(a.interface) ? UInt32(kDNSServiceInterfaceIndexP2P)
+                : ifaces.first { $0.name == a.interface }?.index ?? 0
+            if index != 0, !out.contains(index) { out.append(index) }
+        }
+        return out
+    }
+
     private func advertise(port: UInt16) {
+        let listens = self.listens
+        bonjourQueue.async { [self] in
+            reannounce(port: port, listens: listens)
+            // Wi-Fi joined or left, a cable, a VPN: the interfaces are looked at again.
+            let monitor = NWPathMonitor()
+            monitor.pathUpdateHandler = { [weak self] _ in self?.reannounce(port: port, listens: listens) }
+            monitor.start(queue: bonjourQueue)
+            pathMonitor = monitor
+        }
+    }
+
+    /// Registers on the interfaces `announceOn` gives now and lets go of the others. On `bonjourQueue`.
+    private func reannounce(port: UInt16, listens: Listens) {
+        guard running else { return }
+        let want = Self.announceOn(announceInterfaces(), listens: listens)
+        for (index, ref) in registerRefs where !want.contains(index) {
+            DNSServiceRefDeallocate(ref)
+            registerRefs[index] = nil
+            log("viewer: no longer advertised on interface \(index)")
+        }
+        for index in want where registerRefs[index] == nil {
+            if let ref = register(port: port, on: index) { registerRefs[index] = ref }
+        }
+    }
+
+    /// One registration of the announcement on DNS-SD's interface `index`. On `bonjourQueue`.
+    private func register(port: UInt16, on index: UInt32) -> DNSServiceRef? {
         var txt: [UInt8] = []
         let entries = Self.txt(
             id: id, name: name, model: ReceiveCaps.model(),
@@ -307,29 +365,31 @@ final class ControlServer: @unchecked Sendable {
             txt.append(UInt8(bytes.count))
             txt.append(contentsOf: bytes)
         }
-        let context = Unmanaged.passUnretained(self).toOpaque()
+        let p2p = index == UInt32(kDNSServiceInterfaceIndexP2P)
+        var ref: DNSServiceRef?
         let error = txt.withUnsafeBufferPointer { buffer in
             DNSServiceRegister(
-                // IncludeP2P: also over Apple's peer-to-peer Wi-Fi, for a device with no router in common.
-                &registerRef, DNSServiceFlags(kDNSServiceFlagsIncludeP2P), 0, name, Proto.receiverType, nil,
+                // IncludeP2P on Apple's peer-to-peer Wi-Fi alone: a device with no router in common finds it there.
+                &ref, p2p ? DNSServiceFlags(kDNSServiceFlagsIncludeP2P) : 0, index, name, Proto.receiverType, nil,
                 nil,
                 port.bigEndian, UInt16(buffer.count), buffer.baseAddress,
                 { _, flags, err, regName, regType, _, ctx in
                     let text = regName.map { String(cString: $0) } ?? "?"
                     let kind = regType.map { String(cString: $0) } ?? "?"
                     log("viewer: bonjour reply err=\(err) name=\(text) type=\(kind) ctx=\(ctx != nil)")
-                }, context)
+                }, nil)
         }
-        if error != kDNSServiceErr_NoError {
-            logFailure("viewer", "bonjour register failed: \(error)")
-        } else if let ref = registerRef {
-            log(
-                "viewer: advertised \(Proto.receiverType) as \(name) on port \(port)"
-                    + (tlsPort > 0 ? ", TLS on \(tlsPort)" : ""))
-            // Its replies come in on a queue of its own: no thread of the shared pool waits on it.
-            let err = DNSServiceSetDispatchQueue(ref, bonjourQueue)
-            if err != kDNSServiceErr_NoError { log("viewer: bonjour replies not taken: \(err)") }
+        guard error == kDNSServiceErr_NoError, let ref else {
+            logFailure("viewer", "bonjour register on interface \(index) failed: \(error)")
+            return nil
         }
+        log(
+            "viewer: advertised \(Proto.receiverType) as \(name) on port \(port)"
+                + (tlsPort > 0 ? ", TLS on \(tlsPort)" : "") + " on interface \(p2p ? "p2p" : String(index))")
+        // Its replies come in on a queue of its own: no thread of the shared pool waits on it.
+        let err = DNSServiceSetDispatchQueue(ref, bonjourQueue)
+        if err != kDNSServiceErr_NoError { log("viewer: bonjour replies not taken: \(err)") }
+        return ref
     }
 
     // MARK: - connections
