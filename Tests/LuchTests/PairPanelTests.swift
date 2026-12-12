@@ -29,6 +29,13 @@ final class PairPanelTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(seconds))
     }
 
+    /// Lets the main queue run until `done`, or 5 s: a test alone in its process (swift test --parallel) makes its
+    /// first panel cold, which can take longer than spin()'s tenth of a second.
+    private func spin(until done: () -> Bool) {
+        let end = Date().addingTimeInterval(5)
+        while !done(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+    }
+
     /// The windows of this process the window server still shows, at the panels' level.
     private func panelsOnScreen() -> Int {
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
@@ -113,7 +120,7 @@ final class PairPanelTests: XCTestCase {
         let prompt = PanelPrompt()
         let close = prompt.ask(.code(sender: "iPhone", code: "123456")) { _ in }
         close?()
-        spin()
+        spin(until: { PairPanels.up == nil })
         XCTAssertNil(PairPanels.up)
         XCTAssertEqual(panelsOnScreen(), 0)
     }

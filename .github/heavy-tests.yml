@@ -1,0 +1,31 @@
+# The statistical sound tests: minutes of simulated rooms and networks each. CI runs them when a change touches what
+# they test (the paths below, for dorny/paths-filter in macos.yml), on every v* tag, and when a run is started by hand
+# with "heavy tests" ticked; otherwise they are skipped and every other test runs.
+#
+#   CalibrationTests, CalibrateGroupTests (~280 s of CPU)  the acoustic calibration and the group's timing
+#   PlayoutTests (~320 s)                                   the receiver's playout through simulated Wi-Fi
+#
+# The test classes are named in macos.yml's HEAVY (a swift test --filter / --skip pattern): keep the two together.
+heavy:
+  - Package.swift
+  - .github/heavy-tests.yml
+  - .github/workflows/macos.yml
+  # Calibration and the group
+  - Sources/LuchEngine/Calibration.swift
+  - Sources/LuchEngine/AcousticProbe.swift
+  - Sources/LuchEngine/Group.swift
+  - Sources/LuchEngine/ThisMac.swift
+  - Sources/LuchLocal/CalibrateText.swift
+  - Sources/LuchProto/**
+  - Tests/LuchTests/CalibrationTests.swift
+  - Tests/LuchTests/CalibrationSim.swift
+  - Tests/LuchTests/CalibrateGroupTests.swift
+  # The playout and what it plays (Opus)
+  - Sources/LuchPlayout/**
+  - Sources/CLuchAtomics/**
+  - Sources/LuchAudio/**
+  - Sources/COpus/**
+  - Sources/LuchMedia/Audio.swift
+  - Sources/LuchReceive/PcmFrames.swift
+  - Tests/LuchTests/PlayoutTests.swift
+  - Tests/LuchTests/PlayoutSim.swift
