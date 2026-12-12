@@ -35,59 +35,47 @@ final class TLSLink: ControlLink, @unchecked Sendable {
 
     static func connect(ip: String, port: UInt16, interfaceIndex: UInt32, identity: SecIdentity,
                         pinned: Fingerprint?, timeout: TimeInterval) throws -> (TLSLink, Fingerprint) {
-        let queue = DispatchQueue(label: "luch.tls")
-        let tls = NWProtocolTLS.Options()
-        let sec = tls.securityProtocolOptions
-        sec_protocol_options_set_min_tls_protocol_version(sec, .TLSv12)
-        guard let me = sec_identity_create(identity) else { throw TLSError.failed("no TLS identity") }
-        sec_protocol_options_set_local_identity(sec, me)
-        let seen = Box<Fingerprint?>(nil)
-        sec_protocol_options_set_verify_block(sec, { _, trust, complete in
-            let chain = SecTrustCopyCertificateChain(sec_trust_copy_ref(trust).takeRetainedValue()) as? [SecCertificate]
-            guard let leaf = chain?.first else { return complete(false) }
-            let fp = fingerprint([UInt8](SecCertificateCopyData(leaf) as Data))
-            seen.value = fp
-            complete(pinned == nil || pinned == fp)
-        }, queue)
-        let tcp = NWProtocolTCP.Options()
-        tcp.noDelay = true
-        tcp.connectionTimeout = max(1, Int(timeout.rounded(.up)))
-        let params = NWParameters(tls: tls, tcp: tcp)
-        // Section 2: the interface the receiver was found on, never the default route (a VPN's). Apple's
-        // peer-to-peer Wi-Fi is let in: a receiver found there (an iPhone, a Mac, no router between) is reached
-        // over it, by its link-local address whose zone is awdl0.
-        params.includePeerToPeer = true
-        if interfaceIndex != 0, let i = nwInterface(index: interfaceIndex) { params.requiredInterface = i }
-        guard let nwPort = NWEndpoint.Port(rawValue: port) else { throw TLSError.failed("bad port \(port)") }
-        guard let host = nwHost(ip) else { throw TLSError.failed("\(ip) is not an IP address") }
-        let conn = NWConnection(host: host, port: nwPort, using: params)
+        let won = try race([ReceiverAddress(address: ip, interfaceIndex: interfaceIndex)], port: port,
+                           identity: identity, pinned: pinned, timeout: timeout)
+        return (won.link, won.fp)
+    }
 
-        let done = DispatchSemaphore(value: 0)
-        let outcome = Box<String?>(nil)
-        conn.stateUpdateHandler = { state in
-            switch state {
-            case .ready:
-                done.signal()
-            case let .failed(e), let .waiting(e):
-                // Waiting is a refused or unreachable port: no use trying again here, the caller says so.
-                if outcome.value == nil { outcome.value = e.localizedDescription }
-                done.signal()
-            default:
-                break
+    /// TLS to the first of `targets` that answers (PROTOCOL.md 2, the race of `raceConnect`): the first at once, each
+    /// next when one failed or `stagger` after the last started; the first connection made is kept, the others
+    /// cancelled, every failure logged. `timeout`: how long one address may take. Network.framework says a connection
+    /// is ready once its TLS handshake is done and has no event for the TCP connection before it: here the quarter
+    /// second runs to the handshake, so a receiver slower than that to shake hands gets the next address tried beside
+    /// it, and whichever is ready first is kept.
+    static func race(_ targets: [ReceiverAddress], port: UInt16, identity: SecIdentity, pinned: Fingerprint?,
+                     timeout: TimeInterval, stagger: TimeInterval = AddressRace.stagger) throws
+        -> (link: TLSLink, fp: Fingerprint, winner: Int) {
+        guard !targets.isEmpty else { throw TLSError.failed("no address to connect to") }
+        guard let nwPort = NWEndpoint.Port(rawValue: port) else { throw TLSError.failed("bad port \(port)") }
+        guard let me = sec_identity_create(identity) else { throw TLSError.failed("no TLS identity") }
+        let race = TLSRace(targets: targets, port: nwPort, me: me, pinned: pinned, timeout: timeout, stagger: stagger)
+        let inTime = race.run()
+        return try race.queue.sync {
+            race.ended = true
+            let won = race.winner.map { race.attempts[$0] }
+            for a in race.attempts where a !== won {
+                a.conn?.stateUpdateHandler = nil
+                a.conn?.cancel()
+                a.conn = nil
             }
+            guard let w = race.winner, let a = won, let conn = a.conn, let fp = a.seen else {
+                won?.conn?.cancel()
+                if race.mismatch { throw TLSError.pinMismatch }
+                let detail = targets.count == 1
+                    ? race.failures.first?.why ?? (inTime ? "no certificate" : "timed out")
+                    : race.failures.isEmpty ? "timed out"
+                    : race.failures.map { "\(hostPort(targets[$0.at].address, port)): \($0.why)" }.joined(separator: "; ")
+                let to = targets.count == 1 ? hostPort(targets[0].address, port) : "\(targets.count) addresses"
+                throw TLSError.failed("TLS to \(to): \(detail)")
+            }
+            conn.stateUpdateHandler = nil
+            a.conn = nil
+            return (TLSLink(conn), fp, w)
         }
-        conn.start(queue: queue)
-        let inTime = done.wait(timeout: .now() + timeout + 1) == .success
-        conn.stateUpdateHandler = nil
-        if let pinned, let fp = seen.value, fp != pinned {
-            conn.cancel()
-            throw TLSError.pinMismatch
-        }
-        guard inTime, outcome.value == nil, let fp = seen.value else {
-            conn.cancel()
-            throw TLSError.failed("TLS to \(hostPort(ip, port)): \(inTime ? outcome.value ?? "no certificate" : "timed out")")
-        }
-        return (TLSLink(conn), fp)
     }
 
     func write(_ data: Data) -> Bool {
@@ -180,5 +168,124 @@ final class Box<T>: @unchecked Sendable {
     var value: T {
         get { lock.lock(); defer { lock.unlock() }; return v }
         set { lock.lock(); v = newValue; lock.unlock() }
+    }
+}
+
+/// One TLS race's state. `@unchecked Sendable`: every field is read and written on `queue` alone (the connections'
+/// handlers, the verify blocks and the timers run there; `TLSLink.race` reads it there once `run` is over).
+private final class TLSRace: @unchecked Sendable {
+    final class Attempt: @unchecked Sendable { // on `queue` alone, as the race
+        var conn: NWConnection?
+        var seen: Fingerprint?
+        var over = false
+    }
+
+    let queue = DispatchQueue(label: "luch.tls")
+    let targets: [ReceiverAddress]
+    let port: NWEndpoint.Port
+    let me: sec_identity_t
+    let pinned: Fingerprint?
+    let timeout: TimeInterval
+    let stagger: TimeInterval
+    var attempts: [Attempt] = []
+    var failures: [(at: Int, why: String)] = []
+    var winner: Int?
+    var mismatch = false
+    /// Given up (`run` timed out) or over: no timer starts or logs anything after it.
+    var ended = false
+    private let done = DispatchSemaphore(value: 0)
+
+    init(targets: [ReceiverAddress], port: NWEndpoint.Port, me: sec_identity_t, pinned: Fingerprint?,
+         timeout: TimeInterval, stagger: TimeInterval) {
+        self.targets = targets
+        self.port = port
+        self.me = me
+        self.pinned = pinned
+        self.timeout = timeout
+        self.stagger = stagger
+    }
+
+    /// Whether it ended in time (one won, or every address failed).
+    func run() -> Bool {
+        queue.async { self.startNext(after: -1) }
+        return done.wait(timeout: .now() + Double(targets.count - 1) * stagger + timeout + 2) == .success
+    }
+
+    private func params(_ interfaceIndex: UInt32, _ attempt: Attempt) -> NWParameters {
+        let tls = NWProtocolTLS.Options()
+        let sec = tls.securityProtocolOptions
+        sec_protocol_options_set_min_tls_protocol_version(sec, .TLSv12)
+        sec_protocol_options_set_local_identity(sec, me)
+        // Weak: the connection holds its parameters, which hold this block (no cycle through the attempt).
+        sec_protocol_options_set_verify_block(sec, { [weak self, weak attempt, pinned] _, trust, complete in
+            let chain = SecTrustCopyCertificateChain(sec_trust_copy_ref(trust).takeRetainedValue()) as? [SecCertificate]
+            guard let leaf = chain?.first else { return complete(false) }
+            let fp = fingerprint([UInt8](SecCertificateCopyData(leaf) as Data))
+            attempt?.seen = fp
+            if let pinned, pinned != fp { self?.mismatch = true }
+            complete(pinned == nil || pinned == fp)
+        }, queue)
+        let tcp = NWProtocolTCP.Options()
+        tcp.noDelay = true
+        tcp.connectionTimeout = max(1, Int(timeout.rounded(.up)))
+        let params = NWParameters(tls: tls, tcp: tcp)
+        // Section 2: the interface the receiver was found on, never the default route (a VPN's). Apple's peer-to-peer
+        // Wi-Fi is let in: a receiver found there (an iPhone, a Mac, no router between) is reached over it, by its
+        // link-local address whose zone is awdl0.
+        params.includePeerToPeer = true
+        if interfaceIndex != 0, let i = nwInterface(index: interfaceIndex) { params.requiredInterface = i }
+        return params
+    }
+
+    /// Over when one won or every address failed.
+    private func check() {
+        if winner != nil || (attempts.count == targets.count && attempts.allSatisfy(\.over)) { done.signal() }
+    }
+
+    private func failed(_ at: Int, _ why: String) {
+        let a = attempts[at]
+        guard !a.over, winner == nil, !ended else { return }
+        a.over = true
+        a.conn?.cancel()
+        failures.append((at, why))
+        log("tls: \(hostPort(targets[at].address, port.rawValue)) failed: \(why)")
+        startNext(after: attempts.count - 1) // a failure starts the next at once
+        check()
+    }
+
+    /// The next address, unless it started already or one won.
+    private func startNext(after at: Int) {
+        guard winner == nil, !ended, attempts.count == at + 1, attempts.count < targets.count else { return }
+        let n = attempts.count
+        let t = targets[n]
+        let attempt = Attempt()
+        attempts.append(attempt)
+        guard let host = nwHost(t.address) else {
+            failed(n, "not an IP address")
+            return
+        }
+        let conn = NWConnection(host: host, port: port, using: params(t.interfaceIndex, attempt))
+        attempt.conn = conn
+        conn.stateUpdateHandler = { [self] state in
+            switch state {
+            case .ready:
+                guard winner == nil, !attempt.over else { return }
+                attempt.over = true
+                winner = n
+                for other in attempts where other !== attempt && !other.over {
+                    other.over = true
+                    other.conn?.cancel() // the first connection made is kept
+                }
+                check()
+            case let .failed(e), let .waiting(e):
+                // Waiting is a refused or unreachable port: the next address is tried instead.
+                failed(n, e.localizedDescription)
+            default:
+                break
+            }
+        }
+        conn.start(queue: queue)
+        queue.asyncAfter(deadline: .now() + stagger) { [self] in startNext(after: n) }
+        queue.asyncAfter(deadline: .now() + timeout + 1) { [self] in failed(n, "timed out") }
     }
 }

@@ -17,9 +17,31 @@ public struct Receiver: Sendable {
     public var service: String
     /// The TLS port from the TXT "tls" (protocol v1, pairing), 0 for an older receiver.
     public var tlsPort: UInt16
+    /// Every address worth trying, in the order tried (orderAddresses), `address` first; empty: `address` alone.
+    public var addresses: [ReceiverAddress]
+
+    /// What a connection tries, in order (PROTOCOL.md 2): `addresses`, or `address` alone when there are none, or
+    /// when `address` was set to another one after them (a person typed it, a QR code said it).
+    public var tries: [ReceiverAddress] {
+        let me = ReceiverAddress(address: address, interfaceIndex: interfaceIndex)
+        guard addresses.first == me else { return [me] }
+        return addresses
+    }
+
+    /// The same receiver at one of its addresses (the one a connection was made to).
+    /// Its other addresses stay, after this one: a connection opened again from it races them still.
+    public func at(_ a: ReceiverAddress) -> Receiver {
+        var r = self
+        if !addresses.isEmpty { r.addresses = [a] + tries.filter { $0 != a } }
+        r.address = a.address
+        r.interfaceIndex = a.interfaceIndex
+        r.interfaceName = nameOfInterface(a.interfaceIndex)
+        return r
+    }
 
     public init(id: String, name: String, model: String, address: String, interfaceName: String,
-                interfaceIndex: UInt32, port: UInt16, service: String, tlsPort: UInt16 = 0) {
+                interfaceIndex: UInt32, port: UInt16, service: String, tlsPort: UInt16 = 0,
+                addresses: [ReceiverAddress] = []) {
         self.id = id
         self.name = name
         self.model = model
@@ -29,6 +51,7 @@ public struct Receiver: Sendable {
         self.port = port
         self.service = service
         self.tlsPort = tlsPort
+        self.addresses = addresses
     }
 }
 
@@ -49,6 +72,9 @@ private func txtMap(_ txt: UnsafeRawPointer?, length: UInt16) -> [String: String
     }
     return out
 }
+
+/// `interfaceName` where a receiver's own property of that name is in the way.
+private func nameOfInterface(_ index: UInt32) -> String { interfaceName(index) }
 
 private func interfaceName(_ index: UInt32) -> String {
     if index == 0 || index == 0xFFFF_FFFF { return "" }
@@ -157,7 +183,7 @@ public final class Discovery {
     }
 
     /// Every interface, Apple's peer-to-peer Wi-Fi (AWDL) too: a receiver with no router in common is found over it
-    /// (PROTOCOL.md 2), and only its link-local IPv6 address there is used (pickAddress).
+    /// (PROTOCOL.md 2), and only its link-local IPv6 address there is used (orderAddresses).
     private let p2p = DNSServiceFlags(kDNSServiceFlagsIncludeP2P)
 
     public func start() {
@@ -407,22 +433,35 @@ public final class Discovery {
         update(q.service)
     }
 
-    /// The service's receiver anew from every address it has on every interface: listed at the best (pickAddress),
-    /// dropped when it has none usable. On `queue`.
+    /// The service's receiver anew from every address it has on every interface: listed at the best, the others kept
+    /// to try after it in order (orderAddresses), dropped when it has none usable. On `queue`.
     private func update(_ service: String) {
         let entries = found[service] ?? [:]
         // The interfaces in the order of their index: the same list picks the same address every time.
         let all = entries.keys.sorted().flatMap { k in entries[k]!.addresses.map { (k, $0) } }
         let candidates = all.map { (address: $0.1.address.description, interface: interfaceName($0.1.ifIndex)) }
         var receiver: Receiver?
-        if let picked = pickAddress(candidates), let at = candidates.firstIndex(where: {
-            HostAddress($0.address).map { a in HostAddress(picked).map { a.sameHost($0) } ?? false } ?? false
-        }) {
+        // Every address worth trying, in order (PROTOCOL.md 2): the first is listed, the rest are tried after it.
+        let ordered = orderAddresses(candidates, own: ownAddresses()).compactMap { text -> (ReceiverAddress, UInt32)? in
+            guard let a = HostAddress(text) else { return nil }
+            // Where it came from: a link-local one by its zone's interface, another by the address alone.
+            // Never an entry orderAddresses left out (one found on a VPN's interface): its TXT is not taken.
+            guard let at = candidates.indices.first(where: { i in
+                let on = candidates[i].interface
+                guard isPeerToPeer(on) || !notALan.contains(where: { on.hasPrefix($0) }) else { return false }
+                return HostAddress(candidates[i].address).map {
+                    $0.sameHost(a) && (a.zone.isEmpty || candidates[i].interface == a.zone || candidates[i].interface.isEmpty)
+                } ?? false
+            }) else { return nil }
             let (k, hit) = all[at]
+            return (ReceiverAddress(address: text, interfaceIndex: Self.index(for: a, foundOn: hit.ifIndex)), k)
+        }
+        if let (first, k) = ordered.first {
             var r = entries[k]!.base
-            r.address = picked
-            r.interfaceIndex = Self.index(for: HostAddress(picked) ?? hit.address, foundOn: hit.ifIndex)
-            r.interfaceName = interfaceName(r.interfaceIndex)
+            r.address = first.address
+            r.interfaceIndex = first.interfaceIndex
+            r.interfaceName = interfaceName(first.interfaceIndex)
+            r.addresses = ordered.map(\.0)
             receiver = r
         }
         lock.lock()
@@ -431,8 +470,10 @@ public final class Discovery {
         lock.unlock()
         if let r = receiver {
             guard before?.address != r.address || before?.interfaceIndex != r.interfaceIndex || before?.port != r.port
-                || before?.tlsPort != r.tlsPort || before?.name != r.name else { return }
-            log("bonjour: found \(r.name) id=\(r.id) \(hostPort(r.address, r.port)) via \(r.interfaceName)(\(r.interfaceIndex))")
+                || before?.tlsPort != r.tlsPort || before?.name != r.name || before?.addresses != r.addresses else { return }
+            let more = r.addresses.dropFirst().map(\.address)
+            log("bonjour: found \(r.name) id=\(r.id) \(hostPort(r.address, r.port)) via \(r.interfaceName)(\(r.interfaceIndex))"
+                + (more.isEmpty ? "" : ", then \(more.joined(separator: ", "))"))
             onUpdate?()
         } else if let gone = before {
             log("bonjour: gone: \(gone.name) (\(gone.address))")

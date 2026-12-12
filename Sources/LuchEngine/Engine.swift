@@ -383,6 +383,9 @@ public final class Engine: @unchecked Sendable {
                                                                               v: Int(Proto.version), want: want))
         let ctl = connection.channel
         control = ctl
+        // The media goes where the control connection was made (of all its addresses, the first that answered).
+        let r = connection.receiver
+        self.receiver = r
         // The session's events: one task for the channel, started before anything else is sent on it.
         let stream = await ctl.eventStream()
         events = Task { [weak self] in

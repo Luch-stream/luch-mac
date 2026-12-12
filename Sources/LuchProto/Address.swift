@@ -117,6 +117,9 @@ public struct HostAddress: Hashable, Sendable, CustomStringConvertible {
 
     public var isUnspecified: Bool { bytes.allSatisfy { $0 == 0 } }
 
+    /// 224/4, ff00::/8.
+    public var isMulticast: Bool { family == .v4 ? bytes[0] & 0xf0 == 0xe0 : bytes[0] == 0xff }
+
     /// The address alone, without a zone: dotted for IPv4, RFC 5952 for IPv6.
     public var bare: String {
         if family == .v4 { return bytes.map(String.init).joined(separator: ".") }
@@ -218,7 +221,7 @@ public func linkHost(_ address: String) -> String? {
 public let notALan = ["tun", "tap", "wg", "ppp", "ipsec", "utun", "gif", "stf", "tailscale", "zt", "nordlynx", "proton",
                       "docker", "br-", "veth", "virbr", "lxc", "podman", "vmnet", "vboxnet", "awdl", "llw", "anpi",
                       "rmnet", "r_rmnet", "rev_rmnet", "v4-", "clat", "ccmni", "pdp", "seth_lte", "wwan", "epdg", "dummy", "sit",
-                      "ip6tnl"]
+                      "ip6tnl", "cni", "flannel", "cali", "cilium", "kube-", "vxlan", "weave", "lxdbr", "incusbr"]
 
 /// Apple's peer-to-peer Wi-Fi (AWDL and its low-latency link): no LAN, never swept, but a service mDNS found on it
 /// is reached there with its IPv6 link-local address (PROTOCOL.md 2).
@@ -227,28 +230,226 @@ public let peerToPeer = ["awdl", "llw"]
 public func isPeerToPeer(_ interface: String) -> Bool { peerToPeer.contains { interface.hasPrefix($0) } }
 
 /// Which of a receiver's addresses to connect to, of all that mDNS resolved, each with the interface it came on, in
-/// the order they came (PROTOCOL.md 2, spec/addresses.json `pick`): IPv4 outside 169.254/16 first; else a global or
-/// unique-local IPv6 one; else IPv6 link-local, with its interface as the zone; IPv4 link-local last. Never through
-/// an interface that is not a LAN, but for the peer-to-peer Wi-Fi's link-local IPv6, after a LAN's of the same rank.
-/// nil: nothing usable.
+/// the order they came (PROTOCOL.md 2, spec/addresses.json `pick`): the first that `orderAddresses` tries, knowing
+/// none of this device's own addresses. nil: nothing usable.
 public func pickAddress(_ found: [(address: String, interface: String)]) -> String? {
-    var best: (rank: Int, p2p: Bool, at: Int, address: HostAddress, interface: String)?
+    orderAddresses(found, own: []).first
+}
+
+/// One of this device's own addresses with its prefix length, on the interface named (getifaddrs).
+public struct OwnAddress: Sendable, Equatable {
+    public var interface: String
+    public var address: HostAddress
+    public var prefix: Int
+
+    public init(interface: String, address: HostAddress, prefix: Int) {
+        self.interface = interface
+        self.address = address
+        self.prefix = prefix
+    }
+
+    /// `192.168.0.10/24` (a spec row's `addr`), nil for anything else.
+    public init?(interface: String, cidr: String) {
+        let parts = cidr.split(separator: "/", maxSplits: 1).map(String.init)
+        guard let a = HostAddress(parts[0]) else { return nil }
+        let max = a.isV6 ? 128 : 32
+        let prefix = parts.count == 2 ? Int(parts[1]) : max
+        guard let prefix, (0...max).contains(prefix) else { return nil }
+        self.init(interface: interface, address: a, prefix: prefix)
+    }
+
+    /// Whether `other` is on this address's network (the same family, the same first `prefix` bits).
+    public func holds(_ other: HostAddress) -> Bool {
+        guard other.family == address.family else { return false }
+        for bit in 0..<prefix where (address.bytes[bit / 8] ^ other.bytes[bit / 8]) & UInt8(0x80 >> (bit % 8)) != 0 {
+            return false
+        }
+        return true
+    }
+}
+
+/// Every address of a receiver worth trying, in the order they are tried (PROTOCOL.md 2, spec/addresses.json
+/// `order`), of all that mDNS resolved (`found`, each with the interface it came on, in the order they came), knowing
+/// this device's own addresses (`own`): IPv4 on a network of this device's first, then other IPv4 outside 169.254/16,
+/// global or unique-local IPv6, IPv6 link-local (with its interface as the zone), IPv4 link-local last; within a rank
+/// a LAN's before the peer-to-peer Wi-Fi's, then the order found. Left out: whatever came on an interface that is not
+/// a LAN (but the peer-to-peer Wi-Fi's link-local IPv6), an address on a network this device has on a container's or
+/// virtual machine's bridge (Docker's 172.17.0.1, which is this device's own bridge, never the receiver), and the
+/// same address twice. `pickAddress` is its first, with no own addresses.
+public func orderAddresses(_ found: [(address: String, interface: String)], own: [OwnAddress]) -> [String] {
+    func notLan(_ name: String) -> Bool { notALan.contains { name.hasPrefix($0) } }
+    var out: [(rank: Int, p2p: Int, at: Int, text: String)] = []
     for (at, f) in found.enumerated() {
         // Its own zone is kept only for an interface not named (the interface named is the zone it gets).
-        guard let a = HostAddress(f.address).map({ f.interface.isEmpty ? $0 : $0.zoned("") }) else { continue }
+        guard let parsed = HostAddress(f.address) else { continue }
+        let a = f.interface.isEmpty ? parsed : parsed.zoned("")
         let p2p = isPeerToPeer(f.interface)
         if p2p {
             guard a.isV6, a.isLinkLocal else { continue }
-        } else if notALan.contains(where: { f.interface.hasPrefix($0) }) {
+        } else if notLan(f.interface) {
             continue
         }
-        let rank = a.family == .v4 ? (a.isLinkLocal ? 3 : 0) : (a.isLinkLocal ? 2 : 1)
-        if let b = best, (b.rank, b.p2p ? 1 : 0, b.at) <= (rank, p2p ? 1 : 0, at) { continue }
-        best = (rank, p2p, at, a, f.interface)
+        var ownNet = false
+        if !a.isLinkLocal {
+            let holding = own.filter { $0.holds(a) }.max { $0.prefix < $1.prefix }
+            if let h = holding, notLan(h.interface), !isPeerToPeer(h.interface) { continue }
+            ownNet = a.family == .v4 && holding != nil
+        }
+        let rank = a.family == .v4 ? (a.isLinkLocal ? 4 : ownNet ? 0 : 1) : (a.isLinkLocal ? 3 : 2)
+        let zone = f.interface.isEmpty ? parsed.zone : f.interface
+        let text = (a.isV6 && a.isLinkLocal && !zone.isEmpty ? a.zoned(zone) : a.zoned("")).description
+        if out.contains(where: { $0.text == text }) { continue }
+        out.append((rank, p2p ? 1 : 0, at, text))
     }
-    guard let b = best else { return nil }
-    let zoned = b.address.isV6 && b.address.isLinkLocal && !b.interface.isEmpty ? b.address.zoned(b.interface) : b.address
-    return zoned.description
+    return out.sorted { ($0.rank, $0.p2p, $0.at) < ($1.rank, $1.p2p, $1.at) }.map(\.text)
+}
+
+/// An interface of this device as a receiver announces on it: its addresses, whether it is up, the loopback, and
+/// the one the default route goes out of.
+public struct AnnounceInterface: Sendable, Equatable {
+    public var name: String
+    public var index: UInt32
+    public var addresses: [HostAddress]
+    public var up: Bool
+    public var loopback: Bool
+    public var defaultRoute: Bool
+
+    public init(name: String, index: UInt32 = 0, addresses: [HostAddress], up: Bool, loopback: Bool,
+                defaultRoute: Bool) {
+        self.name = name
+        self.index = index
+        self.addresses = addresses
+        self.up = up
+        self.loopback = loopback
+        self.defaultRoute = defaultRoute
+    }
+}
+
+/// Which families a receiver's control port takes.
+public enum Listens: String, Sendable { case both, ipv4, ipv6 }
+
+/// What a receiver announces (PROTOCOL.md 2, spec/addresses.json `announce`): of its own addresses, only those of a
+/// family it listens on, never loopback, multicast or unspecified; on the interface chosen (`only`) when it has one;
+/// else on every LAN interface, the default route's first (none: every interface that is up, but the peer-to-peer
+/// Wi-Fi), and then the peer-to-peer Wi-Fi's link-local IPv6 addresses.
+public func announceAddresses(_ ifaces: [AnnounceInterface], listens: Listens, only: String?)
+    -> [(interface: String, address: String)] {
+    func addrs(_ i: AnnounceInterface, p2p: Bool) -> [(interface: String, address: String)] {
+        i.addresses.compactMap { a in
+            switch listens {
+            case .ipv4 where a.isV6, .ipv6 where !a.isV6: return nil
+            default: break
+            }
+            if a.isLoopback || a.isMulticast || a.isUnspecified { return nil }
+            if p2p && !(a.isV6 && a.isLinkLocal) { return nil }
+            return (i.name, a.bare)
+        }
+    }
+    let up = ifaces.filter { $0.up && !$0.loopback }
+    if let only, let chosen = up.first(where: { $0.name == only }) {
+        let got = addrs(chosen, p2p: false)
+        if !got.isEmpty { return got }
+    }
+    // Stable: the default route's first, the rest in the order given.
+    func routeFirst(_ list: [AnnounceInterface]) -> [AnnounceInterface] {
+        list.filter(\.defaultRoute) + list.filter { !$0.defaultRoute }
+    }
+    let lans = up.filter { i in !notALan.contains { i.name.hasPrefix($0) } }
+    var out = routeFirst(lans).flatMap { addrs($0, p2p: false) }
+    if out.isEmpty {
+        out = routeFirst(up).filter { !isPeerToPeer($0.name) }.flatMap { addrs($0, p2p: false) }
+    }
+    return out + up.filter { isPeerToPeer($0.name) }.flatMap { addrs($0, p2p: true) }
+}
+
+/// Every address of every interface of this device, both families, with its prefix length and the interface's
+/// flags (getifaddrs); a link-local IPv6 address without the interface index the kernel keeps in it (KAME).
+public func interfaceAddresses() -> [(interface: String, index: UInt32, own: OwnAddress, flags: UInt32)] {
+    var head: UnsafeMutablePointer<ifaddrs>?
+    guard getifaddrs(&head) == 0, let first = head else { return [] }
+    defer { freeifaddrs(head) }
+    var out: [(interface: String, index: UInt32, own: OwnAddress, flags: UInt32)] = []
+    var cur: UnsafeMutablePointer<ifaddrs>? = first
+    while let ifa = cur {
+        defer { cur = ifa.pointee.ifa_next }
+        guard let sa = ifa.pointee.ifa_addr else { continue }
+        let family = Int32(sa.pointee.sa_family)
+        guard family == AF_INET || family == AF_INET6 else { continue }
+        let raw: [UInt8]
+        var prefix = family == AF_INET ? 32 : 128
+        if family == AF_INET {
+            raw = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { p in
+                var a = p.pointee.sin_addr
+                return withUnsafeBytes(of: &a) { Array($0) }
+            }
+            if let nm = ifa.pointee.ifa_netmask {
+                prefix = nm.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { p in
+                    var m = p.pointee.sin_addr
+                    return withUnsafeBytes(of: &m) { $0.reduce(0) { $0 + $1.nonzeroBitCount } }
+                }
+            }
+        } else {
+            var b = sa.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { p in
+                var a = p.pointee.sin6_addr
+                return withUnsafeBytes(of: &a) { Array($0) }
+            }
+            if b[0] == 0xfe, b[1] & 0xc0 == 0x80 {
+                b[2] = 0
+                b[3] = 0
+            }
+            raw = b
+            if let nm = ifa.pointee.ifa_netmask {
+                prefix = nm.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { p in
+                    var m = p.pointee.sin6_addr
+                    return withUnsafeBytes(of: &m) { $0.reduce(0) { $0 + $1.nonzeroBitCount } }
+                }
+            }
+        }
+        guard let a = HostAddress(Data(raw)) else { continue }
+        let name = String(cString: ifa.pointee.ifa_name)
+        out.append((name, if_nametoindex(ifa.pointee.ifa_name), OwnAddress(interface: name, address: a, prefix: prefix),
+                    ifa.pointee.ifa_flags))
+    }
+    return out
+}
+
+/// This device's own addresses of both families with their prefixes, every interface's (what `orderAddresses` is
+/// told: a receiver's address on a network this device has on a container's or virtual machine's bridge is that
+/// bridge, not the receiver).
+public func ownAddresses() -> [OwnAddress] { interfaceAddresses().map(\.own) }
+
+/// The interfaces of this device as a receiver announces on them (`announceAddresses`): both families' addresses, up,
+/// loopback, and which ones the default routes go out of; in the order of their index.
+public func announceInterfaces() -> [AnnounceInterface] {
+    let all = interfaceAddresses()
+    let route = defaultRouteInterfaces(all.map(\.own))
+    var byName: [String: AnnounceInterface] = [:]
+    for e in all {
+        var i = byName[e.interface] ?? AnnounceInterface(
+            name: e.interface, index: e.index, addresses: [],
+            up: e.flags & UInt32(IFF_UP) != 0 && e.flags & UInt32(IFF_RUNNING) != 0,
+            loopback: e.flags & UInt32(IFF_LOOPBACK) != 0, defaultRoute: route.contains(e.interface))
+        if !i.addresses.contains(e.own.address) { i.addresses.append(e.own.address) }
+        byName[e.interface] = i
+    }
+    return byName.values.sorted { ($0.index, $0.name) < ($1.index, $1.name) }
+}
+
+/// The interfaces the default routes go out of, each family's: the source address of a datagram socket "connected"
+/// to an address off every LAN (nothing is sent) is on it. Empty: no default route.
+func defaultRouteInterfaces(_ own: [OwnAddress]) -> Set<String> {
+    var out = Set<String>()
+    for target in ["192.0.2.1", "2001:db8::1"] {
+        guard let t = HostAddress(target) else { continue }
+        let s = socket(t.socketFamily, SOCK_DGRAM, 0)
+        guard s >= 0 else { continue }
+        defer { close(s) }
+        guard t.withSockaddr(port: 9, { connect(s, $0, $1) }) == 0, let local = HostAddress(localAddress(of: s)) else {
+            continue
+        }
+        if let o = own.first(where: { $0.address.sameHost(local) }) { out.insert(o.interface) }
+    }
+    return out
 }
 
 /// A socket of the address's family, bound to interface `index` when it is not 0 (section 2: never the default

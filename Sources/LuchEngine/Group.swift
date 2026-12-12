@@ -153,7 +153,8 @@ public final class GroupSession: @unchecked Sendable {
 
     /// One member: its connection, its sockets and what it reported.
     private final class Part {
-        let receiver: Receiver
+        /// At the address its control connection was made to, once made.
+        var receiver: Receiver
         let role: GroupRole
         var control: AsyncControlChannel?
         /// The member's events, one task for its channel.
@@ -407,6 +408,8 @@ public final class GroupSession: @unchecked Sendable {
                                                                       want: ["mirror", "reports", "show"]))
         let ctl = c.channel
         p.control = ctl
+        // The media goes where the control connection was made (of all its addresses, the first that answered).
+        p.receiver = c.receiver
         // "show": the TV pushes what it shows (PROTOCOL.md 4o) only to a connection that asks; its welcome says it now.
         noteShow(k) { $0.apply(welcome: c.welcome.dictionary.jsonObject) }
         let stream = await ctl.eventStream()

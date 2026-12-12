@@ -57,9 +57,8 @@ extension Connector {
             answer.set(done)
             DispatchQueue.global().asyncAfter(deadline: .now() + budget) { answer.give(nil) }
             Task {
-                guard let (ctl, _) = try? await AsyncControlChannel.openTLS(ip: r.address, port: r.tlsPort,
-                                                                            interfaceIndex: r.interfaceIndex, me: me,
-                                                                            pinned: pinned, timeout: budget) else {
+                guard let (ctl, _, _) = try? await AsyncControlChannel.openTLS(r.tries, port: r.tlsPort, me: me,
+                                                                               pinned: pinned, timeout: budget) else {
                     return answer.give(nil)
                 }
                 var welcome: Message?

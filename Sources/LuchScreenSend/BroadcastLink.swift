@@ -5,7 +5,8 @@
 //
 //   app       → {"forget":"<id>"|"*"}                                       before the target, when asked to: the
 //                                                                          extension drops its pin (all of them: "*")
-//   app       → {"target":{"id","name","host","port","tls","ifindex"}}   where to send, at once on connect
+//   app       → {"target":{"id","name","host","port","tls","ifindex","more"}}   where to send, at once on connect
+//                 ("more": the other addresses to try after host, [{"host","ifindex"}], PROTOCOL.md 2)
 //   extension → {"status":"..."}                                          what it is doing, for the app's card
 //   extension → {"pairing":{"step":"allow"|"code"|"paired"|"failed","name","reason"}}   the TV asks about it
 //   app       → {"code":"123456"}                                         the code the person typed in the app
@@ -49,24 +50,32 @@ public enum BroadcastLink {
         public var tlsPort: UInt16
         /// The interface the TV was found on (section 2): the same index in the extension, one device.
         public var interfaceIndex: UInt32
+        /// Its other addresses, to try after `host` in this order (PROTOCOL.md 2), each with its interface.
+        public var more: [ReceiverAddress]
 
-        public init(id: String, name: String, host: String, port: UInt16, tlsPort: UInt16, interfaceIndex: UInt32) {
+        public init(id: String, name: String, host: String, port: UInt16, tlsPort: UInt16, interfaceIndex: UInt32,
+                    more: [ReceiverAddress] = []) {
             self.id = id
             self.name = name
             self.host = host
             self.port = port
             self.tlsPort = tlsPort
             self.interfaceIndex = interfaceIndex
+            self.more = more
         }
 
         public init(_ r: Receiver) {
             self.init(id: r.id, name: r.name, host: r.address, port: r.port, tlsPort: r.tlsPort,
-                      interfaceIndex: r.interfaceIndex)
+                      interfaceIndex: r.interfaceIndex, more: Array(r.tries.dropFirst()))
         }
 
+        /// The receiver to connect to: `host` first, then those of `more` that are on this device's network (as
+        /// `host` must be: the extension checks it with isLocal).
         public var receiver: Receiver {
-            Receiver(id: id, name: name, model: "", address: host, interfaceName: "", interfaceIndex: interfaceIndex,
-                     port: port, service: name, tlsPort: tlsPort)
+            let first = ReceiverAddress(address: host, interfaceIndex: interfaceIndex)
+            let rest = more.filter { $0 != first && BroadcastLink.isLocal($0.address) }
+            return Receiver(id: id, name: name, model: "", address: host, interfaceName: "", interfaceIndex: interfaceIndex,
+                            port: port, service: name, tlsPort: tlsPort, addresses: rest.isEmpty ? [] : [first] + rest)
         }
     }
 
@@ -86,8 +95,12 @@ public enum BroadcastLink {
         let object: [String: Any]
         switch m {
         case let .target(t):
-            object = ["target": ["id": t.id, "name": t.name, "host": t.host, "port": Int(t.port), "tls": Int(t.tlsPort),
-                                 "ifindex": Int(t.interfaceIndex)]]
+            var target: [String: Any] = ["id": t.id, "name": t.name, "host": t.host, "port": Int(t.port),
+                                         "tls": Int(t.tlsPort), "ifindex": Int(t.interfaceIndex)]
+            if !t.more.isEmpty {
+                target["more"] = t.more.map { ["host": $0.address, "ifindex": Int($0.interfaceIndex)] as [String: Any] }
+            }
+            object = ["target": target]
         case let .status(s):
             object = ["status": s]
         case let .pairing(step, name, reason):
@@ -117,9 +130,13 @@ public enum BroadcastLink {
             }
             let tls = t["tls"] as? Int ?? 0
             let ifindex = t["ifindex"] as? Int ?? 0
+            let more = (t["more"] as? [[String: Any]] ?? []).compactMap { m -> ReceiverAddress? in
+                guard let h = m["host"] as? String else { return nil }
+                return ReceiverAddress(address: h, interfaceIndex: UInt32(clamping: max(0, m["ifindex"] as? Int ?? 0)))
+            }
             return .target(Target(id: t["id"] as? String ?? host, name: t["name"] as? String ?? host, host: host,
                                   port: UInt16(port), tlsPort: UInt16(clamping: max(0, tls)),
-                                  interfaceIndex: UInt32(clamping: max(0, ifindex))))
+                                  interfaceIndex: UInt32(clamping: max(0, ifindex)), more: more))
         }
         if let s = o["status"] as? String { return .status(s) }
         if let p = o["pairing"] as? [String: Any], let step = p["step"] as? String {

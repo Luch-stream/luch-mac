@@ -54,7 +54,8 @@ final class ReceiverBrowser: NSObject, NetServiceDelegate {
 
     nonisolated func netServiceDidResolveAddress(_ sender: NetService) {
         // Every address of both families, with the interface each is on (a link-local IPv6 one's zone), and the
-        // one PROTOCOL.md 2 takes: IPv4 first, IPv6 when there is none, AWDL's link-local IPv6 last.
+        // first PROTOCOL.md 2 tries (orderAddresses, this device's own networks known): what this list shows. The
+        // broadcast itself goes to the gallery's receiver (Discovery), which keeps every address and races them.
         let found: [(address: String, interface: String)] = (sender.addresses ?? []).compactMap { data in
             data.withUnsafeBytes { raw -> (address: String, interface: String)? in
                 guard let base = raw.baseAddress,
@@ -62,7 +63,7 @@ final class ReceiverBrowser: NSObject, NetServiceDelegate {
                 return (a.description, a.zone)
             }
         }
-        let host = pickAddress(found)
+        let host = orderAddresses(found, own: ownAddresses()).first
         guard let host, sender.port > 0 else { return }
         let target = SendTarget(
             id: sender.name, name: sender.name, host: host, port: UInt16(sender.port), model: "Luch")
