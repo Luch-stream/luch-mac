@@ -120,7 +120,9 @@ final class PairPanelTests: XCTestCase {
         let prompt = PanelPrompt()
         let close = prompt.ask(.code(sender: "iPhone", code: "123456")) { _ in }
         close?()
-        spin(until: { PairPanels.up == nil })
+        // The show and the close are both queued on the main queue: run it first, then give a cold process time.
+        spin()
+        spin(until: { PairPanels.up == nil && panelsOnScreen() == 0 })
         XCTAssertNil(PairPanels.up)
         XCTAssertEqual(panelsOnScreen(), 0)
     }
