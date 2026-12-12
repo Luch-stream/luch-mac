@@ -326,7 +326,9 @@ final class ControlServer: @unchecked Sendable {
     static func announceOn(_ ifaces: [AnnounceInterface], listens: Listens) -> [UInt32] {
         var out: [UInt32] = []
         for a in announceAddresses(ifaces, listens: listens, only: nil) {
-            let index = isPeerToPeer(a.interface) ? UInt32(kDNSServiceInterfaceIndexP2P)
+            let index =
+                isPeerToPeer(a.interface)
+                ? UInt32(kDNSServiceInterfaceIndexP2P)
                 : ifaces.first { $0.name == a.interface }?.index ?? 0
             if index != 0, !out.contains(index) { out.append(index) }
         }
@@ -380,7 +382,8 @@ final class ControlServer: @unchecked Sendable {
         let error = txt.withUnsafeBufferPointer { buffer in
             DNSServiceRegister(
                 // IncludeP2P on Apple's peer-to-peer Wi-Fi alone: a device with no router in common finds it there.
-                &ref, p2p ? DNSServiceFlags(kDNSServiceFlagsIncludeP2P) : 0, index, name, Proto.receiverType, nil,
+                &ref, p2p ? DNSServiceFlags(kDNSServiceFlagsIncludeP2P) : 0, index, name, Proto.receiverType,
+                nil,
                 nil,
                 port.bigEndian, UInt16(buffer.count), buffer.baseAddress,
                 { _, flags, err, regName, regType, _, ctx in
