@@ -14,6 +14,43 @@ final class PlainTests: XCTestCase {
         for v in vectors { XCTAssertEqual(Plain.kind(v[0]), v[1], v[0]) }
     }
 
+    /// An AirPlay TV's pairing that failed at a step: told in plain words with the step, in English, Russian and
+    /// Ukrainian; the wrong code and the lockout keep their own words, with their step.
+    func testAPairingStepsFailureIsToldWithItsStep() {
+        let tv = "Living room TV: "
+        XCTAssertEqual(Plain.problem(tv + "the TV did not confirm itself at the last step: its answer did not open (M6)",
+                                     language: "ru"),
+                       "ТВ не подтвердил себя на последнем шаге (M6). Попробуйте снова: он покажет новый код.")
+        XCTAssertEqual(Plain.problem(tv + "the TV did not confirm itself at the last step: it sent no key (M6)",
+                                     language: "en"),
+                       "The TV did not confirm itself at the last step (M6). Try again: it will show a new code.")
+        XCTAssertEqual(Plain.problem(tv + "it no longer knows this Mac: the TV refused this Mac's key (V4); pair again",
+                                     language: "uk"),
+                       "ТБ більше не впізнає цей Mac (V4). Підключіться знову: він покаже новий код.")
+        XCTAssertEqual(Plain.problem(tv + "it is busy pairing with another device (M2)", language: "en"),
+                       "The TV is connecting another device now (M2). Wait a moment and try again.")
+        XCTAssertTrue(Plain.theirs(tv + "it is busy pairing with another device (M2)"))
+        XCTAssertFalse(Plain.theirs(tv + "the TV did not confirm itself at the last step: it sent no key (M6)"),
+                       "a TV that pairs wrong is reported")
+        let locked = tv + "it refuses new tries for a while after wrong codes (M2): try again in 4 min"
+        XCTAssertEqual(Plain.problem(locked, language: "ru"),
+                       "ТВ не принимает новые попытки после неверных кодов (M2): попробуйте снова через 4 мин.")
+        XCTAssertEqual(Plain.problem(tv + "it refuses new tries for a while after wrong codes: try again in 45 s",
+                                     language: "en"),
+                       "The TV takes no new tries after wrong codes: try again in 45 s.")
+        XCTAssertEqual(Plain.problem(tv + "the code or password is wrong (M4)", language: "uk"),
+                       "Код або пароль не підійшов (M4). Спробуйте знову.")
+        // A refusal at pin-start keeps its own words; a step failure no kind knows, surely AirPlay's, is told generically.
+        XCTAssertEqual(Plain.kind(tv + "it refused this Mac: allow AirPlay from everyone in its AirPlay settings (pin-start)"),
+                       "other")
+        let odd = tv + "the TV answered out of turn (not M6) (M6)"
+        XCTAssertEqual(Plain.problem(odd, language: "en"), odd)
+        XCTAssertEqual(Plain.problem(odd, language: "ru", airPlay: true),
+                       "ТВ прервал подключение на шаге M6. Попробуйте снова: он покажет новый код.")
+        XCTAssertEqual(Plain.problem("TV (M2) office: it does not pair now (M4)", language: "en"),
+                       "The TV does not take new connections now (M4). Try again later.", "the last step named")
+    }
+
     func testAKnownRefusalSaysWhatToDoAnUnknownOneIsShownAsItIs() {
         XCTAssertEqual(Plain.problem("receiver did not answer hello"),
                        "The TV does not answer. Check that it is on and Luch is open on it, then try again.")
@@ -155,6 +192,14 @@ final class PlainTests: XCTestCase {
             "tvScreen": "the TV's screen did not come up", "screenNotShown": "screen_not_shown",
             "screenRecording": CaptureError.notAllowed.localizedDescription,
             "stoppedInMenuBar": CaptureError.stoppedInMenuBar.localizedDescription,
+            "pairPinStart": "the TV did not show a code: it answered the request to show a code with 500 (pin-start)",
+            "pairLocked": "it refuses new tries for a while after wrong codes (M2): try again in 4 min",
+            "pairWrongCode": "the code or password is wrong (M4)",
+            "pairBusy": "it is busy pairing with another device (M2)", "pairUnavailable": "it does not pair now (M2)",
+            "pairStart": "the TV did not start the pairing: it sent no salt (M2)",
+            "pairProof": "the TV could not prove it knows the code (M4)",
+            "pairLastStep": "the TV did not confirm itself at the last step: it sent no identifier (M6)",
+            "pairVerify": "it no longer knows this Mac: the TV is not the one paired with (V2); pair again",
         ][kind] ?? kind
     }
 }

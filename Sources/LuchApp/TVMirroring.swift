@@ -362,11 +362,12 @@ extension AppDelegate {
                                   self?.state = line
                                   self?.noteScreenRecording(nil)
                               case .failure(let e):
-                                  self?.mirrorWaiters.result(row: r.id,
-                                                             Plain.problem(e.localizedDescription) ?? e.localizedDescription)
+                                  let airPlay = r.id.hasPrefix("airplay:")
+                                  self?.mirrorWaiters.result(row: r.id, Plain.problem(e.localizedDescription, airPlay: airPlay)
+                                                             ?? e.localizedDescription)
                                   ShownFailure.report("tv-mirror", "start failed: \(e.localizedDescription)")
                                   self?.startFailed = true
-                                  self?.state = "\(r.name): \(Plain.problem(e.localizedDescription) ?? e.localizedDescription)"
+                                  self?.state = "\(r.name): \(Plain.problem(e.localizedDescription, airPlay: airPlay) ?? e.localizedDescription)"
                                   self?.noteScreenRecording(e.localizedDescription)
                               }
                               self?.rebuildMenu()

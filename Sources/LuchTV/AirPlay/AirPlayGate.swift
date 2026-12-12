@@ -74,7 +74,7 @@ public final class AirPlayGate: @unchecked Sendable {
         let now = Self.clock()
         let (fail, again): (AirPlayFail?, (@Sendable (String) -> Void)?) = lock.withLock {
             if let until = locked[id] {
-                if until > now { return (.locked(until - now), nil) }
+                if until > now { return (.locked(until - now, nil), nil) }
                 locked[id] = nil
             }
             if let w = waiting[id], open(w, now) { return (.codeWaits, onAskAgain_) }

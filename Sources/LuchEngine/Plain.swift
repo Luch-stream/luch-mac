@@ -27,7 +27,19 @@ public enum Plain {
         ("noService", "is luchd running|ServiceUnknown|NameHasNoOwner|was not provided by any \\.service"),
         ("sleepOff", "sleep is off on the receiver"),
         ("sleepOld", "too old to be put to sleep"),
+        // An AirPlay TV's pairing that failed at a step its words name ("(M6)"): luchd's, luch-win's and this Mac's
+        // words for each (AirPlayLink's AirPlayStep), GNOME's pair* kinds. The wrong code and the lockout keep theirs.
+        // An AirPlay TV locked out after wrong codes, its wait said (before wrongCode: "wrong codes" is not one).
+        ("pairLocked", "refuses new tries .*try again in \\d+ (s|min)"),
         ("wrongCode", "wrong code"),
+        ("pairWrongCode", "code or password is wrong \\(M4\\)"),
+        ("pairPinStart", "did not show a code.*\\(pin-start\\)"),
+        ("pairBusy", "busy pairing with another device"),
+        ("pairUnavailable", "does not pair now"),
+        ("pairStart", "did not start the pairing"),
+        ("pairProof", "could not prove it knows the code"),
+        ("pairLastStep", "did not confirm itself at the last step"),
+        ("pairVerify", "no longer knows this .*\\(V[1-4]\\)"),
         ("codeDigits", "the code is \\d+ digits"),
         ("codeLate", "no code was entered .* in time"),
         ("refused", "refused the (direct )?connection"),
@@ -76,11 +88,63 @@ public enum Plain {
         "screenNotShown": screenNotShown,
         "localNetwork": "This Mac does not let Luch reach the TV. Open System Settings › Privacy & Security › Local Network, turn Luch on, then try again.",
         "unreachable": "The TV does not answer. Check that it is on and Luch is open on it, then try again.",
+        "pairLocked": "The TV takes no new tries after wrong codes ({step}): try again in {wait}.",
+        "pairWrongCode": "The code or password did not fit ({step}). Try again.",
+        "pairPinStart": "The TV did not show a code ({step}). Try again.",
+        "pairStepOther": "The TV ended the connection at step {step}. Try again: it will show a new code.",
+        "pairBusy": "The TV is connecting another device now ({step}). Wait a moment and try again.",
+        "pairUnavailable": "The TV does not take new connections now ({step}). Try again later.",
+        "pairStart": "The TV did not start connecting ({step}). Try again.",
+        "pairProof": "The TV did not confirm the code ({step}). Try again: it will show a new code.",
+        "pairLastStep": "The TV did not confirm itself at the last step ({step}). Try again: it will show a new code.",
+        "pairVerify": "The TV no longer recognises this Mac ({step}). Connect again: it will show a new code.",
     ]
+
+    /// The AirPlay pairing steps' words in the person's other languages (the rest of the menu's words are English
+    /// only): GNOME's plain.js has the same.
+    private static let stepWords: [String: [String: String]] = [
+        "ru": [
+            "pairLocked": "ТВ не принимает новые попытки после неверных кодов ({step}): попробуйте снова через {wait}.",
+            "pairWrongCode": "Код или пароль не подошёл ({step}). Попробуйте снова.",
+            "pairStepOther": "ТВ прервал подключение на шаге {step}. Попробуйте снова: он покажет новый код.",
+            "pairPinStart": "ТВ не показал код ({step}). Попробуйте снова.",
+            "pairBusy": "ТВ сейчас подключает другое устройство ({step}). Подождите немного и попробуйте снова.",
+            "pairUnavailable": "ТВ сейчас не принимает новые подключения ({step}). Попробуйте позже.",
+            "pairStart": "ТВ не начал подключение ({step}). Попробуйте снова.",
+            "pairProof": "ТВ не подтвердил код ({step}). Попробуйте снова: он покажет новый код.",
+            "pairLastStep": "ТВ не подтвердил себя на последнем шаге ({step}). Попробуйте снова: он покажет новый код.",
+            "pairVerify": "ТВ больше не узнаёт этот Mac ({step}). Подключитесь снова: он покажет новый код.",
+        ],
+        "uk": [
+            "pairLocked": "ТБ не приймає нових спроб після неправильних кодів ({step}): спробуйте знову через {wait}.",
+            "pairWrongCode": "Код або пароль не підійшов ({step}). Спробуйте знову.",
+            "pairStepOther": "ТБ перервав підключення на кроці {step}. Спробуйте знову: він покаже новий код.",
+            "pairPinStart": "ТБ не показав код ({step}). Спробуйте знову.",
+            "pairBusy": "ТБ зараз підключає інший пристрій ({step}). Зачекайте трохи й спробуйте знову.",
+            "pairUnavailable": "ТБ зараз не приймає нових підключень ({step}). Спробуйте пізніше.",
+            "pairStart": "ТБ не почав підключення ({step}). Спробуйте знову.",
+            "pairProof": "ТБ не підтвердив код ({step}). Спробуйте знову: він покаже новий код.",
+            "pairLastStep": "ТБ не підтвердив себе на останньому кроці ({step}). Спробуйте знову: він покаже новий код.",
+            "pairVerify": "ТБ більше не впізнає цей Mac ({step}). Підключіться знову: він покаже новий код.",
+        ],
+    ]
+
+    /// The pairing step a failure's words name: "pin-start", "M6", "V2"...
+    /// The last one named: the words put it after themselves, a TV's own name comes first.
+    private static let stepMark = try! NSRegularExpression(pattern: "\\((pin-start|M[246]|V[24])\\)")
+
+    static func step(_ text: String) -> String? {
+        let r = NSRange(text.startIndex..., in: text)
+        guard let m = stepMark.matches(in: text, range: r).last, let g = Range(m.range(at: 1), in: text) else {
+            return nil
+        }
+        return String(text[g])
+    }
 
     /// The kinds that are the person's own doing, a TV's answer to them, or this Mac's situation (a cancel, a
     /// refusal, a wrong code, a busy TV): told in the menu, never sent as error reports.
-    public static let theirKinds: Set<String> = ["cancelled", "refused", "busy", "wrongCode", "codeDigits", "codeLate",
+    public static let theirKinds: Set<String> = ["cancelled", "refused", "busy", "pairBusy", "pairUnavailable", "pairLocked",
+                                                 "pairWrongCode", "wrongCode", "codeDigits", "codeLate",
                                                  "already", "playingHere", "sleepOff", "sleepOld", "localNetwork",
                                                  "screenOff", "screenNotShown", "screenRecording", "stoppedInMenuBar"]
 
@@ -109,11 +173,30 @@ public enum Plain {
 
     /// The refusal for a person: plain words and what to do, the text itself when it is not a known kind, nil when
     /// there is nothing to tell (they cancelled it themselves).
-    public static func problem(_ text: String) -> String? {
-        let k = kind(text)
+    ///
+    /// `airPlay`: the text is surely an AirPlay TV's pairing or show failing (its row's id is "airplay:..."): a step
+    /// failure no kind knows is told as the TV ending the connection at that step (`pairStepOther`).
+    public static func problem(_ text: String, language: String = NoPictureWords.language(),
+                               airPlay: Bool = false) -> String? {
+        var k = kind(text)
         if k == "cancelled" { return nil }
-        return words[k] ?? text
+        if airPlay, k == "other", step(text) != nil { k = "pairStepOther" }
+        guard let w = stepWords[language]?[k] ?? words[k] else { return text }
+        // A lockout kept from before names no step: its words go without the brackets.
+        var out = step(text).map { w.replacingOccurrences(of: "{step}", with: $0) }
+            ?? w.replacingOccurrences(of: " ({step})", with: "")
+        if out.contains("{wait}") {
+            let r = NSRange(text.startIndex..., in: text)
+            let m = waitMark.firstMatch(in: text, range: r)
+            let n = m.flatMap { Range($0.range(at: 1), in: text) }.map { String(text[$0]) } ?? ""
+            let unit = m.flatMap { Range($0.range(at: 2), in: text) }.map { String(text[$0]) } ?? "s"
+            let units = ["ru": ["s": "с", "min": "мин"], "uk": ["s": "с", "min": "хв"]][language] ?? ["s": "s", "min": "min"]
+            out = out.replacingOccurrences(of: "{wait}", with: n.isEmpty ? "" : "\(n) \(units[unit] ?? unit)")
+        }
+        return out
     }
+
+    private static let waitMark = try! NSRegularExpression(pattern: "try again in (\\d+) (s|min)")
 
     /// Why a session ended, for the menu; nil when the person ended it here (Stop, switching, quitting).
     public static func stopped(_ reason: String) -> String? {

@@ -65,6 +65,8 @@ final class FakeAppleTV: @unchecked Sendable {
         var throttle = false
         /// Another maker's TV (LG): feature bits 26 and 51 in `/info` and its announcement, and its `manufacturer`.
         var maker: String?
+        /// A pairing step it gets wrong (AirPlayDevice.Fault): `/pair-pin-start`, M2, M4, M6, pair-verify's M2 or M4.
+        var fault: AirPlayDevice.Fault?
 
         /// An LG webOS TV with AirPlay 2 (a 50UK6550PLD, as the field reports show it; luchd's `Config::lg`): "pair
         /// once" in its status flags and no PIN bit, a code shown on `/pair-pin-start`, a transient try taken as a
@@ -256,6 +258,8 @@ final class FakeAppleTV: @unchecked Sendable {
             if case .code(let c) = fake.cfg.pairing { code = Array(c.utf8) }
             setup = AirPlayDevice.SetupServer(code: code, id: fake.id, seed: fake.seed)
             verify = AirPlayDevice.VerifyServer(id: fake.id, seed: fake.seed)
+            setup.fault = fake.cfg.fault
+            verify.fault = fake.cfg.fault
         }
 
         func serve(_ s: TCPConn) {
@@ -321,6 +325,8 @@ final class FakeAppleTV: @unchecked Sendable {
                     ]), nil)
                 }
                 return (200, plist(["statusFlags": flags, "name": "Fake speaker", "model": "AudioAccessory5,1"]), nil)
+            case ("POST", "/pair-pin-start") where cfg.fault == .pinStart:
+                return (500, [], nil)
             case ("POST", "/pair-pin-start"):
                 guard case .code = cfg.pairing else { return (403, [], nil) }
                 log.with {

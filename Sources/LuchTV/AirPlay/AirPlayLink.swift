@@ -46,6 +46,48 @@ public struct AirPlayTarget: Sendable {
     }
 }
 
+/// The step of HomeKit's pair-setup or pair-verify a pairing failed at, as every sender names it in its words and its
+/// log (luch-parity pair_codes.json, its `pair_step` rows): the device's answer that said no, or never came.
+public enum AirPlayStep: String, CaseIterable, Sendable {
+    /// `/pair-pin-start`: the request to show a code.
+    case pinStart = "pin-start"
+    /// Pair-setup M1/M2: the start (the TV's salt and key, or its backoff, busy, unavailable).
+    case m2 = "M2"
+    /// M3/M4: the code (wrong, or the TV's proof of it).
+    case m4 = "M4"
+    /// M5/M6: the identities (the TV's sealed one).
+    case m6 = "M6"
+    /// Pair-verify V1/V2: the TV proves it is the one paired with.
+    case v2 = "V2"
+    /// V3/V4: the TV takes our proof.
+    case v4 = "V4"
+
+    /// The step a failure's words name ("(M6)", "(pin-start)"), as front-ends read it: the last one named (the words
+    /// put it after themselves; a TV's own name comes first).
+    public static func named(in words: String) -> AirPlayStep? {
+        allCases.compactMap { s in words.range(of: "(\(s.rawValue))", options: .backwards).map { ($0.lowerBound, s) } }
+            .max { $0.0 < $1.0 }?.1
+    }
+}
+
+/// The pairing's log lines: to the log, and the last ones kept for the tests and luch-parity's driver to read.
+public enum AirPlayPairLog {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var lines: [String] = []
+
+    static func say(_ name: String, _ what: String) {
+        let line = "airplay: \(name): pairing: \(what)"
+        log(line)
+        lock.withLock {
+            lines.append(line)
+            if lines.count > 200 { lines.removeFirst(lines.count - 200) }
+        }
+    }
+
+    /// The last 200 pairing lines.
+    public static var last: [String] { lock.withLock { lines } }
+}
+
 /// Why a session could not start, as a person should hear it.
 public enum AirPlayFail: Error, LocalizedError {
     /// The device shows a code now; `finish` the pending pairing with it.
@@ -54,11 +96,14 @@ public enum AirPlayFail: Error, LocalizedError {
     case password
     /// A kept pairing it no longer takes.
     case unpaired(String)
-    case busy
+    /// It is busy playing for another device (RTSP 453), at the pairing step named when it said so there. HomeKit's
+    /// error 7 (busy pairing with another device) is `.other` in its own words.
+    case busy(AirPlayStep?)
     case refused(String)
     case other(String)
     /// It refuses new tries for this many seconds after wrong codes (HomeKit's backoff): nothing is sent meanwhile.
-    case locked(Double)
+    /// The step that said so, when one did (none for a lockout kept from before).
+    case locked(Double, AirPlayStep?)
     /// Its code is on its screen, waiting to be typed in the window open for it: no new try meanwhile.
     case codeWaits
 
@@ -66,12 +111,14 @@ public enum AirPlayFail: Error, LocalizedError {
         switch self {
         case .code: return "it shows a code on its screen to type here"
         case .password: return "it asks for its AirPlay password"
-        case .unpaired(let why): return "it no longer knows this Mac (\(why)): pair again"
-        case .busy: return "it is busy playing for another device"
+        case .unpaired(let why): return "it no longer knows this Mac: \(why); pair again"
+        case .busy(nil): return "it is busy playing for another device"
+        case .busy(let step?): return "it is busy playing for another device (\(step.rawValue))"
         case .refused(let why): return "it refused this Mac: \(why)"
         case .other(let why): return why
-        case .locked(let secs):
-            return "it refuses new tries for a while after wrong codes: try again in \(AirPlayGate.wait(secs))"
+        case .locked(let secs, let step):
+            return "it refuses new tries for a while after wrong codes\(step.map { " (\($0.rawValue))" } ?? ""): "
+                + "try again in \(AirPlayGate.wait(secs))"
         case .codeWaits: return "it shows its code now: type the code it shows in the window open for it"
         }
     }
@@ -83,6 +130,27 @@ public enum AirPlayFail: Error, LocalizedError {
 
     static func from(_ e: Error) -> AirPlayFail {
         (e as? AirPlayFail) ?? .other((e as? TVError)?.message ?? e.localizedDescription)
+    }
+
+    /// The same failure with the pairing step it happened at in its words ("... (M6)"); one that names a step
+    /// already, and the questions (a code, a password), stay as they are.
+    func at(_ step: AirPlayStep) -> AirPlayFail {
+        func named(_ w: String) -> String { AirPlayStep.named(in: w) == nil ? "\(w) (\(step.rawValue))" : w }
+        switch self {
+        case .other(let w): return .other(named(w))
+        case .refused(let w): return .refused(named(w))
+        case .unpaired(let w): return .unpaired(named(w))
+        case .locked(let d, nil): return .locked(d, step)
+        case .busy(nil): return .busy(step)
+        default: return self
+        }
+    }
+
+    /// Any error at `step`, logged for `name` with it.
+    static func at(_ step: AirPlayStep, _ e: Error, name: String, prefix: String = "") -> AirPlayFail {
+        let f = from(e).at(step)
+        AirPlayPairLog.say(name, prefix + (f.errorDescription ?? ""))
+        return f
     }
 }
 
@@ -106,7 +174,7 @@ let homeOnlyWords = "it lets only the people of its Apple Home use it: allow eve
 
 func codeFail(_ code: Int, _ what: String, homeOnly: Bool = false) -> AirPlayFail {
     switch code {
-    case 453: return .busy
+    case 453: return .busy(nil)
     case 401: return .password
     case 403: return .refused(homeOnly ? homeOnlyWords : refusedWords)
     default: return .other("it answered \(what) with \(code)")
@@ -184,11 +252,11 @@ public final class AirPlayLink: @unchecked Sendable {
             let info = r.plist ?? [:]
             // The code flag from the caller too: a TV that showed a code before is asked for one again (AirPlayGate).
             let flags = (PL.u64(info["statusFlags"]) ?? t.flags) | (t.pinFirst ? AirPlayFlags.pin : 0)
-            if flags & AirPlayFlags.busy != 0 { throw AirPlayFail.busy }
+            if flags & AirPlayFlags.busy != 0 { throw AirPlayFail.busy(nil) }
             let secret: [UInt8]
             let how: String
             if let p = pairing {
-                secret = try verify(c, p.pairing)
+                secret = try verify(c, p.pairing, name: t.name)
                 how = "paired"
             } else if t.homeOnly {
                 throw AirPlayFail.refused(homeOnlyWords)
@@ -216,9 +284,9 @@ public final class AirPlayLink: @unchecked Sendable {
                     do {
                         throw AirPlayFail.code(try AirPlayPendingCode.start(t))
                     } catch AirPlayFail.refused(_) {
-                        throw AirPlayFail.refused(refusedWords)
+                        throw AirPlayFail.refused(refusedWords).at(.pinStart)
                     } catch AirPlayFail.other(_) {
-                        throw AirPlayFail.refused(refusedWords)
+                        throw AirPlayFail.refused(refusedWords).at(.pinStart)
                     }
                 }
             }
@@ -256,7 +324,7 @@ public final class AirPlayLink: @unchecked Sendable {
                                         + "again in a moment")
             }
             let flags = PL.u64(info?["statusFlags"]) ?? t.flags
-            if flags & AirPlayFlags.busy != 0 { throw AirPlayFail.busy }
+            if flags & AirPlayFlags.busy != 0 { throw AirPlayFail.busy(nil) }
             if flags & (AirPlayFlags.password | AirPlayFlags.pin) != 0 {
                 throw AirPlayFail.refused("it asks for a code or a password, which Luch does not send the old "
                                           + "(FairPlay) way yet: turn it off in its AirPlay settings")
@@ -318,31 +386,46 @@ public final class AirPlayLink: @unchecked Sendable {
     /// another maker (feature 26 or 51) takes only 3 (tvpipe's spec, appendix A).
     static func transient(_ c: AirPlayRTSP.Client, _ t: AirPlayTarget) throws -> [UInt8] {
         let hkp = AirPlayDNS.thirdParty(t.features) ? "3" : "4"
-        let m2 = try postTLV(c, "/pair-setup", HAP.setupM1(transient: true), hkp: hkp, homeOnly: t.homeOnly)
-        if let secs = AirPlayGate.lockout(in: m2) { throw AirPlayFail.locked(secs) }
-        do {
-            let setup = try HAP.Setup(m2: m2, code: HAP.transientCode)
-            let m4 = try postTLV(c, "/pair-setup", setup.m3, hkp: hkp, homeOnly: t.homeOnly)
-            if let secs = AirPlayGate.lockout(in: m4) { throw AirPlayFail.locked(secs) }
-            return try setup.m4(m4)
-        } catch let e as TVError {
-            if e.message.contains("pairing with another device") { throw AirPlayFail.busy }
+        func classify(_ e: Error) -> Error {
+            guard let e = e as? TVError else { return e }
             if e.message.contains("code or password is wrong") {
-                throw AirPlayFail.refused("it does not take the fixed code of a pairing for one session")
+                return AirPlayFail.refused("it does not take the fixed code of a pairing for one session")
             }
-            throw AirPlayFail.other(e.message)
+            return AirPlayFail.other(e.message)
+        }
+        func step<T>(_ s: AirPlayStep, _ f: () throws -> T) throws -> T {
+            do { return try f() } catch {
+                throw AirPlayFail.at(s, classify(error), name: t.name, prefix: "for this session: ")
+            }
+        }
+        let m2 = try step(.m2) { try postTLV(c, "/pair-setup", HAP.setupM1(transient: true), hkp: hkp, homeOnly: t.homeOnly) }
+        let setup = try step(.m2) { () throws -> HAP.Setup in
+            if let secs = AirPlayGate.lockout(in: m2) { throw AirPlayFail.locked(secs, nil) }
+            return try HAP.Setup(m2: m2, code: HAP.transientCode)
+        }
+        return try step(.m4) {
+            let m4 = try postTLV(c, "/pair-setup", setup.m3, hkp: hkp, homeOnly: t.homeOnly)
+            if let secs = AirPlayGate.lockout(in: m4) { throw AirPlayFail.locked(secs, nil) }
+            return try setup.m4(m4)
         }
     }
 
-    static func verify(_ c: AirPlayRTSP.Client, _ p: HAP.Pairing) throws -> [UInt8] {
+    /// Pair-verify with a kept pairing: V1 to V4, a failure with its step (strict: pyatv's `verify1` checks the TV's
+    /// signature too).
+    static func verify(_ c: AirPlayRTSP.Client, _ p: HAP.Pairing, name: String) throws -> [UInt8] {
         let v = HAP.Verify()
-        do {
-            let (m3, shared) = try v.m3(try postTLV(c, "/pair-verify", v.m1, hkp: "3"), pairing: p)
-            try HAP.Verify.m4(try postTLV(c, "/pair-verify", m3, hkp: "3"))
-            return shared
-        } catch let e as TVError {
-            throw AirPlayFail.unpaired(e.message)
+        func step<T>(_ s: AirPlayStep, _ f: () throws -> T) throws -> T {
+            do { return try f() } catch let e as TVError {
+                throw AirPlayFail.at(s, AirPlayFail.unpaired(e.message), name: name, prefix: "pair-verify: ")
+            } catch {
+                throw AirPlayFail.at(s, error, name: name, prefix: "pair-verify: ")
+            }
         }
+        let m2 = try step(.v2) { try postTLV(c, "/pair-verify", v.m1, hkp: "3") }
+        let (m3, shared) = try step(.v2) { try v.m3(m2, pairing: p) }
+        let m4 = try step(.v4) { try postTLV(c, "/pair-verify", m3, hkp: "3") }
+        try step(.v4) { try HAP.Verify.m4(m4) }
+        return shared
     }
 
     /// Pairs with a device's AirPlay password (no code shown): the pairing to keep.
@@ -350,35 +433,51 @@ public final class AirPlayLink: @unchecked Sendable {
         let c = try connect(t)
         defer { c.close() }
         log("airplay: \(t.name): pairing with its password (pair-setup M1)")
-        let m2 = try postTLV(c, "/pair-setup", HAP.setupM1(transient: false), hkp: "3")
+        let m2: [UInt8]
+        do {
+            m2 = try postTLV(c, "/pair-setup", HAP.setupM1(transient: false), hkp: "3")
+        } catch {
+            throw AirPlayFail.at(.m2, error, name: t.name)
+        }
         return HAPPairing(try finishSetup(c, m2: m2, code: Array(password.utf8), name: t.name))
     }
 
-    /// M3-M6 with the code typed; each step logged (never the code: only how many characters it has).
+    /// M3-M6 with the code typed; each step logged (never the code: only how many characters it has), each failure
+    /// with its step. A signature in M6 that does not match the TV's key is a warning, the pairing kept
+    /// (HAP.Setup.checkedM6).
     static func finishSetup(_ c: AirPlayRTSP.Client, m2: [UInt8], code: [UInt8], name: String) throws -> HAP.Pairing {
-        let say = { (what: String) in log("airplay: \(name): pairing: \(what)") }
-        if let secs = AirPlayGate.lockout(in: m2) { throw AirPlayFail.locked(secs) }
-        let setup = try HAP.Setup(m2: m2, code: code)
+        let say = { (what: String) in AirPlayPairLog.say(name, what) }
+        func step<T>(_ s: AirPlayStep, _ f: () throws -> T) throws -> T {
+            do { return try f() } catch { throw AirPlayFail.at(s, error, name: name) }
+        }
+        func refused(_ body: [UInt8]) throws {
+            if let secs = AirPlayGate.lockout(in: body) { throw AirPlayFail.locked(secs, nil) }
+            if let items = try? TLV8.read(body), let e = HAP.deviceError(items) { throw AirPlayFail.other(e) }
+        }
+        let setup = try step(.m2) { () throws -> HAP.Setup in
+            try refused(m2)
+            return try HAP.Setup(m2: m2, code: code)
+        }
         say("code typed (\(code.count) characters), sending M3")
-        let m4 = try postTLV(c, "/pair-setup", setup.m3, hkp: "3")
-        do {
-            if let secs = AirPlayGate.lockout(in: m4) { throw AirPlayFail.locked(secs) }
+        try step(.m4) {
+            let m4 = try postTLV(c, "/pair-setup", setup.m3, hkp: "3")
+            try refused(m4)
             _ = try setup.m4(m4)
-        } catch {
-            say("M4: \(error.localizedDescription)")
-            throw error
         }
         say("M4: the code is right, sending our identity (M5)")
         let (id, seed) = HAP.newIdentity()
-        do {
-            let p = try setup.m6(try postTLV(c, "/pair-setup", setup.m5(ourID: id, seed: seed), hkp: "3"), ourID: id,
-                                 seed: seed)
-            say("M6: paired")
-            return p
-        } catch {
-            say("M6: \(error.localizedDescription)")
-            throw error
+        let (p, warning) = try step(.m6) { () throws -> (pairing: HAP.Pairing, warning: String?) in
+            let m6 = try postTLV(c, "/pair-setup", setup.m5(ourID: id, seed: seed), hkp: "3")
+            try refused(m6)
+            return try setup.checkedM6(m6, ourID: id, seed: seed)
         }
+        if let warning {
+            say("M6: warning: \(warning); paired all the same, as pyatv pairs with LG's AirPlay SDK (pair-verify checks "
+                + "the TV with this key next time)")
+        } else {
+            say("M6: paired")
+        }
+        return p
     }
 
     /// Ends the connection; a session's TEARDOWN is the session's.
@@ -436,8 +535,16 @@ public final class AirPlayPendingCode: @unchecked Sendable {
         let c = try AirPlayLink.connect(t)
         do {
             log("airplay: \(t.name): pairing: asking it to show a code")
-            let r = try c.request("POST", "/pair-pin-start", headers: [(AirPlayLink.hkp, "3")])
-            guard r.code == 200 else { throw codeFail(r.code, "the request to show a code") }
+            do {
+                let r = try c.request("POST", "/pair-pin-start", headers: [(AirPlayLink.hkp, "3")])
+                guard r.code == 200 else { throw codeFail(r.code, "the request to show a code") }
+            } catch {
+                var f = AirPlayFail.from(error)
+                // A question, not a failure: its password, asked for as before.
+                if case .password = f { throw f }
+                if case .other(let w) = f { f = .other("the TV did not show a code: \(w)") }
+                throw AirPlayFail.at(.pinStart, f, name: t.name)
+            }
             log("airplay: \(t.name): pairing: it shows a code, waiting for it to be typed (pair-setup then)")
             return AirPlayPendingCode(c: c, name: t.name)
         } catch {
@@ -452,7 +559,7 @@ public final class AirPlayPendingCode: @unchecked Sendable {
     /// after the wait; longer, or the connection gone, it is the lockout (`AirPlayFail.locked`).
     public func finish(_ code: String) throws -> HAPPairing {
         let digits = code.filter { !$0.isWhitespace }
-        let say = { [name] (what: String) in log("airplay: \(name): pairing: \(what)") }
+        let say = { [name] (what: String) in AirPlayPairLog.say(name, what) }
         var keep = false
         defer { if !keep { c.close() } }
         do {
@@ -467,22 +574,26 @@ public final class AirPlayPendingCode: @unchecked Sendable {
                     }
                 }
                 say("pair-setup M1 for the code typed")
-                let m2 = try AirPlayLink.postTLV(c, "/pair-setup", HAP.setupM1(transient: false), hkp: "3")
+                let m2: [UInt8]
+                do {
+                    m2 = try AirPlayLink.postTLV(c, "/pair-setup", HAP.setupM1(transient: false), hkp: "3")
+                } catch {
+                    throw AirPlayFail.at(.m2, error, name: name)
+                }
                 guard let d = AirPlayGate.lockout(in: m2) else {
                     return HAPPairing(try AirPlayLink.finishSetup(c, m2: m2, code: Array(digits.utf8), name: name))
                 }
                 if !waited, d <= Self.finishWaits, !closed {
-                    say("it refuses tries for \(AirPlayGate.wait(d)): M1 again after that, same code")
+                    say("M2: it refuses tries for \(AirPlayGate.wait(d)): M1 again after that, same code")
                     waited = true
                     lock.withLock { retryAt_ = Self.clock() + d }
                 } else if d <= Self.keepCodeFor, !closed {
-                    say("it refuses tries for \(AirPlayGate.wait(d)): the code is kept for then")
+                    say("M2: it refuses tries for \(AirPlayGate.wait(d)): the code is kept for then")
                     lock.withLock { retryAt_ = Self.clock() + d }
                     keep = true
                     throw AirPlayFail.code(self)
                 } else {
-                    say("it refused pair-setup, locked out for \(AirPlayGate.wait(d))")
-                    throw AirPlayFail.locked(d)
+                    throw AirPlayFail.at(.m2, AirPlayFail.locked(d, nil), name: name, prefix: "it refused pair-setup: ")
                 }
             }
         } catch {
@@ -684,9 +795,9 @@ public func airPlayLink(_ t: AirPlayTarget, id: String, pairings: AirPlayPairing
                     // The TV refuses tries longer than finish waits: the code on its screen is asked for again with the
                     // wait (its connection kept, no new code shown); the question stays that much longer.
                     gate.shows(id, again, extra: again.waitLeft ?? 0)
-                } catch AirPlayFail.locked(let secs) {
+                } catch AirPlayFail.locked(let secs, let step) {
                     gate.lockOut(id, secs)
-                    throw AirPlayFail.locked(secs)
+                    throw AirPlayFail.locked(secs, step)
                 }
             }
             try? pairings.save(made!, id: id, name: t.name)
@@ -698,15 +809,15 @@ public func airPlayLink(_ t: AirPlayTarget, id: String, pairings: AirPlayPairing
             let p: HAPPairing
             do {
                 p = try AirPlayLink.pair(t, password: pw)
-            } catch AirPlayFail.locked(let secs) {
+            } catch AirPlayFail.locked(let secs, let step) {
                 gate.lockOut(id, secs)
-                throw AirPlayFail.locked(secs)
+                throw AirPlayFail.locked(secs, step)
             }
             try? pairings.save(p, id: id, name: t.name)
             kept = p
-        } catch AirPlayFail.locked(let secs) {
+        } catch AirPlayFail.locked(let secs, let step) {
             gate.lockOut(id, secs)
-            throw AirPlayFail.locked(secs)
+            throw AirPlayFail.locked(secs, step)
         }
     }
     throw AirPlayFail.other("it would not pair")

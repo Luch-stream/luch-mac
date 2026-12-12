@@ -169,7 +169,7 @@ enum HAP {
         case TLV8.errBackoff, TLV8.errMaxTries: return "it refuses new tries for a while after wrong codes"
         case TLV8.errMaxPeers: return "it cannot take more paired devices"
         case TLV8.errUnavailable: return "it does not pair now"
-        case TLV8.errBusy: return "it is pairing with another device"
+        case TLV8.errBusy: return "it is busy pairing with another device"
         default: return "it refused to pair"
         }
     }
@@ -177,7 +177,7 @@ enum HAP {
     static func expect(_ items: TLV8.Items, state: UInt8) throws {
         if let e = deviceError(items) { throw TVError(e) }
         guard TLV8.get(items, TLV8.state) == [state] else {
-            throw TVError("the device answered out of turn (not M\(state))")
+            throw TVError("the TV answered out of turn (not M\(state))")
         }
     }
 
@@ -212,8 +212,12 @@ enum HAP {
         init(m2: [UInt8], code: [UInt8], aPriv: [UInt8]) throws {
             let items = try TLV8.read(m2)
             try expect(items, state: 2)
-            guard let salt = TLV8.get(items, TLV8.salt) else { throw TVError("the device sent no salt") }
-            guard let b = TLV8.get(items, TLV8.publicKey) else { throw TVError("the device sent no key") }
+            guard let salt = TLV8.get(items, TLV8.salt) else {
+                throw TVError("the TV did not start the pairing: it sent no salt")
+            }
+            guard let b = TLV8.get(items, TLV8.publicKey) else {
+                throw TVError("the TV did not start the pairing: it sent no key")
+            }
             srp = try SRP.Client(SRP.group3072, user: user, password: code, salt: salt, bPub: b, aPriv: aPriv)
             m3 = TLV8.write([(TLV8.state, [3]), (TLV8.publicKey, srp.aPub), (TLV8.proof, srp.m1)])
         }
@@ -222,9 +226,8 @@ enum HAP {
         func m4(_ m4: [UInt8]) throws -> [UInt8] {
             let items = try TLV8.read(m4)
             try expect(items, state: 4)
-            guard let proof = TLV8.get(items, TLV8.proof) else { throw TVError("the device sent no proof") }
-            guard srp.check(proof) else {
-                throw TVError("the device could not prove the code: not the device it claims to be")
+            guard let proof = TLV8.get(items, TLV8.proof), srp.check(proof) else {
+                throw TVError("the TV could not prove it knows the code")
             }
             return srp.key
         }
@@ -241,22 +244,46 @@ enum HAP {
             return TLV8.write([(TLV8.state, [5]), (TLV8.encryptedData, seal(sk, label("PS-Msg05"), aad: [], inner))])
         }
 
-        /// M6: the device's long-term identity, its signature checked.
+        /// M6: the device's long-term identity (its signature not held against it: `checkedM6`).
         func m6(_ m6: [UInt8], ourID: String, seed: [UInt8]) throws -> Pairing {
+            try checkedM6(m6, ourID: ourID, seed: seed).pairing
+        }
+
+        /// M6: the device's long-term identity, and, when its signature over it does not check out, why (for a
+        /// warning in the log): the pairing is kept all the same.
+        ///
+        /// Interop with LG's AirPlay SDK ("AirPlay;2.3.1-f.1", statusFlags 0x244): a TV built on it took the code (M4
+        /// proved it) and then sent an M6 whose Ed25519 signature did not verify against the key it sent with it.
+        /// pyatv, which pairs with those TVs, does not verify M6 at all (`hap_srp.py` step4: "TODO: verify signature
+        /// here"). Nothing is lost by going on: M6 is sealed with the key of the SRP exchange the code just proved, so
+        /// only the device that knows the code can have sent it; and every later session's pair-verify checks the
+        /// device's signature with the key kept here (strict, as pyatv's `verify1`), so a wrong key fails there, at
+        /// V2, and is paired again. What M6 must have: a seal that opens, the device's identifier and its key.
+        func checkedM6(_ m6: [UInt8], ourID: String, seed: [UInt8]) throws -> (pairing: Pairing, warning: String?) {
             let items = try TLV8.read(m6)
             try expect(items, state: 6)
             let k = srp.key
             let sk = derive(salt: "Pair-Setup-Encrypt-Salt", info: "Pair-Setup-Encrypt-Info", k)
-            guard let sealed = TLV8.get(items, TLV8.encryptedData) else { throw TVError("the device sent no identity") }
-            let inner = try TLV8.read(try open(sk, label("PS-Msg06"), aad: [], sealed))
-            guard let id = TLV8.get(inner, TLV8.identifier) else { throw TVError("the device sent no id") }
-            guard let ltpk = TLV8.get(inner, TLV8.publicKey), ltpk.count == 32 else {
-                throw TVError("the device sent no key")
+            let last = "the TV did not confirm itself at the last step"
+            guard let sealed = TLV8.get(items, TLV8.encryptedData) else { throw TVError("\(last): it sent nothing sealed") }
+            guard let opened = try? open(sk, label("PS-Msg06"), aad: [], sealed) else {
+                throw TVError("\(last): its answer did not open")
             }
-            guard let sig = TLV8.get(inner, TLV8.signature) else { throw TVError("the device sent no signature") }
+            let inner = try TLV8.read(opened)
+            guard let id = TLV8.get(inner, TLV8.identifier), !id.isEmpty else {
+                throw TVError("\(last): it sent no identifier")
+            }
+            guard let ltpk = TLV8.get(inner, TLV8.publicKey), ltpk.count == 32 else {
+                throw TVError("\(last): it sent no key")
+            }
             let x = derive(salt: "Pair-Setup-Accessory-Sign-Salt", info: "Pair-Setup-Accessory-Sign-Info", k)
-            guard verifySignature(ltpk, sig, x + id + ltpk) else { throw TVError("the device's signature is wrong") }
-            return Pairing(ourID: ourID, ourSeed: seed, theirID: id, theirKey: ltpk)
+            var warning: String?
+            if let sig = TLV8.get(inner, TLV8.signature) {
+                if !verifySignature(ltpk, sig, x + id + ltpk) { warning = "the TV's signature does not match its key" }
+            } else {
+                warning = "the TV sent no signature"
+            }
+            return (Pairing(ourID: ourID, ourSeed: seed, theirID: id, theirKey: ltpk), warning)
         }
     }
 
@@ -281,16 +308,21 @@ enum HAP {
         func m3(_ m2: [UInt8], pairing p: Pairing) throws -> (m3: [UInt8], secret: [UInt8]) {
             let items = try TLV8.read(m2)
             try expect(items, state: 2)
-            guard let theirs = TLV8.get(items, TLV8.publicKey) else { throw TVError("the device sent no key") }
-            guard let sealed = TLV8.get(items, TLV8.encryptedData) else { throw TVError("the device sent no identity") }
+            guard let theirs = TLV8.get(items, TLV8.publicKey) else { throw TVError("the TV sent no key") }
+            guard let sealed = TLV8.get(items, TLV8.encryptedData) else { throw TVError("the TV sent nothing sealed") }
             let shared = try agree(ours, theirs)
             let sk = derive(salt: "Pair-Verify-Encrypt-Salt", info: "Pair-Verify-Encrypt-Info", shared)
-            let inner = try TLV8.read(try open(sk, label("PV-Msg02"), aad: [], sealed))
-            guard let id = TLV8.get(inner, TLV8.identifier) else { throw TVError("the device sent no id") }
-            guard let sig = TLV8.get(inner, TLV8.signature) else { throw TVError("the device sent no signature") }
-            guard id == p.theirID else { throw TVError("another device answers at this address: pair again") }
+            guard let opened = try? open(sk, label("PV-Msg02"), aad: [], sealed) else {
+                throw TVError("the TV's answer did not open")
+            }
+            let inner = try TLV8.read(opened)
+            guard let id = TLV8.get(inner, TLV8.identifier) else { throw TVError("the TV sent no identifier") }
+            guard let sig = TLV8.get(inner, TLV8.signature) else { throw TVError("the TV sent no signature") }
+            guard id == p.theirID else { throw TVError("another device answers at this address") }
+            // Strict, unlike M6 (Setup.checkedM6): this is the check that the TV is the one paired with, and pyatv
+            // makes it too (`verify1`: "signature error").
             guard verifySignature(p.theirKey, sig, theirs + id + publicKey) else {
-                throw TVError("the device is not the one paired with: pair again")
+                throw TVError("the TV is not the one paired with")
             }
             let ourSig = Array(try! signingKey(p.ourSeed).signature(for: publicKey + Array(p.ourID.utf8) + theirs))
             let mine = TLV8.write([(TLV8.identifier, Array(p.ourID.utf8)), (TLV8.signature, ourSig)])
@@ -298,8 +330,11 @@ enum HAP {
             return (m3, shared)
         }
 
+        /// M4: the TV took our proof; an error here is a TV that forgot our key (reset, or paired with too many).
         static func m4(_ m4: [UInt8]) throws {
-            try expect(try TLV8.read(m4), state: 4)
+            let items = try TLV8.read(m4)
+            if TLV8.get(items, TLV8.error) != nil { throw TVError("the TV refused this Mac's key") }
+            try expect(items, state: 4)
         }
     }
 

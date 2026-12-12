@@ -222,7 +222,35 @@ final class AirPlayCryptoTests: XCTestCase {
         let other = AirPlayDevice.VerifyServer(id: devID, seed: HAP.random(32))
         v = HAP.Verify()
         XCTAssertThrowsError(try v.m3(other.step(v.m1, known: known), pairing: pairing)) {
-            XCTAssertTrue(($0 as? TVError)?.message.contains("pair again") == true)
+            XCTAssertEqual(($0 as? TVError)?.message, "the TV is not the one paired with")
+        }
+    }
+
+    /// M6 the way each fault makes it: a signature that does not match is a warning and the pairing is kept (LG's
+    /// AirPlay SDK; pyatv does not check it); no identifier, or a seal that does not open, is no pairing.
+    func testM6KeepsAPairingWithAWrongSignatureAndNothingElseWrong() throws {
+        let devID = Array("A2:8C:C9:00:40:60".utf8)
+        let devSeed = HAP.random(32)
+        func m6(_ fault: AirPlayDevice.Fault) throws -> (pairing: HAP.Pairing, warning: String?) {
+            let server = AirPlayDevice.SetupServer(code: Array("1234".utf8), id: devID, seed: devSeed)
+            server.fault = fault
+            let setup = try HAP.Setup(m2: server.step(HAP.setupM1(transient: false)).answer, code: Array("1234".utf8))
+            _ = try setup.m4(server.step(setup.m3).answer)
+            let (ourID, ourSeed) = HAP.newIdentity()
+            return try setup.checkedM6(server.step(setup.m5(ourID: ourID, seed: ourSeed)).answer, ourID: ourID,
+                                       seed: ourSeed)
+        }
+        let (p, warning) = try m6(.m6BadSignature)
+        XCTAssertEqual(warning, "the TV's signature does not match its key")
+        XCTAssertEqual(p.theirID, devID)
+        XCTAssertEqual(p.theirKey, HAP.seedPublic(devSeed))
+        XCTAssertThrowsError(try m6(.m6NoIdentifier)) {
+            XCTAssertEqual(($0 as? TVError)?.message,
+                           "the TV did not confirm itself at the last step: it sent no identifier")
+        }
+        XCTAssertThrowsError(try m6(.m6Undecryptable)) {
+            XCTAssertEqual(($0 as? TVError)?.message,
+                           "the TV did not confirm itself at the last step: its answer did not open")
         }
     }
 }

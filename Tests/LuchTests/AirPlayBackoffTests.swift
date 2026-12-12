@@ -88,7 +88,7 @@ final class AirPlayBackoffTests: XCTestCase {
         do {
             _ = try p.finish("6476")
             XCTFail("paired in a backoff")
-        } catch AirPlayFail.locked(let d) {
+        } catch AirPlayFail.locked(let d, _) {
             XCTAssertGreaterThan(d, AirPlayPendingCode.keepCodeFor)
         }
     }
