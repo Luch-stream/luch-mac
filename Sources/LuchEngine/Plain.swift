@@ -25,6 +25,10 @@ public enum Plain {
         // The person closed a picker or a dialog: nothing to tell them.
         ("cancelled", "portal.*cancel|cancelled by the user"),
         ("noService", "is luchd running|ServiceUnknown|NameHasNoOwner|was not provided by any \\.service"),
+        // A Linux computer's Wi-Fi Direct not ready (wpa_supplicant restarting): GNOME's kind, kept the same here so
+        // both tell problems.json alike (this Mac has no NetworkManager).
+        ("p2pNotReady", "Wi-Fi Direct on this computer isn.t ready|because device is not available"
+            + "|management interface is currently unavailable"),
         ("sleepOff", "sleep is off on the receiver"),
         ("sleepOld", "too old to be put to sleep"),
         ("wrongCode", "wrong code"),
@@ -57,6 +61,7 @@ public enum Plain {
 
     private static let words: [String: String] = [
         "noService": "Luch's service is not running on this computer.",
+        "p2pNotReady": "Wi-Fi Direct on this computer isn't ready (its Wi-Fi is reconnecting). Try again in a moment.",
         "sleepOff": "This TV cannot be turned off from here yet. On the TV, open Luch › Settings › Turn off from a computer.",
         "sleepOld": "This TV cannot be turned off from here: it needs Android 9 or newer.",
         "wrongCode": "Wrong code. The TV shows a new one: do it again and type that.",
@@ -82,7 +87,8 @@ public enum Plain {
     /// refusal, a wrong code, a busy TV): told in the menu, never sent as error reports.
     public static let theirKinds: Set<String> = ["cancelled", "refused", "busy", "wrongCode", "codeDigits", "codeLate",
                                                  "already", "playingHere", "sleepOff", "sleepOld", "localNetwork",
-                                                 "screenOff", "screenNotShown", "screenRecording", "stoppedInMenuBar"]
+                                                 "screenOff", "screenNotShown", "screenRecording", "stoppedInMenuBar",
+                                                 "p2pNotReady"]
 
     /// A TV that takes no connection at all: off, or not on this network; refused, or a connection that never came up
     /// in time (AsyncControlChannel's and TLSLink's connect). The TV's doing, as luch-win and the phone decide too; a

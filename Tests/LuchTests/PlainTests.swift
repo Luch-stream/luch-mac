@@ -153,6 +153,7 @@ final class PlainTests: XCTestCase {
             "update": "this receiver version cannot sleep yet: update it", "unreachable": "receiver went away",
             "localNetwork": "NWError error 50 - Network is down", "screenOff": "no displays to capture",
             "tvScreen": "the TV's screen did not come up", "screenNotShown": "screen_not_shown",
+            "p2pNotReady": "org.freedesktop.NetworkManager.Device.NotActive: WPA Supplicant management interface is currently unavailable.",
             "screenRecording": CaptureError.notAllowed.localizedDescription,
             "stoppedInMenuBar": CaptureError.stoppedInMenuBar.localizedDescription,
         ][kind] ?? kind
