@@ -221,6 +221,9 @@ final class ControlServer: @unchecked Sendable {
     private var registerRefs: [UInt32: DNSServiceRef] = [:]
     /// Follows the interfaces coming and going: the announcement follows them (announceOn). On `bonjourQueue`.
     private var pathMonitor: NWPathMonitor?
+    /// And every half minute: an interface that comes without the path changing (Internet Sharing's bridge switched
+    /// on, a second network) is announced on too. On `bonjourQueue`.
+    private var recheck: DispatchSourceTimer?
     private let bonjourQueue = DispatchQueue(label: "luch.viewer.bonjour")
     private let wantedPort: UInt16
     private let announce: Bool
@@ -286,6 +289,8 @@ final class ControlServer: @unchecked Sendable {
         bonjourQueue.async { [self] in
             pathMonitor?.cancel()
             pathMonitor = nil
+            recheck?.cancel()
+            recheck = nil
             for ref in registerRefs.values { DNSServiceRefDeallocate(ref) }
             registerRefs = [:]
         }
@@ -332,11 +337,16 @@ final class ControlServer: @unchecked Sendable {
         let listens = self.listens
         bonjourQueue.async { [self] in
             reannounce(port: port, listens: listens)
-            // Wi-Fi joined or left, a cable, a VPN: the interfaces are looked at again.
+            // Wi-Fi joined or left, a cable, a VPN: the interfaces are looked at again (and every half minute).
             let monitor = NWPathMonitor()
             monitor.pathUpdateHandler = { [weak self] _ in self?.reannounce(port: port, listens: listens) }
             monitor.start(queue: bonjourQueue)
             pathMonitor = monitor
+            let timer = DispatchSource.makeTimerSource(queue: bonjourQueue)
+            timer.schedule(deadline: .now() + 30, repeating: 30)
+            timer.setEventHandler { [weak self] in self?.reannounce(port: port, listens: listens) }
+            timer.resume()
+            recheck = timer
         }
     }
 

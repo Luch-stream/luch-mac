@@ -234,6 +234,7 @@ final class AddressTests: XCTestCase {
                                  interfaceName: "en0", interfaceIndex: 4, port: 47800, service: "rx", addresses: all)
         XCTAssertEqual(r.tries, all)
         XCTAssertEqual(r.at(all[1]).address, "2001:db8::26")
+        XCTAssertEqual(r.at(all[1]).tries, [all[1], all[0]], "reached at one: the others stay, after it")
         r.address = "10.0.0.5"
         XCTAssertEqual(r.tries.map(\.address), ["10.0.0.5"])
     }

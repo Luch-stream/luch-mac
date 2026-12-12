@@ -41,8 +41,11 @@ final class TLSLink: ControlLink, @unchecked Sendable {
     }
 
     /// TLS to the first of `targets` that answers (PROTOCOL.md 2, the race of `raceConnect`): the first at once, each
-    /// next when the one before failed or `stagger` after it started; the first connection made is kept, the others
-    /// cancelled, every failure logged. `timeout`: how long one address may take.
+    /// next when one failed or `stagger` after the last started; the first connection made is kept, the others
+    /// cancelled, every failure logged. `timeout`: how long one address may take. Network.framework says a connection
+    /// is ready once its TLS handshake is done and has no event for the TCP connection before it: here the quarter
+    /// second runs to the handshake, so a receiver slower than that to shake hands gets the next address tried beside
+    /// it, and whichever is ready first is kept.
     static func race(_ targets: [ReceiverAddress], port: UInt16, identity: SecIdentity, pinned: Fingerprint?,
                      timeout: TimeInterval, stagger: TimeInterval = AddressRace.stagger) throws
         -> (link: TLSLink, fp: Fingerprint, winner: Int) {
@@ -52,10 +55,12 @@ final class TLSLink: ControlLink, @unchecked Sendable {
         let race = TLSRace(targets: targets, port: nwPort, me: me, pinned: pinned, timeout: timeout, stagger: stagger)
         let inTime = race.run()
         return try race.queue.sync {
+            race.ended = true
             let won = race.winner.map { race.attempts[$0] }
             for a in race.attempts where a !== won {
                 a.conn?.stateUpdateHandler = nil
                 a.conn?.cancel()
+                a.conn = nil
             }
             guard let w = race.winner, let a = won, let conn = a.conn, let fp = a.seen else {
                 won?.conn?.cancel()
@@ -68,6 +73,7 @@ final class TLSLink: ControlLink, @unchecked Sendable {
                 throw TLSError.failed("TLS to \(to): \(detail)")
             }
             conn.stateUpdateHandler = nil
+            a.conn = nil
             return (TLSLink(conn), fp, w)
         }
     }
@@ -185,6 +191,8 @@ private final class TLSRace: @unchecked Sendable {
     var failures: [(at: Int, why: String)] = []
     var winner: Int?
     var mismatch = false
+    /// Given up (`run` timed out) or over: no timer starts or logs anything after it.
+    var ended = false
     private let done = DispatchSemaphore(value: 0)
 
     init(targets: [ReceiverAddress], port: NWEndpoint.Port, me: sec_identity_t, pinned: Fingerprint?,
@@ -208,12 +216,13 @@ private final class TLSRace: @unchecked Sendable {
         let sec = tls.securityProtocolOptions
         sec_protocol_options_set_min_tls_protocol_version(sec, .TLSv12)
         sec_protocol_options_set_local_identity(sec, me)
-        sec_protocol_options_set_verify_block(sec, { [self] _, trust, complete in
+        // Weak: the connection holds its parameters, which hold this block (no cycle through the attempt).
+        sec_protocol_options_set_verify_block(sec, { [weak self, weak attempt, pinned] _, trust, complete in
             let chain = SecTrustCopyCertificateChain(sec_trust_copy_ref(trust).takeRetainedValue()) as? [SecCertificate]
             guard let leaf = chain?.first else { return complete(false) }
             let fp = fingerprint([UInt8](SecCertificateCopyData(leaf) as Data))
-            attempt.seen = fp
-            if let pinned, pinned != fp { mismatch = true }
+            attempt?.seen = fp
+            if let pinned, pinned != fp { self?.mismatch = true }
             complete(pinned == nil || pinned == fp)
         }, queue)
         let tcp = NWProtocolTCP.Options()
@@ -235,18 +244,18 @@ private final class TLSRace: @unchecked Sendable {
 
     private func failed(_ at: Int, _ why: String) {
         let a = attempts[at]
-        guard !a.over, winner == nil else { return }
+        guard !a.over, winner == nil, !ended else { return }
         a.over = true
         a.conn?.cancel()
         failures.append((at, why))
         log("tls: \(hostPort(targets[at].address, port.rawValue)) failed: \(why)")
-        startNext(after: at) // a failure starts the next at once
+        startNext(after: attempts.count - 1) // a failure starts the next at once
         check()
     }
 
     /// The next address, unless it started already or one won.
     private func startNext(after at: Int) {
-        guard winner == nil, attempts.count == at + 1, attempts.count < targets.count else { return }
+        guard winner == nil, !ended, attempts.count == at + 1, attempts.count < targets.count else { return }
         let n = attempts.count
         let t = targets[n]
         let attempt = Attempt()

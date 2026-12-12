@@ -29,8 +29,10 @@ public struct Receiver: Sendable {
     }
 
     /// The same receiver at one of its addresses (the one a connection was made to).
+    /// Its other addresses stay, after this one: a connection opened again from it races them still.
     public func at(_ a: ReceiverAddress) -> Receiver {
         var r = self
+        if !addresses.isEmpty { r.addresses = [a] + tries.filter { $0 != a } }
         r.address = a.address
         r.interfaceIndex = a.interfaceIndex
         r.interfaceName = nameOfInterface(a.interfaceIndex)
@@ -443,8 +445,11 @@ public final class Discovery {
         let ordered = orderAddresses(candidates, own: ownAddresses()).compactMap { text -> (ReceiverAddress, UInt32)? in
             guard let a = HostAddress(text) else { return nil }
             // Where it came from: a link-local one by its zone's interface, another by the address alone.
+            // Never an entry orderAddresses left out (one found on a VPN's interface): its TXT is not taken.
             guard let at = candidates.indices.first(where: { i in
-                HostAddress(candidates[i].address).map {
+                let on = candidates[i].interface
+                guard isPeerToPeer(on) || !notALan.contains(where: { on.hasPrefix($0) }) else { return false }
+                return HostAddress(candidates[i].address).map {
                     $0.sameHost(a) && (a.zone.isEmpty || candidates[i].interface == a.zone || candidates[i].interface.isEmpty)
                 } ?? false
             }) else { return nil }
