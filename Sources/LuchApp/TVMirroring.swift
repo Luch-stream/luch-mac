@@ -234,7 +234,8 @@ final class TVMirroring: @unchecked Sendable {
             }
             return DispatchQueue.main.sync {
                 AirPlayCode.ask(device.name, password: password, hint: AirPlayCodes.hint(info), id: device.id,
-                                waits: password ? nil : { AirPlayGate.shared.codeWaits(device.id) })
+                                waits: password ? nil : { AirPlayGate.shared.codeWaits(device.id) },
+                                waitLeft: password ? nil : { AirPlayGate.shared.waitLeft(device.id) })
             }
         }
         if soundOnly { return try AirPlaySpeaker.start(link) }
@@ -552,6 +553,14 @@ enum MicePIN {
     }
 }
 
+/// What the code window says above its countdown (the timer changes it too).
+private final class Said: @unchecked Sendable {
+    var text: String
+    /// A code was typed while the TV still refused tries: the window says so, with the wait as it is now.
+    var early = false
+    init(_ text: String) { self.text = text }
+}
+
 /// The window for the code an AirPlay TV shows or its AirPlay password. The code is as long as the TV makes it (4 to 8
 /// digits: AirPlayCodes), its likely length (an Apple TV's or an LG's 4) only a hint; it goes on Pair or Return only,
 /// never by itself at some length (a TV locks out after wrong tries). The pairing made with it is kept, so it is asked
@@ -560,6 +569,11 @@ enum AirPlayCode {
     static func words(_ name: String, password: Bool) -> String {
         password ? "\(name) asks for its AirPlay password (set in its AirPlay settings)."
             : "Type the code on the TV: \(name) shows it now. Luch remembers this pairing."
+    }
+
+    /// The window's words while the TV refuses tries (HomeKit's backoff): its code is checked after the wait.
+    static func countdown(_ secs: Double) -> String {
+        "The TV takes the code in \(max(1, Int(secs.rounded(.up)))) s."
     }
 
     /// The field's hint: "4 digits" where the TV is known to show 4, else "Code from the TV".
@@ -583,12 +597,20 @@ enum AirPlayCode {
 
     /// Asks on the main thread, as a modal window; the code's digits or the password as typed, or nil when cancelled.
     /// `waits`: whether the TV's code still waits (3 min, until the TV takes it away): the window closes once it does
-    /// not, and nothing typed goes.
+    /// not, and nothing typed goes. `waitLeft`: how long the TV still refuses tries (its backoff): counted down in the
+    /// window, and a code typed before the last 15 s of it is refused here, the field kept open.
     static func ask(_ name: String, password: Bool, hint: Int? = nil, id: String? = nil,
-                    waits: (() -> Bool)? = nil) -> String? {
+                    waits: (() -> Bool)? = nil, waitLeft: (() -> Double?)? = nil) -> String? {
         let alert = NSAlert()
         alert.messageText = password ? "AirPlay password for \(name)" : "Pair with \(name)"
-        alert.informativeText = words(name, password: password)
+        let said = Said(words(name, password: password))
+        let show = { [alert] in
+            let w = waitLeft?() ?? 0
+            // The refusal of a code typed too early, with the wait as it is now; gone once the TV takes codes.
+            let text = said.early && w > 0 ? AirPlayFail.codeLater(name, w) : said.text
+            alert.informativeText = text + (w > 0 ? "\n\n" + countdown(w) : "")
+        }
+        show()
         let field: NSTextField = password ? NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
             : NSTextField(frame: NSRect(x: 0, y: 0, width: 220, height: 30))
         if !password {
@@ -606,6 +628,7 @@ enum AirPlayCode {
             // Only its own window: another modal above it (a second TV's code) is left alone until it is gone.
             timer = Timer(timeInterval: 0.5, repeats: true) { [window = alert.window] _ in
                 if !waits(), NSApp.modalWindow === window { NSApp.abortModal() }
+                show()
             }
             RunLoop.main.add(timer!, forMode: .modalPanel)
         }
@@ -620,10 +643,15 @@ enum AirPlayCode {
                 let typed = field.stringValue.trimmingCharacters(in: .whitespaces)
                 if !typed.isEmpty { return typed }
             } else if let code = AirPlayCodes.clean(field.stringValue) {
-                return code
+                // Typed while the TV still refuses tries longer than Luch waits for it: kept here, nothing sent.
+                guard let w = waitLeft?(), w > AirPlayPendingCode.finishWaits else { return code }
+                said.early = true
+                show()
             } else {
                 // Too short, too long or not digits: asked again, the TV's code still waiting.
-                alert.informativeText = words(name, password: false) + " The code is its digits alone."
+                said.early = false
+                said.text = words(name, password: false) + " The code is its digits alone."
+                show()
             }
         }
         return nil

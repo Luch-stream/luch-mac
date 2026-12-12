@@ -33,6 +33,8 @@ public final class AirPlayGate: @unchecked Sendable {
     private struct Waiting {
         let pending: AirPlayPendingCode
         let since: Double
+        /// A TV's wait (its backoff) added to the time the code waits.
+        var extra: Double = 0
     }
 
     private let lock = NSLock()
@@ -92,19 +94,25 @@ public final class AirPlayGate: @unchecked Sendable {
             trying.remove(id)
             return waiting.removeValue(forKey: id)
         }
-        w?.pending.cancel()
+        if let w { letGo(id, w) }
     }
 
     private func open(_ w: Waiting, _ now: Double) -> Bool {
-        now - w.since < askFor_ && !w.pending.closed
+        now - w.since < askFor_ + w.extra && !w.pending.closed
     }
 
-    /// The TV shows its code now, waiting for it to be typed.
-    func shows(_ id: String, _ p: AirPlayPendingCode) {
+    /// The TV shows its code now, waiting for it to be typed (`extra` seconds longer: its wait before it takes one).
+    func shows(_ id: String, _ p: AirPlayPendingCode, extra: Double = 0) {
         lock.withLock {
             pin.insert(id)
-            waiting[id] = Waiting(pending: p, since: Self.clock())
+            waiting[id] = Waiting(pending: p, since: Self.clock(), extra: extra)
         }
+    }
+
+    /// A code let go while the TV still refused tries: its lockout stands, nothing goes to it until then.
+    private func letGo(_ id: String, _ w: Waiting) {
+        if let left = w.pending.waitLeft { lockOut(id, left) }
+        w.pending.cancel()
     }
 
     /// The code typed: its pairing, taken from the wait, while it still waits; nil when its time is up or the TV took
@@ -115,7 +123,7 @@ public final class AirPlayGate: @unchecked Sendable {
             let w = waiting.removeValue(forKey: id)
             return (w, w.map { open($0, now) } ?? false)
         }
-        if !ok { w?.pending.cancel() }
+        if !ok, let w { letGo(id, w) }
         return ok ? w?.pending : nil
     }
 
@@ -128,6 +136,12 @@ public final class AirPlayGate: @unchecked Sendable {
     /// The TV locked pair-setup out for `secs`: nothing goes to it until then.
     func lockOut(_ id: String, _ secs: Double) {
         lock.withLock { locked[id] = Self.clock() + secs }
+    }
+
+    /// How long TV `id` still refuses tries while its code waits (HomeKit's backoff at M2): the code window counts it
+    /// down; nil when it takes the code now.
+    public func waitLeft(_ id: String) -> Double? {
+        lock.withLock { waiting[id] }?.pending.waitLeft
     }
 
     /// Whether TV `id` showed a code in this run: its next try goes straight to the code.

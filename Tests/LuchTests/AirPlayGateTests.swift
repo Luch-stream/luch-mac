@@ -109,7 +109,8 @@ final class AirPlayGateTests: XCTestCase {
     }
 
     func testALockedOutTVGetsNothingUntilItsTimeAndSaysHowLong() throws {
-        let tv = try FakeAppleTV(.init(pairing: .code("4821"), lockAfterWrong: 2))
+        // Its lockout longer than a code is kept through (2 min): a lockout, not a wait with the code kept.
+        let tv = try FakeAppleTV(.init(pairing: .code("4821"), lockAfterWrong: 200))
         defer { tv.stop() }
         let (pairings, dir) = try store()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -117,14 +118,17 @@ final class AirPlayGateTests: XCTestCase {
         let id = "airplay:test-\(UUID().uuidString)"
         let wrong = words { try airPlayLink(tv.target(), id: id, pairings: pairings, gate: gate) { _ in "0000" } }
         XCTAssertTrue(wrong.contains("wrong"), wrong)
-        // Asked again after the wrong code: the TV says at M2 that it is locked out; no code is asked for.
+        // Asked again after the wrong code: a new code shown (pair-setup waits for the code typed), and the code
+        // typed meets the lockout at M1.
+        var asked = 0
         let locked = words {
             try airPlayLink(tv.target(), id: id, pairings: pairings, gate: gate) { _ in
-                XCTFail("a code asked for that the TV would refuse")
-                return nil
+                asked += 1
+                return "4821"
             }
         }
-        XCTAssertTrue(locked.contains("refuses new tries") && locked.contains("try again in 2 s"), locked)
+        XCTAssertEqual(asked, 1)
+        XCTAssertTrue(locked.contains("refuses new tries") && locked.contains("try again in 4 min"), locked)
         XCTAssertEqual(gate.step(id), "locked")
         let sent = tv.log.with { $0.requests.count }
         for _ in 0..<10 {
@@ -137,10 +141,12 @@ final class AirPlayGateTests: XCTestCase {
             XCTAssertTrue(w.contains("try again in"), w)
         }
         XCTAssertEqual(tv.log.with { $0.requests.count }, sent, "nothing went to the TV while it was locked out")
-        Thread.sleep(forTimeInterval: 2.1)
-        let l = try airPlayLink(tv.target(), id: id, pairings: pairings, gate: gate) { _ in "4821" }
-        l.close()
-        XCTAssertEqual(tv.log.with { $0.wrongCodes }, 1)
+        XCTAssertEqual(tv.log.with { [$0.pinStarts, $0.setupM1s, $0.wrongCodes] }, [2, 2, 1])
+        // Its time over (made short here), a try goes to it again: a new code shown.
+        gate.lockOut(id, 0.2)
+        Thread.sleep(forTimeInterval: 0.3)
+        _ = words { try airPlayLink(tv.target(), id: id, pairings: pairings, gate: gate) { _ in nil } }
+        XCTAssertEqual(tv.log.with { $0.pinStarts }, 3, "a try once the lockout is over")
     }
 
     /// The lockout a pair-setup M2 says (luch-parity's pair_codes.json `locked_at_m2` rows).

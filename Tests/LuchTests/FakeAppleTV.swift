@@ -52,6 +52,32 @@ final class FakeAppleTV: @unchecked Sendable {
         /// A code TV that says so in its `/info` (status flag 3); without it, as an LG says it: "pair once" (flag 9),
         /// a transient pairing refused with 470, the code shown after `/pair-pin-start`.
         var pinInInfo = true
+        /// Locked out like that from its start for this many seconds (wrong codes before).
+        var lockedAtStart: UInt8?
+        /// The `statusFlags` its `/info` says instead of the pairing's own (an LG: 0x244, "pair once", no PIN bit).
+        var flags: UInt64?
+        /// A transient pair-setup is checked against its code, not refused with 470: its M3 with the fixed code is a
+        /// wrong code, counted (and locking out) as one.
+        var transientIsATry = false
+        /// HomeKit's throttle as an LG keeps it (the 0.7.3 field log): each code shown (`/pair-pin-start`) and each
+        /// wrong code is a try; after the nth try since the last pairing, pair-setup M1 is answered with a backoff for
+        /// 2^(n-1) seconds (1, 2, 4, 8...). A pairing done starts it over.
+        var throttle = false
+        /// Another maker's TV (LG): feature bits 26 and 51 in `/info` and its announcement, and its `manufacturer`.
+        var maker: String?
+
+        /// An LG webOS TV with AirPlay 2 (a 50UK6550PLD, as the field reports show it; luchd's `Config::lg`): "pair
+        /// once" in its status flags and no PIN bit, a code shown on `/pair-pin-start`, a transient try taken as a
+        /// wrong code, and HomeKit's doubling throttle. `locked`: it refuses tries that long from the start.
+        static func lg(_ code: String, locked: UInt8? = nil) -> Config {
+            var c = Config(pairing: .code(code), clockFirst: true)
+            c.flags = 0x244
+            c.transientIsATry = true
+            c.throttle = true
+            c.lockedAtStart = locked
+            c.maker = "LG Electronics"
+            return c
+        }
     }
 
     final class Log: @unchecked Sendable {
@@ -64,7 +90,16 @@ final class FakeAppleTV: @unchecked Sendable {
         var setupM1s = 0
         var transientM1s = 0
         var wrongCodes = 0
+        /// Tries counted since the last pairing (`Config.throttle`).
+        var tries = 0
         var lockedUntil: Double?
+
+        /// A try counted by a throttling TV (`Config.throttle`): M1 waits 2^(n-1) s after the nth.
+        func throttled() {
+            tries += 1
+            let until = Date().timeIntervalSince1970 + Double(1 << min(tries - 1, 16))
+            lockedUntil = max(lockedUntil ?? until, until)
+        }
         var paired: [AirPlayDevice.Controller] = []
         var setupSession: [String: Any]?
         var setupStream: [String: Any]?
@@ -115,11 +150,13 @@ final class FakeAppleTV: @unchecked Sendable {
     var features: UInt64 {
         // As the MoGo announces it: "0x527FFFF7,0x1E".
         if cfg.oldWay { return 0x1E_527F_FFF7 }
-        return cfg.tv ? 1 | (cfg.photo ? 1 << 1 : 0) | 1 << 7 | 1 << 9 | 1 << 48 | 1 << 49 : 1 << 9 | 1 << 48
+        let other: UInt64 = cfg.maker == nil ? 0 : 1 << 26 | 1 << 51
+        return other | (cfg.tv ? 1 | (cfg.photo ? 1 << 1 : 0) | 1 << 7 | 1 << 9 | 1 << 48 | 1 << 49 : 1 << 9 | 1 << 48)
     }
 
     init(_ cfg: Config = Config()) throws {
         self.cfg = cfg
+        if let secs = cfg.lockedAtStart { log.lockedUntil = Date().timeIntervalSince1970 + Double(secs) }
         listener = try TCPListener(host: "127.0.0.1")
         port = listener.port
         raopListener = cfg.oldWay ? try TCPListener(host: "127.0.0.1") : nil
@@ -273,10 +310,11 @@ final class FakeAppleTV: @unchecked Sendable {
                 case .refuse: flags |= 1 << 9
                 case .transient: break
                 }
+                if let f = cfg.flags { flags = f }
                 if cfg.tv {
                     return (200, plist([
                         "statusFlags": flags, "name": "Living room TV", "model": "AppleTV14,1",
-                        "manufacturer": "Apple Inc.", "deviceID": "AA:BB:CC:00:11:22", "features": fake.features,
+                        "manufacturer": cfg.maker ?? "Apple Inc.", "deviceID": "AA:BB:CC:00:11:22", "features": fake.features,
                         "initialVolume": -15.0,
                         "displays": [["widthPixels": 1280, "heightPixels": 720, "widthPixelsMax": 3840,
                                       "heightPixelsMax": 2160, "maxFPS": 60]],
@@ -288,6 +326,7 @@ final class FakeAppleTV: @unchecked Sendable {
                 log.with {
                     $0.pinShown = true
                     $0.pinStarts += 1
+                    if cfg.throttle { $0.throttled() }
                 }
                 return (200, [], nil)
             case ("POST", "/pair-setup"):
@@ -300,20 +339,32 @@ final class FakeAppleTV: @unchecked Sendable {
                         if transient { l.transientM1s += 1 }
                         return l.lockedUntil
                     }
-                    if let secs = cfg.lockAfterWrong, let until, Date().timeIntervalSince1970 < until {
-                        return (200, TLV8.write([(TLV8.state, [2]), (TLV8.error, [TLV8.errBackoff]), (0x08, [secs])]), nil)
+                    let now = Date().timeIntervalSince1970
+                    if let until, now < until {
+                        // Its retry delay: what is left of the lockout, in whole seconds.
+                        let left = UInt8(min(255, max(1, (until - now).rounded(.up))))
+                        return (200, TLV8.write([(TLV8.state, [2]), (TLV8.error, [TLV8.errBackoff]), (0x08, [left])]), nil)
                     }
                 }
-                if transient && cfg.pairing != .transient { return (470, [], nil) }
-                let (out, controller) = setup.step(m.body)
+                if transient && cfg.pairing != .transient && !cfg.transientIsATry { return (470, [], nil) }
+                // A TV that takes a transient try as one with its code: the flag is not heard, the code is its own.
+                let body = transient && cfg.transientIsATry
+                    ? TLV8.write(items.filter { $0.type != TLV8.flags }.map { ($0.type, $0.value) }) : m.body
+                let (out, controller) = setup.step(body)
                 let o = (try? TLV8.read(out)) ?? []
                 if TLV8.get(o, TLV8.state) == [4] && TLV8.get(o, TLV8.error) != nil {
                     log.with { l in
                         l.wrongCodes += 1
+                        if cfg.throttle { l.throttled() }
                         if let secs = cfg.lockAfterWrong { l.lockedUntil = Date().timeIntervalSince1970 + Double(secs) }
                     }
                 }
-                if let c = controller { log.with { $0.paired.append(c) } }
+                if let c = controller {
+                    log.with {
+                        $0.paired.append(c)
+                        $0.tries = 0
+                    }
+                }
                 let done = TLV8.get(o, TLV8.state) == [4] && TLV8.get(o, TLV8.error) == nil && setup.transient
                 return (200, out, done ? setup.key : nil)
             case ("POST", "/pair-verify"):

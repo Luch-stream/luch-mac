@@ -229,10 +229,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
             let t = AirPlayTarget(d, info: info, senderID: senderID, ourName: ourName)
             return try airPlayLink(t, id: d.id, pairings: AirPlayPairings()) { password in
                 let waits: (() -> Bool)? = password ? nil : { AirPlayGate.shared.codeWaits(d.id) }
+                let left: (() -> Double?)? = password ? nil : { AirPlayGate.shared.waitLeft(d.id) }
                 return Thread.isMainThread
-                    ? AirPlayCode.ask(d.name, password: password, hint: AirPlayCodes.hint(info), id: d.id, waits: waits)
+                    ? AirPlayCode.ask(d.name, password: password, hint: AirPlayCodes.hint(info), id: d.id, waits: waits,
+                                      waitLeft: left)
                     : DispatchQueue.main.sync {
-                        AirPlayCode.ask(d.name, password: password, hint: AirPlayCodes.hint(info), id: d.id, waits: waits)
+                        AirPlayCode.ask(d.name, password: password, hint: AirPlayCodes.hint(info), id: d.id,
+                                        waits: waits, waitLeft: left)
                     }
             }
         }

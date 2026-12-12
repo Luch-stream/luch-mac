@@ -1,5 +1,6 @@
 // The link of every AirPlay 2 session, as luchd's session.rs `link`: `GET /info` for the device's status flags, then
-// a pairing (pair-verify with a kept pairing, else transient pair-setup, else the code it shows or its password), the
+// a pairing (pair-verify with a kept pairing; the code it shows when its flags say PIN, or "pair once" on another
+// maker's TV; its password; else transient pair-setup, then its code if refused), the
 // RTSP connection sealed from then on. A device asking for a code or a password is told to the person, and the
 // pairing made then is kept (AirPlayPairings). Also the events connection on which the device sends its own requests
 // (a keyframe wanted, the play queue's states), sealed with the "Events" keys and answered 200 at once.
@@ -73,6 +74,11 @@ public enum AirPlayFail: Error, LocalizedError {
             return "it refuses new tries for a while after wrong codes: try again in \(AirPlayGate.wait(secs))"
         case .codeWaits: return "it shows its code now: type the code it shows in the window open for it"
         }
+    }
+
+    /// A code typed while the TV refuses tries for `secs` (HomeKit's backoff): kept, to be typed again then.
+    public static func codeLater(_ name: String, _ secs: Double) -> String {
+        "\(name) refuses tries for \(AirPlayGate.wait(secs)): then type the code on its screen again"
     }
 
     static func from(_ e: Error) -> AirPlayFail {
@@ -169,8 +175,8 @@ public final class AirPlayLink: @unchecked Sendable {
         }
     }
 
-    /// Connects and pairs as the device asks: a kept pairing (pair-verify), else transient, else it asks for its
-    /// code or its password (`AirPlayFail.code`, `.password`).
+    /// Connects and pairs as the device asks: a kept pairing (pair-verify); its code when its flags say PIN, or "pair
+    /// once" on another maker's TV (`AirPlayFail.code`); its password (`.password`); else transient, then its code.
     public static func open(_ t: AirPlayTarget, pairing: HAPPairing?) throws -> AirPlayLink {
         let c = try connect(t)
         do {
@@ -191,12 +197,21 @@ public final class AirPlayLink: @unchecked Sendable {
             } else if flags & AirPlayFlags.pin != 0 {
                 c.close()
                 throw AirPlayFail.code(try AirPlayPendingCode.start(t))
+            } else if flags & AirPlayFlags.oneTimePairing != 0,
+                      AirPlayDNS.thirdParty(PL.u64(info["features"]) ?? t.features) {
+                // "Pair once" on another maker's TV (an LG): pairing is needed, as OwnTone and pyatv read the flag, so
+                // its code straight away. A transient try first is checked against the code by such a TV and counted
+                // as a wrong one: HomeKit's backoff then refused the code it showed next (LG field report, luchd
+                // 0.7.3). An Apple device saying it (a Mac's 0x204) takes transient when it allows anyone: below.
+                c.close()
+                // A 403 to the request for a code: everyone not allowed. Anything else keeps its own words.
+                throw AirPlayFail.code(try AirPlayPendingCode.start(t))
             } else {
                 do {
                     secret = try transient(c, t)
                     how = "transient"
                 } catch AirPlayFail.refused(_) where flags & AirPlayFlags.oneTimePairing != 0 {
-                    // A device that wants to be paired once (an Apple TV, a Mac for its own user) may show a code.
+                    // An Apple device that wants to be paired once (an Apple TV, a Mac for its own user) may show a code.
                     c.close()
                     do {
                         throw AirPlayFail.code(try AirPlayPendingCode.start(t))
@@ -378,49 +393,98 @@ public struct HAPPairing: Equatable, Codable, Sendable {
 
 extension HAP.Pairing: @unchecked Sendable {}
 
-/// A pairing with the code a device shows, waiting for the code.
+/// A pairing with the code a device shows, waiting for the code. Only `/pair-pin-start` has been sent: pair-setup
+/// (M1 to M6) goes when the code is typed, all at once, as Apple's senders and pyatv (`start_pairing`,
+/// `finish_pairing`) do. An LG counts each code it shows as a try and throttles M1 after it (HomeKit's backoff: 1 s,
+/// then 2, 4, 8... until a pairing succeeds); M1 sent at once after `/pair-pin-start` met that backoff every time and
+/// the code was thrown away while still on the screen (luchd 0.7.3's field log: 1, 2, 4, 8, 16, 32, 64 s, 3 min).
 public final class AirPlayPendingCode: @unchecked Sendable {
     private let c: AirPlayRTSP.Client
-    private let m2: [UInt8]
     /// The device's name, for the log of each step.
     private let name: String
+    private let lock = NSLock()
+    /// When a TV that answered M1 with HomeKit's backoff takes M1 again (its retry delay): pair-setup starts again on
+    /// the same connection then, without a new `/pair-pin-start`, so the code on its screen stays the one to type.
+    private var retryAt_: Double?
 
-    private init(c: AirPlayRTSP.Client, m2: [UInt8], name: String) {
+    /// The longest backoff `finish` waits out by itself before M1 again; a longer one gives the code back.
+    public static let finishWaits: Double = 15
+    /// The longest backoff a code on the TV's screen is kept through (typed again after the wait, pair-setup on the
+    /// same connection); a longer one is the lockout (`AirPlayFail.locked`).
+    static let keepCodeFor: Double = 120
+
+    private init(c: AirPlayRTSP.Client, name: String) {
         self.c = c
-        self.m2 = m2
         self.name = name
     }
+
+    private static func clock() -> Double { Date().timeIntervalSince1970 }
 
     /// Whether the TV closed pair-setup's connection: it took its code away.
     var closed: Bool { c.conn.peerClosed }
 
-    /// Asks the device to show a code (`/pair-pin-start`) and starts pair-setup.
+    /// How long the TV still refuses tries before the code on its screen can be checked; nil when it takes it now.
+    public var waitLeft: Double? {
+        let at = lock.withLock { retryAt_ }
+        guard let at else { return nil }
+        let left = at - Self.clock()
+        return left > 0 ? left : nil
+    }
+
+    /// Asks the device to show a code (`/pair-pin-start`), keeping the connection for pair-setup once it is typed.
     static func start(_ t: AirPlayTarget) throws -> AirPlayPendingCode {
         let c = try AirPlayLink.connect(t)
         do {
+            log("airplay: \(t.name): pairing: asking it to show a code")
             let r = try c.request("POST", "/pair-pin-start", headers: [(AirPlayLink.hkp, "3")])
             guard r.code == 200 else { throw codeFail(r.code, "the request to show a code") }
-            log("airplay: \(t.name): pairing: asking it to show a code")
-            let m2 = try AirPlayLink.postTLV(c, "/pair-setup", HAP.setupM1(transient: false), hkp: "3")
-            // A TV locked out after wrong codes says so here, at M2: it shows no code to type then (LUCH-5J).
-            if let secs = AirPlayGate.lockout(in: m2) {
-                log("airplay: \(t.name): pairing: it refused pair-setup, locked out for \(AirPlayGate.wait(secs))")
-                throw AirPlayFail.locked(secs)
-            }
-            log("airplay: \(t.name): pairing: it shows a code (pair-setup M1/M2 done), waiting for it to be typed")
-            return AirPlayPendingCode(c: c, m2: m2, name: t.name)
+            log("airplay: \(t.name): pairing: it shows a code, waiting for it to be typed (pair-setup then)")
+            return AirPlayPendingCode(c: c, name: t.name)
         } catch {
             c.close()
             throw AirPlayFail.from(error)
         }
     }
 
-    /// The code typed: the rest of pair-setup, and the pairing to keep.
+    /// The code typed: pair-setup M1 to M6, and the pairing to keep. A backoff at M2 (HomeKit's, with its retry delay)
+    /// up to `finishWaits` is waited out and M1 goes again on the same connection; up to `keepCodeFor` the code is
+    /// given back (`AirPlayFail.code` with this, its `waitLeft` set, the connection kept) for the person to type it
+    /// after the wait; longer, or the connection gone, it is the lockout (`AirPlayFail.locked`).
     public func finish(_ code: String) throws -> HAPPairing {
-        defer { c.close() }
         let digits = code.filter { !$0.isWhitespace }
+        let say = { [name] (what: String) in log("airplay: \(name): pairing: \(what)") }
+        var keep = false
+        defer { if !keep { c.close() } }
         do {
-            return HAPPairing(try AirPlayLink.finishSetup(c, m2: m2, code: Array(digits.utf8), name: name))
+            var waited = false
+            while true {
+                if let at = lock.withLock({ () -> Double? in defer { retryAt_ = nil }; return retryAt_ }) {
+                    let d = at - Self.clock()
+                    if d > 0 {
+                        // Some of the backoff waited before M1: that was the one wait (within finishWaits in all).
+                        Thread.sleep(forTimeInterval: d)
+                        waited = true
+                    }
+                }
+                say("pair-setup M1 for the code typed")
+                let m2 = try AirPlayLink.postTLV(c, "/pair-setup", HAP.setupM1(transient: false), hkp: "3")
+                guard let d = AirPlayGate.lockout(in: m2) else {
+                    return HAPPairing(try AirPlayLink.finishSetup(c, m2: m2, code: Array(digits.utf8), name: name))
+                }
+                if !waited, d <= Self.finishWaits, !closed {
+                    say("it refuses tries for \(AirPlayGate.wait(d)): M1 again after that, same code")
+                    waited = true
+                    lock.withLock { retryAt_ = Self.clock() + d }
+                } else if d <= Self.keepCodeFor, !closed {
+                    say("it refuses tries for \(AirPlayGate.wait(d)): the code is kept for then")
+                    lock.withLock { retryAt_ = Self.clock() + d }
+                    keep = true
+                    throw AirPlayFail.code(self)
+                } else {
+                    say("it refused pair-setup, locked out for \(AirPlayGate.wait(d))")
+                    throw AirPlayFail.locked(d)
+                }
+            }
         } catch {
             throw AirPlayFail.from(error)
         }
@@ -590,27 +654,42 @@ public func airPlayLink(_ t: AirPlayTarget, id: String, pairings: AirPlayPairing
             kept = nil
         } catch AirPlayFail.code(let pending) {
             gate.shows(id, pending)
-            let typed = ask(false)
-            guard let p = gate.take(id) else {
-                // Its time was up, or the TV took the code away (its window closed by itself then).
-                log("airplay: \(t.name): pairing: " + (typed == nil ? "the code waits no more"
-                    : "a code typed with none waiting: not sent"))
-                throw AirPlayFail.other("it no longer shows that code: start showing on it again for a new one")
+            var made: HAPPairing?
+            while made == nil {
+                let typed = ask(false)
+                // Typed while the TV refuses tries longer than finish waits: not sent, the code kept, asked again
+                // (the window counts the wait down and says so itself).
+                if typed != nil, let w = gate.waitLeft(id), w > AirPlayPendingCode.finishWaits, gate.codeWaits(id) {
+                    log("airplay: \(t.name): pairing: a code typed while the TV refuses tries: not sent yet")
+                    Thread.sleep(forTimeInterval: 0.5) // an ask that answers at once is not spun on
+                    continue
+                }
+                guard let p = gate.take(id) else {
+                    // Its time was up, or the TV took the code away (its window closed by itself then).
+                    log("airplay: \(t.name): pairing: " + (typed == nil ? "the code waits no more"
+                        : "a code typed with none waiting: not sent"))
+                    throw AirPlayFail.other("it no longer shows that code: start showing on it again for a new one")
+                }
+                guard let code = typed else {
+                    // Given up while the TV refuses tries: its lockout stands (a new show is another try).
+                    if let left = p.waitLeft { gate.lockOut(id, left) }
+                    p.cancel()
+                    log("airplay: \(t.name): pairing given up")
+                    throw AirPlayFail.other("pairing cancelled")
+                }
+                log("airplay: \(t.name): pairing: the code typed goes to the TV")
+                do {
+                    made = try p.finish(code)
+                } catch AirPlayFail.code(let again) {
+                    // The TV refuses tries longer than finish waits: the code on its screen is asked for again with the
+                    // wait (its connection kept, no new code shown); the question stays that much longer.
+                    gate.shows(id, again, extra: again.waitLeft ?? 0)
+                } catch AirPlayFail.locked(let secs) {
+                    gate.lockOut(id, secs)
+                    throw AirPlayFail.locked(secs)
+                }
             }
-            guard let code = typed else {
-                p.cancel()
-                log("airplay: \(t.name): pairing given up")
-                throw AirPlayFail.other("pairing cancelled")
-            }
-            log("airplay: \(t.name): pairing: the code typed goes to the TV")
-            let made: HAPPairing
-            do {
-                made = try p.finish(code)
-            } catch AirPlayFail.locked(let secs) {
-                gate.lockOut(id, secs)
-                throw AirPlayFail.locked(secs)
-            }
-            try? pairings.save(made, id: id, name: t.name)
+            try? pairings.save(made!, id: id, name: t.name)
             kept = made
         } catch AirPlayFail.password {
             gate.asksPassword(id)
