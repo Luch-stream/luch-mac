@@ -7,6 +7,11 @@ import PackageDescription
 // and keep its data-race checking.
 let receiver: [SwiftSetting] = [.swiftLanguageMode(.v6)]
 
+// The sound code the tests run for minutes of simulated sound (the playout, the calibration) is optimised in a debug
+// build too, its assert()s kept (-assert-config Debug), as luch-linux's Cargo.toml does for luch-recv: unoptimised,
+// PlayoutTests took over 5 minutes and CalibrationTests 4, optimised under one.
+let dspTesting: [SwiftSetting] = [.unsafeFlags(["-O", "-assert-config", "Debug"], .when(configuration: .debug))]
+
 // The FFmpeg Tools/build-ffmpeg.sh makes (static, LGPL, macOS's own encoders): with it the converter (CLuchConv's
 // conv.c, luch-linux's) converts a file a TV cannot play (PROTOCOL.md 4b); without it, stub.c, and files go as they are.
 let ffmpeg = Context.packageDirectory + "/.ffmpeg"
@@ -59,7 +64,9 @@ let package = Package(
         .target(name: "CVirtualDisplay", path: "Sources/CVirtualDisplay",
                 linkerSettings: [.linkedFramework("CoreGraphics"), .linkedFramework("Foundation")]),
         .target(name: "LuchMedia", dependencies: ["LuchProto", "COpus", "CVirtualDisplay"], path: "Sources/LuchMedia"),
-        .target(name: "LuchEngine", dependencies: ["LuchProto", "LuchNet", "LuchMedia"], path: "Sources/LuchEngine"),
+        // Optimised in debug too: the calibration's tests measure hundreds of simulated rooms (dspTesting).
+        .target(name: "LuchEngine", dependencies: ["LuchProto", "LuchNet", "LuchMedia"], path: "Sources/LuchEngine",
+                swiftSettings: dspTesting),
         .target(name: "LuchNowPlaying", path: "Sources/LuchNowPlaying", linkerSettings: [.linkedFramework("AppKit")]),
         .target(name: "LuchLocal", dependencies: ["LuchProto"], path: "Sources/LuchLocal"),
         // Finding receivers past mDNS and waking them (PROTOCOL.md 1, luchd's find/ and wake.rs).
@@ -94,8 +101,9 @@ let package = Package(
         .target(name: "LuchReceive", dependencies: ["LuchProto"], path: "Sources/LuchReceive", swiftSettings: receiver),
         // The receiver's playout: lock-free ring, target from arrival, clock drift, concealment, fades (Playout.swift).
         .target(name: "CLuchAtomics", path: "Sources/CLuchAtomics"),
+        // Optimised in debug too: its tests play minutes of sound through simulated networks (dspTesting).
         .target(name: "LuchPlayout", dependencies: ["CLuchAtomics"], path: "Sources/LuchPlayout",
-                swiftSettings: receiver),
+                swiftSettings: receiver + dspTesting),
         // Sound for the Mac receiver: Opus or PCM through LuchPlayout into an AVAudioSourceNode.
         .target(name: "LuchAudio", dependencies: ["LuchProto", "LuchReceive", "LuchPlayout", "COpus"],
                 path: "Sources/LuchAudio", swiftSettings: receiver),
