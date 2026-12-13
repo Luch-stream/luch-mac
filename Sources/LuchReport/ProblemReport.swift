@@ -69,6 +69,8 @@ public enum ProblemReport {
         public let facts: Facts
         /// The report's id (Input.reportID).
         public var reportID = ReportFiles.newID()
+        /// Its event's id, the same in every attempt (ReportQueue keeps it): a retry is never a second event.
+        public var eventID = ReportFiles.newID()
         /// The files the person attached (Input.files).
         public var attachments: [URL] = []
     }
@@ -393,9 +395,12 @@ public struct ReportError: Error, LocalizedError, Sendable {
     /// Worth trying again later (no network, the server busy or failing: 429, 5xx), as ReportQueue does; false for
     /// a refusal, a report too big, or one stopped.
     public let later: Bool
-    public init(_ why: String, later: Bool = false) {
+    /// A 429's or 503's Retry-After in seconds: the queue waits at least this long.
+    public let retryAfter: Double?
+    public init(_ why: String, later: Bool = false, retryAfter: Double? = nil) {
         errorDescription = why
         self.later = later
+        self.retryAfter = retryAfter
     }
 }
 

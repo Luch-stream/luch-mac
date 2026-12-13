@@ -144,4 +144,97 @@ final class ReportQueueTests: XCTestCase {
         guard case let .delivered(s)? = out.first else { return XCTFail("delivered") }
         XCTAssertEqual(s.notSent, ["recording.mov: too big to keep for later"])
     }
+
+    /// A retry is the same event: GlitchTip never gets the report twice.
+    func testEveryAttemptPostsTheSameEvent() throws {
+        var ids: [String] = []
+        var answers = [503, 200]
+        let lock = NSLock()
+        let server = TestHTTPServer { r in
+            lock.lock()
+            defer { lock.unlock() }
+            let line = r.body.split(separator: 0x0A).first.map { Data($0) } ?? Data()
+            if let h = try? JSONSerialization.jsonObject(with: line) as? [String: Any], let id = h["event_id"] as? String {
+                ids.append(id)
+            }
+            return TestResponse(status: answers.removeFirst(), body: Data("{}".utf8))
+        }
+        let dsn = try XCTUnwrap(ReportSender.DSN("http://k@127.0.0.1:\(server.port)/3"))
+        let q = try temp()
+        let t = Date(timeIntervalSince1970: 1_800_000_000)
+        let k = try ReportQueue.keep(try made(), in: q, now: t)
+        let first = ReportQueue.send(k, in: q, now: t) { ReportSender.send($0, to: dsn) }
+        guard case let .failure(e) = first else { return XCTFail("503 is not taken") }
+        XCTAssertTrue(e.later)
+        XCTAssertEqual(ReportQueue.waiting(q), 1)
+        let out = ReportQueue.flush(q, now: t + 3600) { ReportSender.send($0, to: dsn) }
+        guard case .delivered? = out.first else { return XCTFail("delivered on the retry") }
+        XCTAssertEqual(ids.count, 2)
+        XCTAssertEqual(Set(ids).count, 1, "one event id for both attempts")
+        XCTAssertEqual(ids.first, k.report.eventID)
+    }
+
+    func testARetryAfterIsWaitedAtLeast() throws {
+        let q = try temp()
+        let t = Date(timeIntervalSince1970: 1_800_000_000)
+        try ReportQueue.keep(try made(), in: q, now: t)
+        var tries = 0
+        let busy: (ProblemReport.Result) -> Result<ReportSender.Sent, ReportError> = { _ in
+            tries += 1
+            return .failure(ReportError("busy", later: true, retryAfter: 3600))
+        }
+        _ = ReportQueue.flush(q, now: t + 60, send: busy)
+        _ = ReportQueue.flush(q, now: t + 60 + 3599, send: busy)
+        XCTAssertEqual(tries, 1, "the server asked for an hour")
+        _ = ReportQueue.flush(q, now: t + 60 + 3600, send: busy)
+        XCTAssertEqual(tries, 2)
+    }
+
+    /// Send keeps it first and sends the kept copy; refused, it stays for the person's Save the File and no flush
+    /// takes it until it is removed.
+    func testSendIsWriteAheadAndARefusalWaitsForThePerson() throws {
+        let q = try temp()
+        let t = Date(timeIntervalSince1970: 1_800_000_000)
+        let k = try ReportQueue.keep(try made(), in: q, now: t)
+        XCTAssertTrue(k.report.file.path.hasPrefix(q.path), "sent from the kept copy")
+        let r = ReportQueue.send(k, in: q, now: t) { _ in .failure(ReportError("refused")) }
+        guard case .failure = r else { return XCTFail("refused") }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: k.report.file.path), "its file is there to save")
+        var tried = false
+        XCTAssertTrue(ReportQueue.flush(q, now: t + 86_400) { _ in tried = true; return .success(sent(k.report)) }.isEmpty)
+        XCTAssertFalse(tried, "not taken by a flush")
+        ReportQueue.remove(k.report.reportID, in: q)
+        XCTAssertEqual(ReportQueue.waiting(q), 0)
+
+        let k2 = try ReportQueue.keep(try made(), in: q, now: t)
+        guard case .success = ReportQueue.send(k2, in: q, now: t, send: { .success(sent($0)) }) else {
+            return XCTFail("sent")
+        }
+        XCTAssertEqual(ReportQueue.waiting(q), 0, "gone once in")
+    }
+
+    /// A folder is made under a temporary name and moved into place: a flush never sees one half made, and what a
+    /// keep that died left goes after an hour.
+    func testAHalfMadeFolderIsNeverTakenAndAStaleOneGoes() throws {
+        let q = try temp()
+        let fresh = q.appendingPathComponent(".tmp-fresh"), stale = q.appendingPathComponent(".tmp-stale")
+        for d in [fresh, stale] { try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true) }
+        let now = Date()
+        try FileManager.default.setAttributes([.creationDate: now.addingTimeInterval(-7200)], ofItemAtPath: stale.path)
+        XCTAssertEqual(ReportQueue.waiting(q), 0)
+        _ = ReportQueue.flush(q, now: now) { _ in XCTFail("nothing to send"); return .failure(ReportError("x")) }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fresh.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stale.path))
+        let k = try ReportQueue.keep(try made(), in: q, now: now)
+        let names = try FileManager.default.contentsOfDirectory(atPath: q.path)
+        XCTAssertEqual(Set(names), [".tmp-fresh", k.report.reportID], "no temporary folder of its own is left")
+    }
+
+    func testOnlyRegularFilesAreKeptAndTheOthersAreSaid() throws {
+        let q = try temp()
+        let folder = try temp()
+        let k = try ReportQueue.keep(try made(attach: [folder]), in: q)
+        XCTAssertEqual(k.left, ["\(folder.lastPathComponent): cannot be read"])
+        XCTAssertTrue(k.report.attachments.isEmpty)
+    }
 }

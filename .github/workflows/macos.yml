@@ -256,7 +256,8 @@ jobs:
           SIGN_ID: "-"
           # A tag's version (v0.5.1 → 0.5.1) is what the app says and what its updater compares with the releases.
           VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
-          # GlitchTip's DSN, for "Send to the Developers" and the automatic crash reports; unset, the app has neither.
+          # GlitchTip's DSN, for "Report a Problem…" and the automatic crash reports; unset (a fork), make-app.sh
+          # writes the built-in address and tags the build's events environment dev.
           REPORT_DSN: ${{ secrets.REPORT_DSN }}
 
       - name: LuchViewer.app

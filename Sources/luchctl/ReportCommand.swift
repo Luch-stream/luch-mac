@@ -77,7 +77,12 @@ enum ReportCommand {
 
     /// The send's answer, as luchctl on Linux says it: the number to tell, or why not.
     static func sent(_ r: [String: Any]) -> [String] {
-        if let e = r["send_error"] as? String { return ["not sent: \(e)"] }
+        if let e = r["send_error"] as? String {
+            if r["queued"] as? Bool == true {
+                return ["not sent yet: \(e); kept, and Luch sends it by itself as soon as the server can be reached"]
+            }
+            return ["not sent: \(e)"]
+        }
         var out = ["sent: report number \(r["number"] as? String ?? "?") (tell it to us if you write in the chat)"]
         let notSent = r["not_sent"] as? [String] ?? []
         if !notSent.isEmpty {

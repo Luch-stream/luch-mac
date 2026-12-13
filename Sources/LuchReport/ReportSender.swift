@@ -224,7 +224,7 @@ public enum ReportSender {
                     notSent.append("\(url.lastPathComponent): cannot be read")
                 }
             }
-            let eventID = ReportFiles.newID()
+            let eventID = ReportFiles.isID(report.eventID) ? report.eventID : ReportFiles.newID()
             let reportID = ReportFiles.isID(report.reportID) ? report.reportID : eventID
             let base = ReportFiles.base(dsn).absoluteString + eventID + "/"
             var placed: [EventFile] = []
@@ -406,9 +406,10 @@ public enum ReportSender {
                 }
                 let h = response as? HTTPURLResponse
                 let status = h?.statusCode ?? 0
-                then(ReportSender.refusal(status: status, body: data ?? Data(),
-                                          retryAfter: h?.value(forHTTPHeaderField: "Retry-After"))
-                    .map { ReportError($0, later: status == 429 || status >= 500 || status == 0) })
+                let retryAfter = h?.value(forHTTPHeaderField: "Retry-After")
+                then(ReportSender.refusal(status: status, body: data ?? Data(), retryAfter: retryAfter)
+                    .map { ReportError($0, later: status == 429 || status >= 500 || status == 0,
+                                       retryAfter: retryAfter.flatMap { Double($0.trimmingCharacters(in: .whitespaces)) }) })
             }
             lock.lock()
             guard !cancelled else {

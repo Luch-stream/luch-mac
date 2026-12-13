@@ -56,6 +56,13 @@ extension AppDelegate {
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")
     }
 
+    /// Where reports go (ReportSender.configured), but never from a test instance (LUCH_HOME) unless told where:
+    /// such an instance sends nothing, as its crash reports.
+    static func reportDSN() -> ReportSender.DSN? {
+        guard !Home.isolated || ProcessInfo.processInfo.environment["LUCH_REPORT_DSN"] != nil else { return nil }
+        return ReportSender.configured()
+    }
+
     /// Where a report to be sent is made: not Downloads, as it goes from here and is deleted once in.
     static var outbox: URL {
         let d = FileManager.default.temporaryDirectory.appendingPathComponent("luch-report-outbox", isDirectory: true)
@@ -81,7 +88,7 @@ extension AppDelegate {
             guard let input = asked.value else { return ["error": "the report's input did not arrive"] }
             let r = try runBlocking { try await ProblemReport.make(input) }
             log("report: \(r.file.path)")
-            let dsn = ReportSender.configured()
+            let dsn = Self.reportDSN()
             var out: [String: Any] = ["ok": true, "file": r.file.path, "description": r.description, "issue": r.issueURL,
                                       "notes": r.notes, "can_send": dsn != nil, "report": r.reportID]
             guard request["send"] as? Bool == true else { return out }
@@ -96,6 +103,10 @@ extension AppDelegate {
                 out["event_id"] = s.eventID
                 out["attached"] = s.notSent.isEmpty
                 if !s.notSent.isEmpty { out["not_sent"] = s.notSent }
+            case let .failure(e) where e.later && (try? ReportQueue.keep(r, in: Self.reportQueue)) != nil:
+                log("report kept to send later: \(e.localizedDescription)")
+                out["send_error"] = e.localizedDescription
+                out["queued"] = true
             case let .failure(e):
                 out["send_error"] = e.localizedDescription
             }
@@ -122,7 +133,7 @@ extension AppDelegate {
             do {
                 port = try AskPort(identity: SenderCertificate.shared().identity, screen: screen,
                                    me: senderIdentity().name, onReportStarted: { r in
-                    guard ReportSender.configured() != nil else {
+                    guard Self.reportDSN() != nil else {
                         return log("ask: \(r.name) is reporting a problem; this build sends no reports")
                     }
                     ReportNotices.shared.tellReportStarted(tv: r.name, report: r.report)
@@ -163,7 +174,7 @@ extension AppDelegate {
         guard !reporting else {
             return log("report: a form is open already\(joining.map { ": report \($0.report.prefix(8)) not joined" } ?? "")")
         }
-        let dsn = ReportSender.configured()
+        let dsn = Self.reportDSN()
         let what = "this Mac's log, the logs of the TVs paired with it and the crash reports kept here"
         let alert = NSAlert()
         if let joining {
@@ -216,10 +227,17 @@ extension AppDelegate {
                 made.set(.failure(error))
             }
             DispatchQueue.main.async {
-                reporting = false
-                self?.refreshReceivers()
+                // The menu waits until the form's last alert is closed: no second form meanwhile.
+                guard let self else {
+                    reporting = false
+                    return
+                }
+                defer {
+                    reporting = false
+                    self.refreshReceivers()
+                }
                 guard let value = made.value else { return }
-                if let dsn { self?.sendReport(value, to: dsn) } else { self?.showReport(value) }
+                if let dsn { self.sendReport(value, to: dsn) } else { self.showReport(value) }
             }
         }
     }
@@ -240,28 +258,50 @@ extension AppDelegate {
         }
     }
 
-    /// Send pressed: it goes at once; then thanks with its number. Not taken for now (no network, the server busy
-    /// or failing): kept in the queue to go by itself, and thanks all the same. Refused or stopped: why, and the file.
+    /// Send pressed: kept in the queue first (so that nothing is lost if the app goes meanwhile) and the kept copy
+    /// sent at once; then thanks with its number. Not taken for now (no network, the server busy or failing): it
+    /// stays in the queue to go by itself, and thanks all the same. Refused or stopped: why, and the file.
     private func sendReport(_ result: Result<ProblemReport.Result, Error>, to dsn: ReportSender.DSN) {
-        guard var r = made(result) else { return }
-        let sent = send(r, to: dsn)
-        let why: String
-        switch (ReportSendFlow.next(sent), sent) {
-        case let (.sent, .success(s)):
-            try? FileManager.default.removeItem(at: r.file)
-            return showThanks(number: s.number, notSent: s.notSent)
-        case let (_, .failure(e)) where e.later:
-            do {
-                try ReportQueue.keep(r, in: Self.reportQueue)
-                try? FileManager.default.removeItem(at: r.file)
-                log("report kept to send later: \(e.localizedDescription)")
-                return showThanks(number: nil, notSent: [])
-            } catch {
-                why = e.localizedDescription + " (and it could not be kept to send later: \(error.localizedDescription))"
+        guard let made = made(result) else { return }
+        let queue = Self.reportQueue
+        let kept: ReportQueue.Kept
+        do {
+            kept = try ReportQueue.keep(made, in: queue)
+            try? FileManager.default.removeItem(at: made.file)
+        } catch {
+            // Not kept (a full disk): sent as it is, and nothing waits if it does not go.
+            log("report: not kept before sending: \(error.localizedDescription)")
+            let sent = send(made, to: dsn)
+            if case let .success(s) = sent {
+                try? FileManager.default.removeItem(at: made.file)
+                return showThanks(number: s.number, notSent: s.notSent)
             }
-        case let (.failed(w), _): why = w
-        default: why = "Stopped: the report is not sent."
+            return notSent(failure(sent), file: made.file) { try? FileManager.default.removeItem(at: made.file) }
         }
+        let sent = ReportQueue.send(kept, in: queue) { self.send($0, to: dsn) }
+        switch sent {
+        case let .success(s):
+            showThanks(number: s.number, notSent: s.notSent)
+        case let .failure(e) where e.later:
+            log("report kept to send later: \(e.localizedDescription)")
+            showThanks(number: nil, notSent: kept.left)
+        case .failure:
+            notSent(failure(sent), file: kept.report.file) { ReportQueue.remove(kept.report.reportID, in: queue) }
+        }
+    }
+
+    /// Why a send did not go, as the person is told.
+    private func failure(_ r: Result<ReportSender.Sent, ReportError>) -> String {
+        switch ReportSendFlow.next(r) {
+        case let .failed(why): return why
+        default: return "Stopped: the report is not sent."
+        }
+    }
+
+    /// "Could not send the report", why, and Save the File (into Downloads, under a name not taken there); `done`
+    /// once the person has chosen.
+    private func notSent(_ why: String, file: URL, done: () -> Void) {
+        defer { done() }
         log("report not sent: \(why)")
         let alert = NSAlert()
         alert.messageText = "Could not send the report"
@@ -269,13 +309,29 @@ extension AppDelegate {
         alert.addButton(withTitle: "Save the File")
         alert.addButton(withTitle: ReportWords.close)
         NSApp.activate(ignoringOtherApps: true)
-        if alert.runModal() == .alertFirstButtonReturn {
-            let to = Self.downloads.appendingPathComponent(r.file.lastPathComponent)
-            if (try? FileManager.default.moveItem(at: r.file, to: to)) != nil { r.file = to }
-            NSWorkspace.shared.activateFileViewerSelecting([r.file])
-        } else {
-            try? FileManager.default.removeItem(at: r.file)
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let to = Self.free(file.lastPathComponent, in: Self.downloads)
+        do {
+            try FileManager.default.moveItem(at: file, to: to)
+            NSWorkspace.shared.activateFileViewerSelecting([to])
+        } catch {
+            let a = NSAlert()
+            a.messageText = "Could not save the file"
+            a.informativeText = "\(to.path): \(error.localizedDescription)"
+            a.runModal()
         }
+    }
+
+    /// `name` in `dir`, or "name 2", "name 3"… before its extension when taken.
+    static func free(_ name: String, in dir: URL) -> URL {
+        let base = (name as NSString).deletingPathExtension, ext = (name as NSString).pathExtension
+        var url = dir.appendingPathComponent(name)
+        var n = 2
+        while FileManager.default.fileExists(atPath: url.path) {
+            url = dir.appendingPathComponent("\(base) \(n)" + (ext.isEmpty ? "" : ".\(ext)"))
+            n += 1
+        }
+        return url
     }
 
     /// Reports kept to go later (ReportQueue), in Application Support.
@@ -284,27 +340,33 @@ extension AppDelegate {
     /// The queue is sent at launch (after a short wait) and every five minutes; each report waits its own pause.
     /// One delivered, or given up, is told in a notification.
     func startReportQueue() {
-        // A test instance (LUCH_HOME) sends nothing by itself unless told where, as the crash reports.
-        guard reportQueueTimer == nil, let dsn = ReportSender.configured(),
-              !Home.isolated || ProcessInfo.processInfo.environment["LUCH_REPORT_DSN"] != nil else { return }
+        let queue = Self.reportQueue
+        guard reportQueueTimer == nil, let dsn = Self.reportDSN() else {
+            // Nothing sends here: what waits is still given up after a week.
+            return DispatchQueue.global(qos: .utility).async { Self.tell(ReportQueue.purge(queue)) }
+        }
         let t = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
         t.schedule(deadline: .now() + 20, repeating: 300, leeway: .seconds(30))
-        let queue = Self.reportQueue
         t.setEventHandler {
-            guard ReportQueue.waiting(queue) > 0 else { return }
-            for o in ReportQueue.flush(queue, send: { ReportSender.send($0, to: dsn) }) {
-                switch o {
-                case let .delivered(s):
-                    log("report delivered later: \(s.number)")
-                    ReportNotices.shared.tellReport("Report \(s.number) delivered", body: ReportWords.thanks)
-                case let .gaveUp(number, why):
-                    log("report \(number) given up: \(why)")
-                    ReportNotices.shared.tellReport("Report \(number) could not be delivered", body: why)
-                }
-            }
+            Self.tell(ReportQueue.flush(queue, send: { ReportSender.send($0, to: dsn) }))
         }
         t.resume()
         reportQueueTimer = t
+    }
+
+    /// What came of reports that waited, in the log and a notification each.
+    static func tell(_ outcomes: [ReportQueue.Outcome]) {
+        for o in outcomes {
+            switch o {
+            case let .delivered(s):
+                let left = s.notSent.isEmpty ? "" : "\nThese files did not go: " + s.notSent.joined(separator: "; ")
+                log("report delivered later: \(s.number)" + (s.notSent.isEmpty ? "" : ", not sent: \(s.notSent)"))
+                ReportNotices.shared.tellReport("Report \(s.number) delivered", body: ReportWords.thanks + left)
+            case let .gaveUp(number, why):
+                log("report \(number) given up: \(why)")
+                ReportNotices.shared.tellReport("Report \(number) could not be delivered", body: why)
+            }
+        }
     }
 
     /// A build that sends nowhere: the zip in Downloads, shown in Finder, for the person to pass on.
@@ -358,7 +420,8 @@ extension AppDelegate {
                                   progress: { p in DispatchQueue.main.async { bar.doubleValue = p } }) { result in
             DispatchQueue.main.async {
                 out.set(result)
-                NSApp.abortModal()
+                // Only this alert's modal ends: one not yet running sees the answer before it starts.
+                if NSApp.modalWindow === alert.window { NSApp.abortModal() }
             }
         }
         // The button does not end the alert: only the upload's end does.
