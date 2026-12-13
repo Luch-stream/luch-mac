@@ -1,6 +1,6 @@
 // The report form's Send under its progress bar: Stop only asks the upload to stop, and the form goes on by what the
 // upload then says. A report whose event is in is sent, Stop or not (PROTOCOL.md 6b): its number is shown, with the
-// files that did not go; only a send stopped before its event went in goes back to "The report is in Downloads".
+// files that did not go; only a send stopped before its event went in is not sent (Try Again, Save the File).
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
 import LuchReport
@@ -20,7 +20,7 @@ final class ReportSendFlow: @unchecked Sendable {
     enum Next: Equatable {
         /// Show the number (and the files that did not go).
         case sent
-        /// Stopped before the event went in: back to the file in Downloads.
+        /// Stopped before the event went in: not sent.
         case backToFile
         /// Say why it did not go.
         case failed(String)

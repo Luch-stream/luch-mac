@@ -31,6 +31,8 @@ public final class AutoReports {
         public var keepFor: TimeInterval = 7 * 86_400
         /// The release's and the client's name: `luch-mac@0.1`, `luch-mac/0.1`.
         public var app = "luch-mac"
+        /// The events' `environment` (Sentry.deployment).
+        public var deployment = Sentry.deployment()
 
         public init(dsn: Sentry.DSN, version: String, build: String, directory: URL, diagnosticReports: URL?,
                     processName: String, bundleID: String?, enabled: @escaping () -> Bool,
@@ -244,7 +246,8 @@ public final class AutoReports {
     /// One envelope with the event, waited for here on the queue.
     private func post(_ i: Incident, names: [String], now: Date) -> Outcome {
         let id = Sentry.newID()
-        let event = i.event(id: id, environment: config.environment, names: names, app: config.app)
+        let event = i.event(id: id, environment: config.environment, names: names, app: config.app,
+                              deployment: config.deployment)
         let body = Sentry.envelope(header: ["event_id": id, "sent_at": Sentry.utc(now)],
                                    items: [(["type": "event"], Sentry.json(event))])
         var r = URLRequest(url: config.dsn.url, timeoutInterval: config.timeout)

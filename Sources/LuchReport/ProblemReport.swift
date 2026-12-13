@@ -57,7 +57,8 @@ public enum ProblemReport {
     }
 
     public struct Result: Sendable {
-        public let file: URL
+        /// The zip: in Downloads, or the outbox a report to be sent is made in (moved when the person saves it).
+        public var file: URL
         /// A few lines for a chat: what happened, versions, devices.
         public let description: String
         /// A new issue with its title and body filled in, saying to attach the file.
@@ -72,7 +73,7 @@ public enum ProblemReport {
         public var attachments: [URL] = []
     }
 
-    /// The file's texts and what it is about, for "Send to the Developers".
+    /// The file's texts and what it is about, for Send in "Report a Problem…".
     public struct Facts: Sendable {
         public var what: String
         /// (name in the zip, text), about.txt first.

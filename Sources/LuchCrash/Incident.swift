@@ -174,7 +174,7 @@ public struct Incident {
     /// The Sentry event: level fatal for a crash, error for the others; nothing of the person's. `app` names the
     /// release: `luch-mac@0.1`.
     public func event(id: String, environment here: Environment, names: [String] = [],
-                      app: String = "luch-mac") -> [String: Any] {
+                      app: String = "luch-mac", deployment: String = Sentry.deployment()) -> [String: Any] {
         let env = environment ?? here
         let message = Scrub.text(self.message, names: names)
         let type = Scrub.text(self.type, names: names)
@@ -206,6 +206,7 @@ public struct Incident {
             "platform": "native",
             "logger": kind == .error ? "luch.error" : "luch.crash",
             "release": "\(app)@\(version)",
+            "environment": deployment,
             "message": Incident.tag(component == type ? "\(component): \(message)" : "\(type): \(message)", 500),
             "exception": ["values": [exception]],
             "fingerprint": [String(signature(names: names).prefix(1000))],

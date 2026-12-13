@@ -1,12 +1,12 @@
 // What the developers' GlitchTip (a Sentry-compatible server) is spoken to with: the DSN baked into the build
-// (Info.plist LuchReportDSN, LUCH_REPORT_DSN overrides it) and the envelope events go in. "Send to the Developers"
+// (Info.plist LuchReportDSN, LUCH_REPORT_DSN overrides it) and the envelope events go in. Send in "Report a Problem…"
 // (LuchReport's ReportSender) and the automatic crash and error reports (AutoReports) both use it.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
 
 public enum Sentry {
     /// Where a DSN says events go.
-    public struct DSN: Equatable {
+    public struct DSN: Equatable, Sendable {
         public let key: String
         /// `<scheme>://<host>/<path>/api/<project>/envelope/`.
         public let url: URL
@@ -36,6 +36,14 @@ public enum Sentry {
                                   env: [String: String] = ProcessInfo.processInfo.environment) -> DSN? {
         let d = env["LUCH_REPORT_DSN"] ?? info?["LuchReportDSN"] as? String ?? ""
         return d.trimmingCharacters(in: .whitespaces).isEmpty ? nil : DSN(d)
+    }
+
+    /// The events' `environment`: Info.plist `LuchReportEnvironment` (Tools/make-app.sh writes `production` when the
+    /// build was given REPORT_DSN, `dev` when it fell back to the built-in address); anything else, as `swift run` and
+    /// the tests, is `dev`. GlitchTip tells a release's reports from a developer's by it.
+    public static func deployment(info: [String: Any]? = Bundle.main.infoDictionary) -> String {
+        let e = (info?["LuchReportEnvironment"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+        return e.isEmpty ? "dev" : e
     }
 
     /// A Sentry envelope: the header line, then each item's header (with its payload's `length`) and payload.

@@ -64,7 +64,7 @@ public enum ReportSender {
     /// The event for a report: its title is what happened's first line, its `extra` the texts of the file (tails),
     /// the inline files (`file:<name>`, listed in `attachments`) and those that go to luch-files (`uploads`).
     public static func event(_ f: ProblemReport.Facts, id: String, now: Date, reportID: String = "",
-                             files: [EventFile] = []) -> [String: Any] {
+                             files: [EventFile] = [], environment: String = Sentry.deployment()) -> [String: Any] {
         let what = f.what.trimmingCharacters(in: .whitespacesAndNewlines)
         let first = what.split(separator: "\n").first.map { String($0.trimmingCharacters(in: .whitespaces).prefix(100)) } ?? ""
         var tags: [String: String] = [:]
@@ -113,6 +113,7 @@ public enum ReportSender {
             "logger": "luch.report",
             "message": first.isEmpty ? "Problem report" : "Problem report: \(first)",
             "release": "luch-macos@\(f.version)",
+            "environment": environment,
             "tags": tags,
             "contexts": ["os": ["name": "macOS", "version": f.os.replacingOccurrences(of: "macOS ", with: "")],
                          "device": ["model": f.model]],

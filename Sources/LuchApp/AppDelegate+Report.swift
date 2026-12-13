@@ -1,7 +1,9 @@
 // "Report a Problem…" in the menu and `luchctl report`: a short form (what happened, files to attach, hide addresses
-// and names), then one zip in Downloads shown in Finder, with Copy Description, Open an Issue and, in a build with a
-// report address, Send to the Developers (ProblemReport.swift, ReportSender.swift and ReportFiles.swift in
-// LuchReport). The same form joins a TV's report (PROTOCOL.md 6d): its report id, so both are under one number.
+// and names) with one button, Send: pressing Report and then Send is the consent. Send collects everything (this
+// Mac's log, the logs of the TVs paired with it, the crash reports kept here) and sends it at once, then thanks with
+// the report's number (ProblemReport.swift, ReportSender.swift and ReportFiles.swift in LuchReport; luch-parity
+// spec/report_send.json). Only a build that sends nowhere (LUCH_REPORT_DSN empty) makes a zip in Downloads for the
+// person to pass on. The same form joins a TV's report (PROTOCOL.md 6d): its report id, so both are under one number.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import AppKit
 import LuchEngine
@@ -23,7 +25,8 @@ extension AppDelegate {
     }
 
     /// What the report needs from the app; on the main thread.
-    func reportInput(what: String, hide: Bool, reportID: String? = nil, files: [URL] = []) -> ProblemReport.Input {
+    func reportInput(what: String, hide: Bool, reportID: String? = nil, files: [URL] = [],
+                     into folder: URL? = nil) -> ProblemReport.Input {
         let inUse = Set(receivers.map(\.id).filter { $0 == currentReceiverID || caster.existing($0) != nil })
         let luch = receivers.filter { TVKind.of($0.id) == .luch && $0.service != "web" }
             .sorted { inUse.contains($0.id) && !inUse.contains($1.id) }
@@ -35,8 +38,7 @@ extension AppDelegate {
         let version = info["CFBundleShortVersionString"] as? String ?? "?"
         let build = info["CFBundleVersion"] as? String ?? "?"
         let me = senderIdentity()
-        let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")
+        let downloads = folder ?? Self.downloads
         var input = ProblemReport.Input(what: what, hide: hide, receivers: luch, inUse: inUse, otherNames: others, me: me,
                                         app: "Luch for macOS \(version) (\(build)), \(Proto.app)", logPath: logFile,
                                         downloads: downloads)
@@ -44,6 +46,18 @@ extension AppDelegate {
         if let reportID { input.reportID = reportID }
         input.files = files
         return input
+    }
+
+    static var downloads: URL {
+        FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")
+    }
+
+    /// Where a report to be sent is made: not Downloads, as it goes from here and is deleted once in.
+    static var outbox: URL {
+        let d = FileManager.default.temporaryDirectory.appendingPathComponent("luch-report-outbox", isDirectory: true)
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
     }
 
     /// `luchctl report [--send]`: answered on the socket's thread, as the receivers (and the sending) take a while.
@@ -146,16 +160,20 @@ extension AppDelegate {
         guard !reporting else {
             return log("report: a form is open already\(joining.map { ": report \($0.report.prefix(8)) not joined" } ?? "")")
         }
+        let dsn = ReportSender.configured()
+        let what = "this Mac's log, the logs of the TVs paired with it and the crash reports kept here"
         let alert = NSAlert()
         if let joining {
             alert.messageText = "\(oneLine(joining.tv)) is reporting a problem"
-            alert.informativeText = "Describe it here and attach what shows it: it goes with the TV's report "
-                + "\(ReportSender.number(joining.report)). Luch puts this Mac's log, the logs of the TVs paired with "
-                + "it and what you write into one file in Downloads; nothing is sent until you press Send."
+            alert.informativeText = dsn != nil
+                ? "Describe it here and attach what shows it: it goes to the Luch developers with the TV's report, "
+                    + "with \(what)."
+                : ReportWords.cannotSend + " Luch puts \(what) and what you write into one file in Downloads."
         } else {
             alert.messageText = "Report a Problem"
-            alert.informativeText = "Luch puts this Mac's log, the logs of the TVs paired with it and what you write "
-                + "here into one file in Downloads. Nothing is sent: you choose where the file goes (a chat, an issue)."
+            alert.informativeText = dsn != nil
+                ? "What you write goes to the Luch developers with \(what)."
+                : ReportWords.cannotSend + " Luch puts \(what) and what you write into one file in Downloads."
         }
         let box = NSView(frame: NSRect(x: 0, y: 0, width: 340, height: 180))
         let label = NSTextField(labelWithString: "What happened?")
@@ -177,14 +195,14 @@ extension AppDelegate {
         hide.frame = NSRect(x: 0, y: 2, width: 340, height: 20)
         box.addSubview(hide)
         alert.accessoryView = box
-        alert.addButton(withTitle: "Make Report")
+        alert.addButton(withTitle: dsn != nil ? ReportWords.send : "Make Report")
         alert.addButton(withTitle: "Cancel")
         alert.window.initialFirstResponder = text
         NSApp.activate(ignoringOtherApps: true)
         guard alert.runModal() == .alertFirstButtonReturn else { return }
 
         let input = reportInput(what: text.string.trimmingCharacters(in: .whitespacesAndNewlines), hide: hide.state == .on,
-                                reportID: joining?.report, files: attach.files)
+                                reportID: joining?.report, files: attach.files, into: dsn != nil ? Self.outbox : nil)
         reporting = true
         refreshReceivers()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -197,37 +215,79 @@ extension AppDelegate {
             DispatchQueue.main.async {
                 reporting = false
                 self?.refreshReceivers()
-                if let value = made.value { self?.showReport(value) }
+                guard let value = made.value else { return }
+                if let dsn { self?.sendReport(value, to: dsn) } else { self?.showReport(value) }
             }
         }
     }
 
-    private func showReport(_ made: Result<ProblemReport.Result, Error>) {
-        let r: ProblemReport.Result
+    /// The report made, or why not (said, and nil).
+    private func made(_ made: Result<ProblemReport.Result, Error>) -> ProblemReport.Result? {
         switch made {
-        case let .success(done): r = done
+        case let .success(r):
+            log("report: \(r.file.path)")
+            return r
         case let .failure(error):
             let alert = NSAlert()
             alert.messageText = "Could not make the report"
             alert.informativeText = error.localizedDescription
             NSApp.activate(ignoringOtherApps: true)
             alert.runModal()
-            return
+            return nil
         }
-        log("report: \(r.file.path)")
+    }
+
+    /// Send pressed: it goes at once; then thanks with its number, or why not with Try Again and the file.
+    private func sendReport(_ result: Result<ProblemReport.Result, Error>, to dsn: ReportSender.DSN) {
+        guard var r = made(result) else { return }
+        while true {
+            let sent = send(r, to: dsn)
+            let why: String
+            switch (ReportSendFlow.next(sent), sent) {
+            case let (.sent, .success(s)):
+                try? FileManager.default.removeItem(at: r.file)
+                return showThanks(s)
+            case let (.failed(w), _): why = w
+            default: why = "Stopped: the report is not sent."
+            }
+            log("report not sent: \(why)")
+            let alert = NSAlert()
+            alert.messageText = "Could not send the report"
+            alert.informativeText = why + "\n\nTry again, or save the file and send it to us yourself."
+            alert.addButton(withTitle: "Try Again")
+            alert.addButton(withTitle: "Save the File")
+            alert.addButton(withTitle: ReportWords.close)
+            NSApp.activate(ignoringOtherApps: true)
+            switch alert.runModal() {
+            case .alertFirstButtonReturn:
+                continue
+            case .alertSecondButtonReturn:
+                let to = Self.downloads.appendingPathComponent(r.file.lastPathComponent)
+                if (try? FileManager.default.moveItem(at: r.file, to: to)) != nil { r.file = to }
+                NSWorkspace.shared.activateFileViewerSelecting([r.file])
+                return
+            default:
+                try? FileManager.default.removeItem(at: r.file)
+                return
+            }
+        }
+    }
+
+    /// A build that sends nowhere: the zip in Downloads, shown in Finder, for the person to pass on.
+    private func showReport(_ result: Result<ProblemReport.Result, Error>) {
+        guard let r = made(result) else { return }
         NSWorkspace.shared.activateFileViewerSelecting([r.file])
-        let dsn = ReportSender.configured()
         var copied = false
         while true {
             let alert = NSAlert()
             alert.messageText = "The report is in Downloads"
-            alert.informativeText = "\(r.file.lastPathComponent) is shown in Finder: drag it into a chat or an issue."
+            alert.informativeText = ReportWords.cannotSend
+                + "\n\n\(r.file.lastPathComponent) is shown in Finder: drag it into a chat or an issue."
                 + (r.notes.isEmpty ? "" : "\n\n" + r.notes.joined(separator: "\n"))
                 + (copied ? "\n\nThe description is copied." : "")
             alert.addButton(withTitle: "Done")
             alert.addButton(withTitle: "Copy Description")
             alert.addButton(withTitle: "Open an Issue")
-            if dsn != nil { alert.addButton(withTitle: "Send to the Developers") }
             NSApp.activate(ignoringOtherApps: true)
             switch alert.runModal() {
             case .alertSecondButtonReturn:
@@ -237,30 +297,11 @@ extension AppDelegate {
             case .alertThirdButtonReturn:
                 if let url = URL(string: r.issueURL) { NSWorkspace.shared.open(url) }
                 return
-            case NSApplication.ModalResponse(NSApplication.ModalResponse.alertThirdButtonReturn.rawValue + 1):
-                guard let dsn else { return }
-                let result = send(r, to: dsn)
-                switch (ReportSendFlow.next(result), result) {
-                case let (.sent, .success(s)):
-                    showSent(s)
-                    return
-                case (.backToFile, _), (.sent, _):
-                    continue
-                case let (.failed(why), _):
-                    let e = ReportError(why)
-                    let alert = NSAlert()
-                    alert.messageText = "Could not send the report"
-                    alert.informativeText = e.localizedDescription + "\n\nThe file is still in Downloads: drag it into "
-                        + "a chat or an issue."
-                    NSApp.activate(ignoringOtherApps: true)
-                    alert.runModal()
-                }
             default:
                 return
             }
         }
     }
-
     // MARK: - sending
 
     /// Sends the report with a progress bar and Stop; the number, or why not (`ReportSender.stopped`: stopped before
@@ -301,24 +342,17 @@ extension AppDelegate {
         return out.value ?? .failure(ReportError(ReportSender.stopped))
     }
 
-    private func showSent(_ s: ReportSender.Sent) {
+    /// The report is in: thanks, its number (to tell in a chat), the files that did not go, and Close.
+    private func showThanks(_ s: ReportSender.Sent) {
         log("report sent: \(s.number)")
-        var copied = false
-        while true {
-            let alert = NSAlert()
-            alert.messageText = "Sent"
-            alert.informativeText = "Report number \(s.number) — tell it to us if you write in the chat."
-                + (s.notSent.isEmpty ? "" : "\n\nThese files did not go (send them if we ask):\n"
-                    + s.notSent.map { "• " + $0 }.joined(separator: "\n"))
-                + (copied ? "\n\nThe number is copied." : "")
-            alert.addButton(withTitle: "Done")
-            alert.addButton(withTitle: "Copy Number")
-            NSApp.activate(ignoringOtherApps: true)
-            guard alert.runModal() == .alertSecondButtonReturn else { return }
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(s.number, forType: .string)
-            copied = true
-        }
+        let alert = NSAlert()
+        alert.messageText = ReportWords.thanks
+        alert.informativeText = ReportWords.number(s.number)
+            + (s.notSent.isEmpty ? "" : "\n\nThese files did not go (send them if we ask):\n"
+                + s.notSent.map { "• " + $0 }.joined(separator: "\n"))
+        alert.addButton(withTitle: ReportWords.close)
+        NSApp.activate(ignoringOtherApps: true)
+        alert.runModal()
     }
 }
 

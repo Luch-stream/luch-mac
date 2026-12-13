@@ -6,7 +6,8 @@
 #                                           # (as MTMR's build.sh finds it); ad hoc otherwise
 #   SIGN_ID="<your code-signing identity>" ./Tools/make-app.sh
 #   SIGN_ID=- ./Tools/make-app.sh           # ad hoc
-#   REPORT_DSN="https://<key>@<host>/<project>" ./Tools/make-app.sh   # "Send to the Developers" and crash reports (GlitchTip)
+#   REPORT_DSN="https://<key>@<host>/<project>" ./Tools/make-app.sh   # where reports go (default: the developers'
+#                                           # GlitchTip, as environment dev)
 #   VERSION=0.5.1 ./Tools/make-app.sh       # the version the app says and compares with the releases (default: the
 #                                           # last v* tag); BUILD the build number (default: the commit count)
 # SPDX-License-Identifier: GPL-3.0-or-later
@@ -144,11 +145,19 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" -c "Set :CFBundleVersion $BUILD" "$APP/Contents/Info.plist"
-# The report address (LuchCrash/Sentry.swift): without one the app has no "Send to the Developers" and sends no
-# crash reports.
+# The report address (LuchCrash/Sentry.swift), for "Report a Problem…" and the crash reports. A build given
+# REPORT_DSN (CI's secret, Tools/release.sh) sends there as environment production; one given none (a local or
+# dev build) sends to the same developers' GlitchTip as environment dev, so that its reports are told apart.
+# REPORT_ENVIRONMENT overrides the environment. A DSN only lets a client add events; LUCH_REPORT_DSN="" in the
+# app's environment turns sending off.
+FALLBACK_DSN="https://7aa3cb49763641b895d881468fe74084@glitch.toxblh.ru/1"
 if [ -n "${REPORT_DSN:-}" ]; then
-    /usr/libexec/PlistBuddy -c "Add :LuchReportDSN string $REPORT_DSN" "$APP/Contents/Info.plist"
+    DSN="$REPORT_DSN" ENVIRONMENT="${REPORT_ENVIRONMENT:-production}"
+else
+    DSN="$FALLBACK_DSN" ENVIRONMENT="${REPORT_ENVIRONMENT:-dev}"
 fi
+/usr/libexec/PlistBuddy -c "Add :LuchReportDSN string $DSN" -c "Add :LuchReportEnvironment string $ENVIRONMENT" \
+    "$APP/Contents/Info.plist"
 
 # Unset: the Developer ID in the keychain (`security find-identity -v -p codesigning`), so that every build has the
 # same designated requirement (bundle id and team) and keeps its Screen Recording and Local Network grants.

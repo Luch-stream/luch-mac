@@ -19,7 +19,8 @@
 # Environment:
 #   SIGN_ID          the identity (default: the first "Developer ID Application" in the keychain)
 #   NOTARY_PROFILE   notarytool keychain profile (default: "Luch" if it exists, else "MTMR")
-#   REPORT_DSN       GlitchTip's DSN, for "Send to the Developers" and crash reports (as CI passes it)
+#   REPORT_DSN       GlitchTip's DSN, for "Report a Problem…" and crash reports (as CI passes it; unset: make-app.sh's
+#                    built-in one); a release's reports are environment production either way
 #   SKIP_NOTARIZE=1  build and sign only (Gatekeeper then says "Unnotarized Developer ID")
 #   UPLOAD=y|n       answer the upload question without asking; with UPLOAD=n any commit may be built and notarized
 #                    (a dry run), while an upload needs the tag's commit on a clean tree
@@ -84,7 +85,7 @@ notarize() {
 
 # A fresh bundle: nothing of an earlier build (an old library, a ticket) sealed into the release.
 rm -rf "$APP"
-SIGN_ID="$SIGN_ID" VERSION="$TAG" ./Tools/make-app.sh
+SIGN_ID="$SIGN_ID" VERSION="$TAG" REPORT_ENVIRONMENT=production ./Tools/make-app.sh
 
 codesign --verify --deep --strict --verbose=2 "$APP"
 # The grants (Screen Recording, Local Network, ...) stay with an update only if the designated requirement names the

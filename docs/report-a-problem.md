@@ -2,24 +2,34 @@
 
 [Luch for macOS](../README.md) · [All docs](README.md) · [Docs portal](https://luch-stream.github.io/)
 
-"Report a Problem…" in the menu (or `luchctl report [--keep-names] [what happened…]`) asks what happened and makes
-one zip in Downloads, shown in Finder: this Mac's log (the app keeps it in `~/Library/Logs/Luch/luch.log`, two
-files of 1 MB, where Console.app shows it too), the logs of the paired receivers on now that can hand theirs over
-(`{"t":"logs"}`; one not paired is not asked, as that would ask on its TV), `about.txt` (versions, this Mac, each
-receiver's welcome, the last session's plan and stats, what you wrote) and the receivers' crash reports. "Hide
-addresses and names" (on unless `--keep-names`) turns IPv4 addresses into 192.0.2.N, IPv6 into 2001:db8::N, MACs
-into 02:00:00:00:00:NN and the names of this Mac, its user and the receivers into Computer, User, Receiver 1….
-Nothing is sent by itself: Copy Description gives a few lines for a chat, Open an Issue a filled-in issue to attach
-the file to, and in a build with a report address **Send to the Developers** (or `luchctl report --send`) sends it,
-with no account, to the developers' GlitchTip as one event (what happened, `about.txt` and the last 64 KB of each
-log, as hidden as the file) with its files (PROTOCOL.md 6b: the zip and what you attached with **Attach Files…** or
-`--attach FILE`; the small ones inside the event, the others uploaded to luch-files next to GlitchTip once the event
-is in; a file that did not go is named), then shows its number (`LUCH-` and 8 hex digits) with Copy Number. When a
-paired TV starts a report and tells this Mac (6d), a notification "The TV … is reporting a problem — describe it
-here" opens the same form, and what it sends carries the TV's report id, so both are under the TV's number
-(`luchctl report --join <report id>` does the same from a terminal). The
-address is a DSN set when building, `REPORT_DSN="https://<key>@<host>/<project>" ./Tools/make-app.sh` (Info.plist
-`LuchReportDSN`; `LUCH_REPORT_DSN` in the app's environment overrides it); without one the button is not there.
+"Report a Problem…" in the menu asks what happened and has one button, **Send**: pressing Report and then Send is
+the consent, nothing else is asked. Send collects everything at once: this Mac's log (the app keeps it in
+`~/Library/Logs/Luch/luch.log`, two files of 1 MB, where Console.app shows it too), the logs of the paired receivers
+on now that can hand theirs over (`{"t":"logs"}`; one not paired is not asked, as that would ask on its TV),
+`about.txt` (versions, this Mac, each receiver's welcome, the last session's plan and stats, what you wrote) and the
+receivers' crash reports, and sends them with no account to the developers' GlitchTip as one event (what happened,
+`about.txt` and the last 64 KB of each log) with its files (PROTOCOL.md 6b: the zip and what you attached with
+**Attach Files…**; the small ones inside the event, the others uploaded to luch-files next to GlitchTip once the
+event is in; a file that did not go is named). No number is shown before it is in; then "Thanks for the feedback!"
+with the report's number (`LUCH-` and 8 hex digits, its `report` tag in GlitchTip) and Close. "Hide addresses and
+names" (on by default) turns IPv4 addresses into 192.0.2.N, IPv6 into 2001:db8::N, MACs into 02:00:00:00:00:NN and
+the names of this Mac, its user and the receivers into Computer, User, Receiver 1…. When the server cannot be
+reached the form says why, with Try Again and Save the File (the zip into Downloads, for a chat or an issue); the
+Mac keeps no queue of reports to send later. The wording is luch-parity's spec/report_send.json
+(`Tests/Fixtures/report_send.json`).
+
+When a paired TV starts a report and tells this Mac (6d), a notification "The TV … is reporting a problem — describe
+it here" opens the same form, and what it sends carries the TV's report id, so both are under the TV's number.
+`luchctl report [--keep-names] [--send] [--attach FILE] [--join <report id>] [what happened…]` makes the zip in
+Downloads and, with `--send`, sends it the same way.
+
+Where reports go is a DSN in Info.plist (`LuchReportDSN`), written by `Tools/make-app.sh`: `REPORT_DSN` when given
+(CI's secret, `Tools/release.sh`), its events tagged environment `production` (Info.plist `LuchReportEnvironment`);
+a build given none (a local or dev build) gets the developers' address built into make-app.sh and is tagged `dev`,
+so that its reports are told apart. `REPORT_ENVIRONMENT` overrides the tag. `LUCH_REPORT_DSN` in the app's
+environment overrides the address; empty, the build sends nothing: the form then says "This build can't send
+reports" and makes the zip in Downloads instead. The tests never read a real address: `swift test`'s bundle has no
+`LuchReportDSN`, and the senders are tested against servers on loopback.
 
 ### Crash reports, automatically
 

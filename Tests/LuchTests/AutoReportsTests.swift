@@ -82,6 +82,9 @@ final class AutoReportsTests: XCTestCase {
         XCTAssertEqual(e["level"] as? String, "fatal")
         XCTAssertEqual(e["platform"] as? String, "native")
         XCTAssertEqual(e["release"] as? String, "luch-mac@0.9")
+        XCTAssertEqual(e["environment"] as? String, "dev", "the tests' bundle says no environment: dev")
+        XCTAssertEqual(crash().event(id: "0123456789abcdef0123456789abcdef", environment: env,
+                                     deployment: "production")["environment"] as? String, "production")
         XCTAssertEqual(e["dist"] as? String, "42")
         XCTAssertEqual(e["logger"] as? String, "luch.crash")
         XCTAssertEqual(e["timestamp"] as? Double, 1_767_323_045)
