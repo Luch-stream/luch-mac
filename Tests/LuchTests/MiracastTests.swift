@@ -443,6 +443,17 @@ final class MiracastSessionTests: XCTestCase {
         XCTAssertNil(lock.withLock { ended }, "our own stop is not told back")
     }
 
+    /// The XGIMI's 30 fps mode reaches the encoder and the still screen's repeat (`picture.fps`).
+    func testASinkGiven1080p30GetsAPictureAt30() throws {
+        let caps = Sinks.xgimiMogo4 + [("wfd_audio_codecs", "LPCM 00000003 00"), ("wfd_content_protection", "none")]
+        let sink = try FakeMiceSink(.init(agent: "", caps: caps))
+        let link = try open(sink)
+        XCTAssertEqual(link.picture?.fps, 30)
+        XCTAssertEqual(link.picture?.width, 1920)
+        XCTAssertEqual(link.picture?.height, 1080)
+        link.stop()
+    }
+
     func testR1SinkAskedAgain() throws {
         let sink = try FakeMiceSink(.init(agent: "Roku/DVP-14.0", caps: Sinks.roku, refusesUnknown: true))
         let link = try open(sink)

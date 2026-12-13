@@ -24,6 +24,7 @@ public final class TVMirror: @unchecked Sendable {
     private var audio: OpusAudio?
     private var repeater: DispatchSourceTimer?
     private var lastFrame: (buffer: CVPixelBuffer, at: UInt64)?
+    private var still = StillRepeat(fps: 1)
     private var stopped = false
     private let wantIDR = KeyframeFlag()
 
@@ -96,7 +97,12 @@ public final class TVMirror: @unchecked Sendable {
         let capture = ScreenCapture()
         capture.onFrame = { [weak self] buffer, pts in
             guard let self, let e = self.lock.withLock({ self.encoder }) else { return }
-            if self.link.wantsConstantRate { self.lock.withLock { self.lastFrame = (buffer, Self.micros(pts)) } }
+            if self.link.wantsConstantRate {
+                self.lock.withLock {
+                    self.lastFrame = (buffer, Self.micros(pts))
+                    self.still.captured(at: Self.micros(pts))
+                }
+            }
             e.encode(buffer, pts: pts, forceIDR: self.wantIDR.take())
         }
         capture.onAudio = { [weak self] sample in self?.lock.withLock { self?.audio }?.push(sample) }
@@ -124,7 +130,21 @@ public final class TVMirror: @unchecked Sendable {
     }
 
     /// A still screen gives no frames, and some sinks (Samsung's Miracast) end a session without pictures: the last
-    /// frame is encoded again whenever none came for a frame's time.
+    /// frame is encoded again on each tick of a timer at the mode's rate that no captured frame came before. (Timed
+    /// from the last frame with 1.5 frames' slack, a still screen got every other tick: 30 a second at 60.)
+    public struct StillRepeat {
+        var have = false
+        var fresh = false
+        public init(fps: Int) {}
+        /// A captured frame, encoded at `at` (µs).
+        public mutating func captured(at: UInt64) { have = true; fresh = true }
+        /// The repeat timer's tick at `now`, once a frame's time: whether the last frame is encoded again.
+        public mutating func tick(now: UInt64) -> Bool {
+            defer { fresh = false }
+            return have && !fresh
+        }
+    }
+
     private func repeatStill(fps: Int) {
         let every = 1_000_000 / UInt64(max(fps, 1))
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "luch.tv-mirror.repeat", qos: .userInteractive))
@@ -133,7 +153,7 @@ public final class TVMirror: @unchecked Sendable {
             guard let self else { return }
             let now = hostMicros()
             guard let (e, last) = self.lock.withLock({ () -> (VideoEncoder, (buffer: CVPixelBuffer, at: UInt64))? in
-                guard let e = self.encoder, let f = self.lastFrame, now - f.at >= every * 3 / 2 else { return nil }
+                guard let e = self.encoder, let f = self.lastFrame, self.still.tick(now: now) else { return nil }
                 self.lastFrame = (f.buffer, now)
                 return (e, f)
             }) else { return }

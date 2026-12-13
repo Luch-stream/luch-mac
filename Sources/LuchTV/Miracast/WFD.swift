@@ -381,7 +381,7 @@ public enum WFD {
         levels(codec).firstIndex(of: level).map { 1 << $0 } ?? 0
     }
 
-    /// What we can send: the codecs this Mac encodes, the biggest picture we want, at our frame rate.
+    /// What we can send: the codecs this Mac encodes, the biggest picture we want, our frame rate.
     public struct Ours: Equatable, Sendable {
         public var codecs: [Codec]
         public var max: (Int, Int)
@@ -444,7 +444,9 @@ public enum WFD {
     public static func choose(_ r1: VideoFormats?, _ r2: VideoFormats?, _ ours: Ours) -> Choice? {
         let atOurRate = choose(r1, r2, ours) { $0 == ours.fps }
         if let c = atOurRate, c.mode.width * c.mode.height >= smallAtOurRate { return c }
-        return choose(r1, r2, ours) { (minFps...max(minFps, ours.fps)).contains($0) } ?? atOurRate
+        // Below 30 of our own there is no lower rate to take (luchd's range is empty there too).
+        guard ours.fps >= minFps else { return atOurRate }
+        return choose(r1, r2, ours) { (minFps...ours.fps).contains($0) } ?? atOurRate
     }
 
     /// `choose` among the modes whose rate `rateOK` takes: the most pixels, then the higher rate, then the codec
