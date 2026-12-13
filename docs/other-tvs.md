@@ -175,7 +175,8 @@ provisioning, which a Miracast sink needs before it has a group. The parity test
    M16 keep-alives every 20 s (none for sinks that refuse them).
 3. MPEG-TS per WFD Annex D over RTP/UDP, one clock for picture, sound and PCR, paced in bursts. The sink stalls on a
    still screen, so the last captured picture is encoded again at the agreed rate (`wantsConstantRate`): on each
-   tick of a timer at the mode's rate that no captured picture came before (`TVMirror.StillRepeat`).
+   tick of a timer at the mode's rate once none was captured for 1.5 frames' time and none came since the last tick
+   (`TVMirror.StillRepeat`): the full rate on a still screen, no doubled frames on a moving one.
    `LUCH_WFD_LEAD_MS` and `LUCH_WFD_FLOOR_KBPS` tune the lead and the minimum rate as on Linux.
 4. **A TV set to ask for a PIN** closes the plain invitation; Luch then takes MS-MICE's secure way (3.2.5.4), as
    luchd does: SESSION_REQUEST with both security options, a DTLS 1.2 handshake carried in SECURITY_HANDSHAKE

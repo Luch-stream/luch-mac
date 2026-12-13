@@ -130,18 +130,25 @@ public final class TVMirror: @unchecked Sendable {
     }
 
     /// A still screen gives no frames, and some sinks (Samsung's Miracast) end a session without pictures: the last
-    /// frame is encoded again on each tick of a timer at the mode's rate that no captured frame came before. (Timed
-    /// from the last frame with 1.5 frames' slack, a still screen got every other tick: 30 a second at 60.)
+    /// frame is encoded again on each tick of a timer at the mode's rate once no frame was captured for 1.5 frames'
+    /// time, and none came since the last tick. The time is the last captured frame's, not the last repeat's: timed
+    /// from the repeats, a still screen got every other tick (30 a second at 60). The slack keeps a capture that comes
+    /// just after a tick from being doubled.
     public struct StillRepeat {
-        var have = false
+        let every: UInt64
+        var captured: UInt64?
         var fresh = false
-        public init(fps: Int) {}
+        public init(fps: Int) { every = 1_000_000 / UInt64(max(fps, 1)) }
         /// A captured frame, encoded at `at` (µs).
-        public mutating func captured(at: UInt64) { have = true; fresh = true }
+        public mutating func captured(at: UInt64) {
+            captured = at
+            fresh = true
+        }
         /// The repeat timer's tick at `now`, once a frame's time: whether the last frame is encoded again.
         public mutating func tick(now: UInt64) -> Bool {
             defer { fresh = false }
-            return have && !fresh
+            guard let c = captured, !fresh else { return false }
+            return now >= c && now - c >= every * 3 / 2
         }
     }
 
