@@ -100,7 +100,8 @@ public final class TVMirror: @unchecked Sendable {
             if self.link.wantsConstantRate {
                 self.lock.withLock {
                     self.lastFrame = (buffer, Self.micros(pts))
-                    self.still.captured(at: Self.micros(pts))
+                    // When it came, not its PTS: a late delivery would otherwise look older than it is.
+                    self.still.captured(at: hostMicros())
                 }
             }
             e.encode(buffer, pts: pts, forceIDR: self.wantIDR.take())
@@ -139,7 +140,7 @@ public final class TVMirror: @unchecked Sendable {
         var captured: UInt64?
         var fresh = false
         public init(fps: Int) { every = 1_000_000 / UInt64(max(fps, 1)) }
-        /// A captured frame, encoded at `at` (µs).
+        /// A captured frame, come at `at` (µs, `hostMicros`).
         public mutating func captured(at: UInt64) {
             captured = at
             fresh = true
