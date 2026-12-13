@@ -49,6 +49,10 @@ enum Sinks {
             + "01 01 0010 000000000100 000000000000 000000000000 00 0000 0000 00 00"),
         ("wfd_audio_codecs", "LPCM 00000002 00"), ("wfd_content_protection", "none"),
     ]
+    /// An XGIMI MoGo 4's M3 (seen live, over Wi-Fi Direct): 1080p30 and 720p30, and at 60 only the mandatory 640x480.
+    static let xgimiMogo4: [(String, String)] = [
+        ("wfd_video_formats", "00 00 03 10 000000a1 00000000 00000000 00 0000 0000 00 none none"),
+    ]
 }
 
 private let h264 = WFD.Ours(codecs: [.h264], max: (1920, 1080), fps: 60)
@@ -225,6 +229,31 @@ final class WFDTests: XCTestCase {
         let (q, _) = WFDQuirks.of(WFDQuirks.Sink(name: "Microsoft Wireless Display Adapter"), env: [:])
         XCTAssertFalse(q.keepalive)
         XCTAssertTrue(q.msLowLatency)
+    }
+
+    /// The same rule as luchd's tests.rs (a_sink_with_only_480p_at_60_gets_its_1080p30).
+    func testASinkWithOnly480pAt60GetsIts1080p30() throws {
+        let x = try XCTUnwrap(choose(Sinks.xgimiMogo4).0)
+        XCTAssertEqual(x.mode.description, "1920x1080p30")
+        XCTAssertEqual(x.profile, WFD.cbp)
+        XCTAssertEqual(x.level, 40)
+        XCTAssertEqual(x.m4, "00 00 01 04 00000080 00000000 00000000 00 0000 0000 00 none none")
+        let small = try XCTUnwrap(choose(Sinks.xgimiMogo4, WFD.Ours(codecs: [.h264], max: (1280, 720), fps: 60)).0)
+        XCTAssertEqual(small.mode.description, "1280x720p30")
+    }
+
+    /// luchd's sixty_frames_win_from_720p_up_and_a_lower_rate_only_below_it, case for case.
+    func testSixtyFramesWinFrom720pUpAndALowerRateOnlyBelowIt() throws {
+        func mode(_ cea: UInt32) throws -> String {
+            let f = String(format: "00 00 01 10 %08x 00000000 00000000 00 0000 0000 00 none none", cea)
+            return try XCTUnwrap(choose([("wfd_video_formats", f)]).0).mode.description
+        }
+        XCTAssertEqual(try mode(1 | 1 << 6 | 1 << 7), "1280x720p60")
+        XCTAssertEqual(try mode(0x1ff), "1920x1080p60")
+        XCTAssertEqual(try mode(1 | 1 << 11), "1280x720p50")
+        XCTAssertEqual(try mode(1 | 1 << 7 | 1 << 13), "1920x1080p50")
+        XCTAssertEqual(try mode(1 | 1 << 12 | 1 << 16), "640x480p60")
+        XCTAssertEqual(try mode(1 | 1 << 9), "640x480p60")
     }
 
     func test4K() throws {

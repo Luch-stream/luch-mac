@@ -79,7 +79,8 @@ public final class MiracastLink: MirrorLink, @unchecked Sendable {
     /// The H.264 profile promised in M4: the encoder must keep to it (Constrained Baseline for most TVs).
     public var baseline: Bool { neg.video.codec == .h264 && neg.video.profile == WFD.cbp }
 
-    /// What this Mac offers a sink: the codecs it encodes, 1080p (4K when it encodes HEVC), 60 pictures a second.
+    /// What this Mac offers a sink: the codecs it encodes, 1080p (4K when it encodes HEVC), 60 pictures a second (or the
+    /// sink's lower rate where that gives a bigger picture: `WFD.choose`).
     static func ours(_ want: MirrorWant) -> WFD.Ours {
         let codecs = want.codecs.compactMap { c -> WFD.Codec? in
             c == MirrorCodec.avc ? .h264 : c == MirrorCodec.hevc ? .h265 : nil

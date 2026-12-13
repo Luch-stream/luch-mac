@@ -169,6 +169,9 @@ provisioning, which a Miracast sink needs before it has a group. The parity test
    the sink connects back from its own address (other addresses are refused). The TV asks once to allow this Mac.
 2. WFD RTSP M1-M16, luchd's quirk table (Samsung, LG, Roku, Microsoft): H.264 Constrained Baseline at the sink's best
    mode up to 1080p60, H.265 only where it gives a bigger picture (4K); LPCM 48 kHz stereo when the sink plays it.
+   The mode is the biggest at 60 fps when that is 720p or more, otherwise the biggest from 30 to 60 fps (a sink with
+   1080p30 but only 640x480 at 60 gets 1080p30; 720p60 still wins over 1080p30), as luchd's `proto::choose`; the
+   capture and the encoder run at the mode's rate.
    M16 keep-alives every 20 s (none for sinks that refuse them).
 3. MPEG-TS per WFD Annex D over RTP/UDP, one clock for picture, sound and PCR, paced in bursts. The sink stalls on a
    still screen, so the last captured picture is encoded again at the agreed rate (`wantsConstantRate`).
