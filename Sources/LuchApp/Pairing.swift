@@ -267,6 +267,19 @@ final class ReportNotices: NSObject, UNUserNotificationCenterDelegate, @unchecke
         }
     }
 
+    /// A report kept to go later was delivered, or given up.
+    func tellReport(_ title: String, body: String) {
+        guard Bundle.main.bundleIdentifier != nil else { return }
+        let center = UNUserNotificationCenter.current()
+        center.requestAuthorization(options: [.alert]) { granted, _ in
+            guard granted else { return }
+            let content = UNMutableNotificationContent()
+            content.title = title
+            content.body = body
+            center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+        }
+    }
+
     func start() {
         // Outside an app bundle (swift run) the notification center is not there at all.
         guard Bundle.main.bundleIdentifier != nil else {

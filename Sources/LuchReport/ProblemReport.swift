@@ -390,7 +390,13 @@ public enum ProblemReport {
 
 public struct ReportError: Error, LocalizedError, Sendable {
     public let errorDescription: String?
-    public init(_ why: String) { errorDescription = why }
+    /// Worth trying again later (no network, the server busy or failing: 429, 5xx), as ReportQueue does; false for
+    /// a refusal, a report too big, or one stopped.
+    public let later: Bool
+    public init(_ why: String, later: Bool = false) {
+        errorDescription = why
+        self.later = later
+    }
 }
 
 private func sysctlString(_ name: String) -> String? {

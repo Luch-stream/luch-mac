@@ -252,8 +252,8 @@ public enum ReportSender {
             lock.lock()
             total = envelope.count + uploads.reduce(0) { $0 + $1.placed.bytes }
             lock.unlock()
-            post(envelope) { [self] why in
-                if let why { return finish(.failure(ReportError(why))) }
+            post(envelope) { [self] error in
+                if let error { return finish(.failure(error)) }
                 advance(envelope.count)
                 putEach(uploads[...], stopRest: false, notSent: notSent) { notSent in
                     progress(1)
@@ -392,24 +392,28 @@ public enum ReportSender {
             return true
         }
 
-        private func post(_ body: Data, then: @escaping (String?) -> Void) {
+        /// The event; `then` with why it did not go (nil: it is in), and whether that is worth trying again later.
+        private func post(_ body: Data, then: @escaping (ReportError?) -> Void) {
             var r = URLRequest(url: dsn.url)
             r.httpMethod = "POST"
             r.setValue(Sentry.auth(dsn, client: client), forHTTPHeaderField: "X-Sentry-Auth")
             r.setValue("application/x-sentry-envelope", forHTTPHeaderField: "Content-Type")
             let answered: (Data?, URLResponse?, Error?) -> Void = { data, response, error in
                 if let error {
-                    let stopped = (error as? URLError)?.code == .cancelled
-                    return then(stopped ? ReportSender.stopped : "cannot reach the developers' server: \(error.localizedDescription)")
+                    if (error as? URLError)?.code == .cancelled { return then(ReportError(ReportSender.stopped)) }
+                    return then(ReportError("cannot reach the developers' server: \(error.localizedDescription)",
+                                            later: true))
                 }
                 let h = response as? HTTPURLResponse
-                then(ReportSender.refusal(status: h?.statusCode ?? 0, body: data ?? Data(),
-                             retryAfter: h?.value(forHTTPHeaderField: "Retry-After")))
+                let status = h?.statusCode ?? 0
+                then(ReportSender.refusal(status: status, body: data ?? Data(),
+                                          retryAfter: h?.value(forHTTPHeaderField: "Retry-After"))
+                    .map { ReportError($0, later: status == 429 || status >= 500 || status == 0) })
             }
             lock.lock()
             guard !cancelled else {
                 lock.unlock()
-                return then(ReportSender.stopped)
+                return then(ReportError(ReportSender.stopped))
             }
             let t = session.uploadTask(with: r, from: body, completionHandler: answered)
             task = t

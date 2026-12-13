@@ -182,6 +182,7 @@ final class ReportSenderTests: XCTestCase {
         XCTAssertEqual(try ReportSender.send(r, to: dsn).get().notSent, [])
         guard case let .failure(e) = ReportSender.send(r, to: dsn) else { return XCTFail("a refused event is not sent") }
         XCTAssertEqual(e.localizedDescription, "the developers' server takes no more reports now, try again in 30 s")
+        XCTAssertTrue(e.later, "busy: the queue tries again")
     }
 
     func testNoServerIsTold() throws {
@@ -190,5 +191,24 @@ final class ReportSenderTests: XCTestCase {
             return XCTFail("nothing answered")
         }
         XCTAssertTrue(e.localizedDescription.hasPrefix("cannot reach the developers' server"), e.localizedDescription)
+        XCTAssertTrue(e.later, "no network: the queue tries again")
+    }
+
+    func testOnlyNoNetworkABusyOrFailingServerIsWorthTryingAgain() throws {
+        var answers = [400, 401, 413, 500, 503]
+        let lock = NSLock()
+        let server = TestHTTPServer { _ in
+            lock.lock()
+            defer { lock.unlock() }
+            return TestResponse(status: answers.removeFirst(), body: Data("{}".utf8))
+        }
+        let dsn = try XCTUnwrap(ReportSender.DSN("http://k@127.0.0.1:\(server.port)/3"))
+        let r = try report(Data("PK\u{3}\u{4}".utf8))
+        var later: [Bool] = []
+        for _ in 0..<5 {
+            guard case let .failure(e) = ReportSender.send(r, to: dsn) else { return XCTFail("not refused") }
+            later.append(e.later)
+        }
+        XCTAssertEqual(later, [false, false, false, true, true])
     }
 }

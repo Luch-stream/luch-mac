@@ -13,9 +13,15 @@ receivers' crash reports, and sends them with no account to the developers' Glit
 event is in; a file that did not go is named). No number is shown before it is in; then "Thanks for the feedback!"
 with the report's number (`LUCH-` and 8 hex digits, its `report` tag in GlitchTip) and Close. "Hide addresses and
 names" (on by default) turns IPv4 addresses into 192.0.2.N, IPv6 into 2001:db8::N, MACs into 02:00:00:00:00:NN and
-the names of this Mac, its user and the receivers into Computer, User, Receiver 1…. When the server cannot be
-reached the form says why, with Try Again and Save the File (the zip into Downloads, for a chat or an issue); the
-Mac keeps no queue of reports to send later. The wording is luch-parity's spec/report_send.json
+the names of this Mac, its user and the receivers into Computer, User, Receiver 1…. When there is no network or the
+server is busy or failing (429, 5xx), the report is kept in `~/Library/Application Support/Luch/reports-queue` (its
+event's texts, the zip and copies of the attached files) and the form thanks all the same, without a number: "It
+will be sent by itself as soon as the server can be reached." The app sends the queue at launch and every five
+minutes, each report after a pause from 60 s doubling to 6 h; one delivered is told in a notification "Report
+LUCH-… delivered", one refused or not delivered in a week is given up (a notification too). At most 10 wait, the
+oldest going first, each with at most 200 MB of attached files. Only a refusal (a report too big, a key not taken)
+or Stop says "Could not send the report" with why, and Save the File (the zip into Downloads, for a chat or an
+issue). The wording is luch-parity's spec/report_send.json
 (`Tests/Fixtures/report_send.json`).
 
 When a paired TV starts a report and tells this Mac (6d), a notification "The TV … is reporting a problem — describe
