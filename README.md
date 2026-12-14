@@ -121,6 +121,12 @@ Found a bug or have an idea? [Open an issue](https://github.com/Luch-stream/luch
 
 <p align="center"><a href="https://github.com/Luch-stream/luch-mac/graphs/contributors"><img src="https://contrib.rocks/image?repo=Luch-stream/luch-mac" alt="Contributors"></a></p>
 
+## Community
+
+- Chat: [Discord](https://discord.gg/RSQ4tMJY9W) · [Telegram chat](https://t.me/luch_linux) · news in the [Telegram channel](https://t.me/luch_stream)
+- Questions and ideas: [GitHub Discussions](https://github.com/orgs/Luch-stream/discussions)
+- Like Luch? [Support it](https://toxblh.com/support/)
+
 ## License
 
 [GPL-3.0](LICENSE)
