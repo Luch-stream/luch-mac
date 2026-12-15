@@ -188,7 +188,7 @@ final class WFDTests: XCTestCase {
         XCTAssertEqual(x.profile, WFD.cbp)
         XCTAssertEqual(x.level, 42)
         XCTAssertEqual(x.m4, "00 00 01 10 00000100 00000000 00000000 00 0000 0000 00 none none")
-        XCTAssertEqual(rules, ["samsung-sec", "samsung-cbp", "microsoft-latency"])
+        XCTAssertEqual(rules, ["samsung-sec", "samsung-agent", "samsung-cbp", "microsoft-latency"])
         let p = WFD.Params(Sinks.samsung)
         XCTAssertTrue(WFD.playsLPCM(WFD.audioCodecs(p.get("wfd_audio_codecs")!)))
         XCTAssertTrue(WFD.hasHDCP(p.get("wfd_content_protection")!))
@@ -387,6 +387,16 @@ final class MiracastSessionTests: XCTestCase {
         }
     }
 
+    /// A Samsung that sends no `wfd_sec_*` of its own (a UE50TU7002) is asked for low latency all the same.
+    func testSamsungThatSaysNothingGetsLowLatency() throws {
+        let sink = try FakeMiceSink(.init(agent: "SVDTZ6_5/SEC-UIBC3", caps: Sinks.samsung))
+        let link = try open(sink, keepalive: 30)
+        feed(link, frames: 10)
+        XCTAssertTrue(soon { sink.read { $0.sets.contains { $0.get("wfd_sec_low_latency_mode") == "on" } } })
+        XCTAssertEqual(link.stats()["latency_mode"] as? String, "wfd_sec_low_latency_mode on")
+        link.stop()
+    }
+
     func testSamsungSession() throws {
         let sink = try FakeMiceSink(.init(agent: "SVDTZ6_5/SEC-UIBC3", caps: Sinks.samsung, multiView: true))
         let link = try open(sink, keepalive: 0.3)
@@ -432,7 +442,7 @@ final class MiracastSessionTests: XCTestCase {
         XCTAssertEqual(s["idr_requests"] as? Int, 1)
         XCTAssertEqual(s["hdcp_offered"] as? Bool, true)
         XCTAssertEqual(s["uibc_offered"] as? [String], ["GENERIC", "HIDC"])
-        XCTAssertEqual(s["quirks"] as? [String], ["samsung-sec", "samsung-cbp", "microsoft-latency"])
+        XCTAssertEqual(s["quirks"] as? [String], ["samsung-sec", "samsung-agent", "samsung-cbp", "microsoft-latency"])
         link.stop()
         XCTAssertEqual(link.ended, MiracastLink.stopped)
         sink.read {

@@ -351,8 +351,10 @@ public final class MiracastLink: MirrorLink, @unchecked Sendable {
                             if what == "M16" { keepaliveOn = false }
                         }
                     }
-                    // Samsung's low latency mode, once the TV has shown it speaks its extensions.
-                    if neg.quirks.secLowLatency && rtsp.secSeen && !lock.withLock({ secOn }) {
+                    // Samsung's low latency mode, once the TV has shown it speaks its extensions, or at once for a
+                    // Samsung by its agent.
+                    if neg.quirks.secLowLatency && (rtsp.secSeen || neg.quirks.secUnasked)
+                        && !lock.withLock({ secOn }) {
                         lock.withLock { secOn = true }
                         let m = WFD.Message.request("SET_PARAMETER", RTSPConn.uri)
                             .body("wfd_sec_low_latency_mode: on\r\n")

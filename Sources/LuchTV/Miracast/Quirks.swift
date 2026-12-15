@@ -31,6 +31,9 @@ public enum WFDQuirks {
         public var keepalive = true
         /// `wfd_sec_low_latency_mode: on` after PLAY, once the sink has sent a `wfd_sec_*` parameter itself.
         public var secLowLatency = false
+        /// The low latency mode asked for at once, without waiting for a `wfd_sec_*` of the sink's own: a Samsung
+        /// (its agent says SEC-) that sends none still takes it (a UE50TU7002: 1 s -> 250 ms).
+        public var secUnasked = false
         /// Ask a Samsung in Multi View for the full screen (`wfd_sec_view_mode: full`).
         public var secFullView = false
         /// `microsoft_latency_management_capability: low` in M4.
@@ -59,6 +62,9 @@ public enum WFDQuirks {
         Rule(name: "samsung-sec",
              when: { $0.says("SEC-") || $0.says("samsung") || $0.caps.names.contains { $0.hasPrefix("wfd_sec_") } },
              then: { $0.secLowLatency = true; $0.secFullView = true }),
+        // A Samsung by its RTSP agent is asked for low latency at once: some send no `wfd_sec_*` of their own, and
+        // without the mode they keep a second of buffer.
+        Rule(name: "samsung-agent", when: { $0.agent.contains("SEC-") }, then: { $0.secUnasked = true }),
         // Constrained Baseline is the only H.264 profile Samsung's TVs take (sway-miracast's history).
         Rule(name: "samsung-cbp", when: { $0.says("SEC-") || $0.says("samsung") }, then: { $0.baselineOnly = true }),
         // Sinks with Microsoft's extensions take a lower latency when asked (MS-WFDPE 2.4).
