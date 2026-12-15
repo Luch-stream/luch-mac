@@ -364,7 +364,9 @@ final class GroupTests: XCTestCase {
         XCTAssertEqual(bedroom.media(kind: 1)[0][1] & PacketFlags.idr.rawValue, PacketFlags.idr.rawValue,
                        "never a P-frame first")
         XCTAssertEqual(bedroom.media(kind: 2)[0][1] & PacketFlags.config.rawValue, PacketFlags.config.rawValue)
-        XCTAssertEqual(bedroom.media(kind: 2)[0].be16(22), 1500, "the D everyone has")
+        // The D everyone has when its first sound goes: the floor, or already the raised one when its need was heard
+        // before that (a busy runner: CI 2026-12-15 had 3100 here).
+        XCTAssertTrue([1500, 3100].contains(bedroom.media(kind: 2)[0].be16(22)), "the D everyone has")
         // …and D rises once, for everyone at the same frame, when it reports its need.
         for tv in [kitchen, den, bedroom] {
             XCTAssertTrue(eventually { tv.media(kind: 2).last.map { $0.be16(22) } == 3100 }, "\(tv.name): D 310 ms")
