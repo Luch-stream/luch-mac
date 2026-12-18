@@ -27,7 +27,7 @@ public final class MacReceiver {
     private var receiver: Receiver?
     private let sink = LayerSink()
     private let prompt = PanelPrompt()
-    private var window: NSWindow?
+    private(set) var window: NSWindow?
     private var statsLabel: NSTextField?
     private var videoView: VideoView?
     /// Whether the sender may be driven from here, and how: the status line at the bottom of the window.
@@ -40,6 +40,14 @@ public final class MacReceiver {
     private var noPictureLabel: NSTextField?
     /// Gamepads plugged into this Mac, for the sender while it is controlled.
     private var gamepads: Gamepads?
+    /// Whether the window is up because a session brought it up, not its person from the menu: such a window goes
+    /// away again when the session ends.
+    private var shownForSession = false
+    /// The window's going away, a moment after a session ended: a sender that starts again at once (another size,
+    /// another codec) keeps the window where it is.
+    private var hiding: DispatchWorkItem?
+    private var leftFullScreen: NSObjectProtocol?
+    var hideAfter: TimeInterval = 1.5
 
     /// Made anywhere (the menu app makes it with its delegate); everything else runs on the main thread.
     public nonisolated init() {
@@ -153,6 +161,9 @@ public final class MacReceiver {
         sender = nil
         statsLine = ""
         sink.reset()
+        hiding?.cancel()
+        hiding = nil
+        shownForSession = false
         window?.orderOut(nil)
         log("receive: off")
         onChange?()
@@ -182,10 +193,51 @@ public final class MacReceiver {
         }
     }
 
+    /// Its person asks for the window: it stays until they close it.
     public func showWindow() {
+        hiding?.cancel()
+        hiding = nil
+        shownForSession = false
+        bringUp()
+    }
+
+    private func bringUp() {
         let w = makeWindow()
         w.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        NSApplication.shared.activate(ignoringOtherApps: true)
+    }
+
+    /// The session ended: its last picture goes, and so does the window it brought up (out of full screen first,
+    /// which else leaves an empty black Space behind).
+    private func sessionOver() {
+        hiding?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.sender == nil else { return }
+                self.hiding = nil
+                self.sink.reset()
+                guard self.shownForSession, let w = self.window else { return }
+                self.shownForSession = false
+                if w.styleMask.contains(.fullScreen) {
+                    self.leftFullScreen = NotificationCenter.default.addObserver(
+                        forName: NSWindow.didExitFullScreenNotification, object: w, queue: .main
+                    ) { [weak self] _ in
+                        MainActor.assumeIsolated {
+                            guard let self else { return }
+                            if let o = self.leftFullScreen { NotificationCenter.default.removeObserver(o) }
+                            self.leftFullScreen = nil
+                            if self.sender == nil { self.window?.orderOut(nil) }
+                        }
+                    }
+                    w.toggleFullScreen(nil)
+                } else {
+                    w.orderOut(nil)
+                }
+                log("receive: the window went with its session")
+            }
+        }
+        hiding = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + hideAfter, execute: work)
     }
 
     public func toggleFullScreen() {
@@ -261,20 +313,25 @@ public final class MacReceiver {
         sender.map { "Luch — \($0)" } ?? "Luch — waiting for a sender"
     }
 
-    private func session(_ sender: String?) {
+    /// A session began with `sender`, or ended (nil).
+    func session(_ sender: String?) {
         self.sender = sender
         if sender == nil {
             statsLine = ""
             statsLabel?.stringValue = ""
+            sessionOver()
         }
         window?.title = title
         if let sender {
+            hiding?.cancel()
+            hiding = nil
             let soundOnly = receiver?.soundOnly ?? false
             log("receive: \(soundOnly ? "playing the sound of" : "showing") \(sender)")
             if soundOnly { window?.title = "Luch — the sound of \(sender)" }
             if bringToFront && !soundOnly {
-                showWindow()
-                NSApp.requestUserAttention(.informationalRequest)
+                if window?.isVisible != true { shownForSession = true }
+                bringUp()
+                NSApplication.shared.requestUserAttention(.informationalRequest)
             }
         }
         onChange?()
