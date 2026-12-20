@@ -132,6 +132,7 @@ public final class AirPlayMirror: MirrorLink, @unchecked Sendable {
 
     /// Whether the interface is Wi-Fi (the latency profile follows it).
     public static func isWireless(_ interface: UInt32) -> Bool {
+        #if os(macOS)
         var buf = [CChar](repeating: 0, count: Int(IF_NAMESIZE))
         guard interface != 0, if_indextoname(interface, &buf) != nil else { return false }
         let bsd = String(cString: buf)
@@ -140,6 +141,10 @@ public final class AirPlayMirror: MirrorLink, @unchecked Sendable {
             SCNetworkInterfaceGetBSDName($0) as String? == bsd
                 && SCNetworkInterfaceGetInterfaceType($0) == kSCNetworkInterfaceTypeIEEE80211
         }
+        #else
+        // iOS has no SCNetworkInterface; AirPlay mirroring is not done by this app anyway.
+        return false
+        #endif
     }
 
     static func randomID() -> UInt64 { HAP.random(8).reduce(0) { $0 << 8 | UInt64($1) } >> 1 }

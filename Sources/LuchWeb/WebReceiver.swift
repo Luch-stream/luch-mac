@@ -196,6 +196,22 @@ public final class WebReceiver: @unchecked Sendable {
             headers[l[..<colon].trimmingCharacters(in: .whitespaces).lowercased()] = l[l.index(after: colon)...].trimmingCharacters(in: .whitespaces)
         }
         let peer = Self.plain(s.remoteAddress)
+        log("web \(peer): \(first) · user-agent \(headers["user-agent"] ?? "-")")
+        // The diagnostic page is for a TV browser that cannot run the receiver page; it reports from ES5.
+        if path.split(separator: "?").first == "/diag" {
+            if first.hasPrefix("GET ") {
+                let body = Data(WebDiagnostics.html.utf8)
+                s.write(Data("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".utf8) + body)
+            } else if first.hasPrefix("POST ") {
+                let n = min(64 * 1024, Int(headers["content-length"] ?? "0") ?? 0)
+                let body = n > 0 ? s.read(n, timeout: 10) ?? Data() : Data()
+                log("web \(peer): diagnostics \(String(decoding: body, as: UTF8.self))")
+                s.write(Data("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8))
+            } else {
+                s.write(Data("HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8))
+            }
+            return
+        }
         // A browser allowed before carries its cookie; any other is asked about on this Mac first.
         let allowed = WebAuth.cookie(head).map { WebAuth.known(dir, token: $0) } ?? false
         if first.hasPrefix("POST /auth ") {

@@ -130,6 +130,17 @@ final class SchemaTests: XCTestCase {
         XCTAssertFalse(v.errors("sender_stats", wire).isEmpty)
     }
 
+    /// The `display` a sender sends for its own screen (the iOS broadcast extension's current/rotation) is the
+    /// existing display schema's, with no new fields.
+    func testTheSourceDisplayThisSenderSendsIsTheSchema() throws {
+        let v = try SchemaValidator()
+        for rotation in [0, 90, 180, 270] {
+            let display = DisplayPayload(current: "1918x884@30", rotation: rotation)
+            let wire = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(Message.display(display)))
+            XCTAssertEqual(v.errors("display", wire), [], "\(wire)")
+        }
+    }
+
     /// `hw.video` reads decoder by decoder, as luch-proto's msg does: one entry of the wrong type is left out and the
     /// others still count; a list such as `modes` keeps its good entries.
     func testAWrongDecoderEntryLeavesTheOthers() throws {

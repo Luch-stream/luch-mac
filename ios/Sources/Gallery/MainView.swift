@@ -21,6 +21,8 @@ struct MainView: View {
     @State private var sidebar: String? = GalleryDebug.tab.map { $0 == "gallery" ? "album:recents" : $0 }
         ?? "album:recents"
     @State private var compactAlbum: Album?
+    @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    @State private var foldActive = false
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
@@ -28,12 +30,19 @@ struct MainView: View {
         Group {
             if sizeClass == .regular { split } else { tabs }
         }
+        .readingHinge { _, folded in
+            guard folded != foldActive else { return }
+            foldActive = folded
+            // Half folded, both columns belong to the two halves of the screen.
+            if folded { columnVisibility = .all }
+        }
         .tint(LuchStyle.accent)
         .fullScreenCover(isPresented: $remote.presented) {
             ControllerView(remote: model.remote)
         }
         .task {
             PairingWindow.shared.watch(model.remote)
+            WebAskWindow.shared.watch(model.tvs.web)
             model.tvs.start()
         }
     }
@@ -70,6 +79,7 @@ struct MainView: View {
         }
     }
 
+
     private var recents: Album {
         model.library.albums.first { $0.id == Album.recentsID }
             ?? Album(id: Album.recentsID, title: tr("Недавние", uk: "Нещодавні"), symbol: "photo.on.rectangle", collection: nil,
@@ -79,7 +89,7 @@ struct MainView: View {
     // MARK: - iPad
 
     private var split: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: splitVisibility) {
             List(selection: $sidebar) {
                 Section("Показ") {
                     Label(tr("Телевизоры", uk: "Телевізори"), systemImage: "tv").tag("tvs")
@@ -108,10 +118,24 @@ struct MainView: View {
                 }
             }
             .navigationTitle("Luch")
+            // On the sidebar's own toolbar: the system's toggle would hide it across the fold.
+            .toolbar(removing: foldActive ? .sidebarToggle : nil)
         } detail: {
             NavigationStack { detail }
         }
+        // The system's sidebar toggle would hide the leading column across the fold.
+        .toolbar(removing: foldActive ? .sidebarToggle : nil)
         .task { await model.library.requestAccessIfAsked() }
+    }
+
+    /// While half folded the sidebar stays visible; flat, the person may collapse it as usual.
+    private var splitVisibility: Binding<NavigationSplitViewVisibility> {
+        Binding(
+            get: { foldActive ? .all : columnVisibility },
+            set: { next in
+                guard !foldActive else { return }
+                columnVisibility = next
+            })
     }
 
     @ViewBuilder

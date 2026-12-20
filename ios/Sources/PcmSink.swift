@@ -4,5 +4,7 @@
 import LuchReceive
 
 final class PcmSink: PlayoutSink, @unchecked Sendable {
-    init(input: AudioInput) { super.init(input: input, opus: false) }
+    init(input: AudioInput, rate: Int, frameMs: Double) {
+        super.init(input: input, opus: false, rate: rate, frameMs: frameMs)
+    }
 }

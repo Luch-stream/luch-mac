@@ -36,6 +36,7 @@ public final class ConfigServer: @unchecked Sendable {
         set { lock.withLock { _forgetAll = newValue } }
     }
 
+
     /// The extension was told to forget its pins.
     @MainActor public var onForgetSent: (() -> Void)?
     /// What the extension says it is doing, for the send card.

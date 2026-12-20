@@ -9,6 +9,7 @@
 import Foundation
 import LuchNet
 import LuchProto
+import OSLog
 
 /// Where a broadcast stands.
 public enum ScreenSendState: Sendable, Equatable {
@@ -36,9 +37,17 @@ public struct ScreenSendSetup: Sendable {
     public var fps: Int
     /// The phone sends its sound as PCM when the TV plays it.
     public var pcmAudio: Bool
+    /// Audio codecs this sender can encode, best first. The receiver's welcome picks the shared one.
+    public var audioCodecs: [String]
+    /// Prefer PCM (quality) when both sides have it; false prefers Opus (speed).
+    public var preferQualityAudio: Bool
+    /// Native PCM rate of this sender; Opus is always 48 kHz.
+    public var audioRate: Int
+    public var audioFrameMs: Double
 
     public init(receiver: Receiver, id: String, name: String, app: String, width: Int, height: Int, fps: Int,
-                pcmAudio: Bool = true) {
+                pcmAudio: Bool = true, audioCodecs: [String] = ["audio/pcm"],
+                preferQualityAudio: Bool = true, audioRate: Int = 48_000, audioFrameMs: Double = 5) {
         self.receiver = receiver
         self.id = id
         self.name = name
@@ -47,6 +56,10 @@ public struct ScreenSendSetup: Sendable {
         self.height = height
         self.fps = fps
         self.pcmAudio = pcmAudio
+        self.audioCodecs = audioCodecs
+        self.preferQualityAudio = preferQualityAudio
+        self.audioRate = audioRate
+        self.audioFrameMs = audioFrameMs
     }
 }
 
@@ -69,6 +82,8 @@ public final class ScreenSender: @unchecked Sendable {
 
     /// Every change, on the session's task or the caller of `stop`.
     public var onState: (@Sendable (ScreenSendState) -> Void)?
+    /// The audio codec chosen with the receiver, once it is known.
+    public var onAudioCodec: (@Sendable (String) -> Void)?
 
     private let setup: ScreenSendSetup
     private let connector: Connector
@@ -76,6 +91,8 @@ public final class ScreenSender: @unchecked Sendable {
     private let chooseVideo: @Sendable ([String: Any]) -> String
 
     private let lock = NSLock()
+    private var diagAudioFrames = 0
+    private let audioLog = Logger(subsystem: "dev.luch.sender", category: "audio")
     private var current: ScreenSendState = .connecting
     private var over = false
     private var stopping = false
@@ -121,6 +138,14 @@ public final class ScreenSender: @unchecked Sendable {
         }
     }
 
+    /// The sender's own screen while it shows it (PROTOCOL.md 4, Turning): its picture's size the way it stands and
+    /// its rotation from the screen's natural orientation. The receiver turns its picture and fits it.
+    public func sendDisplay(current: String, rotation: Int) {
+        guard let channel = lock.withLock({ channel }) else { return }
+        let payload = DisplayPayload(current: current, rotation: ((rotation % 360) + 360) % 360)
+        Task { _ = await channel.send(.display(payload)) }
+    }
+
     /// Ends the broadcast here: the TV is told (its code taken down while it waits for one), nothing more is sent.
     public func stop() async {
         let (ctl, pairing, running) = lock.withLock { () -> (AsyncControlChannel?, Bool, Task<Void, Never>?) in
@@ -159,6 +184,17 @@ public final class ScreenSender: @unchecked Sendable {
     public func sendAudio(_ frame: [UInt8], ptsUS: UInt32) {
         guard let tx = lock.withLock({ audio }) else { return }
         tx.send(frame: frame, flags: [], ptsUS: ptsUS, hostLat: 0)
+        diagAudioFrames += 1
+        if diagAudioFrames <= 3 || diagAudioFrames % 200 == 0 {
+            audioLog.error("send n=\(self.diagAudioFrames, privacy: .public) bytes=\(frame.count, privacy: .public) pts=\(ptsUS, privacy: .public)")
+        }
+    }
+
+    /// The OpusHead (or any codec header) before the audio frames.
+    public func sendAudioConfig(_ head: [UInt8], ptsUS: UInt32) {
+        guard let tx = lock.withLock({ audio }) else { return }
+        audioLog.error("head bytes=\(head.count, privacy: .public)")
+        tx.send(frame: head, flags: .config, ptsUS: ptsUS, hostLat: 0)
     }
 
     /// Whether the TV asked for a fresh IDR since the last call (it lost a frame).
@@ -205,9 +241,15 @@ public final class ScreenSender: @unchecked Sendable {
 
         let welcome = Self.dictionary(connection.welcome)
         let codec = chooseVideo(welcome)
-        let sound = setup.pcmAudio && Self.playsPCM(welcome)
+        let audioCodec = setup.pcmAudio
+            ? Self.chooseAudio(welcome, from: setup.audioCodecs, preferQuality: setup.preferQualityAudio) : nil
+        let sound = audioCodec != nil
+        let opus = audioCodec == "audio/opus"
+        let audioRate = opus ? 48_000 : setup.audioRate
+        let audioFrameMs: Double = opus ? 5 : setup.audioFrameMs
+        audioLog.error("codec=\(audioCodec ?? "none", privacy: .public) rate=\(audioRate, privacy: .public) frame=\(audioFrameMs, privacy: .public) sound=\(sound, privacy: .public)")
         let start = StartPayload(
-            audio: sound ? StartAudioPayload(codec: "audio/pcm", rate: 48_000, channels: 2, frame_ms: 5) : nil,
+            audio: audioCodec.map { StartAudioPayload(codec: $0, rate: audioRate, channels: 2, frame_ms: audioFrameMs) },
             mode: "mirror",
             video: StartVideoPayload(codec: codec, width: setup.width, height: setup.height, fps: setup.fps))
         let ready: ReadyPayload
@@ -239,6 +281,8 @@ public final class ScreenSender: @unchecked Sendable {
             audio = atx
             keyframeWanted = true
         }
+        audioLog.error("audioPort=\(audioPort, privacy: .public) atx=\(atx != nil, privacy: .public)")
+        if let audioCodec, atx != nil { onAudioCodec?(audioCodec) }
         set(.streaming(codec: codec, sealed: seal != nil))
         return await follow(ctl)
     }
@@ -482,5 +526,18 @@ public final class ScreenSender: @unchecked Sendable {
         let decoders = welcome["decoders"] as? [String] ?? []
         let hw = (welcome["hw"] as? [String: Any])?["audio"] as? [String] ?? []
         return decoders.contains("audio/pcm") || hw.contains("audio/pcm")
+    }
+
+    /// The shared codec: quality (PCM) when the channel is known wide, otherwise speed (Opus), with fallbacks.
+    static func chooseAudio(_ welcome: [String: Any], from codecs: [String], preferQuality: Bool) -> String? {
+        let decoders = welcome["decoders"] as? [String] ?? []
+        let hw = (welcome["hw"] as? [String: Any])?["audio"] as? [String] ?? []
+        let receiver = Set(decoders + hw)
+        let pcm = codecs.contains("audio/pcm") && receiver.contains("audio/pcm")
+        let opus = codecs.contains("audio/opus") && receiver.contains("audio/opus")
+        if preferQuality, pcm { return "audio/pcm" }
+        if opus { return "audio/opus" }
+        if pcm { return "audio/pcm" }
+        return nil
     }
 }

@@ -1,6 +1,6 @@
 // The hinge angle, bridged into SwiftUI. iOS 27.2 has no SwiftUI hinge API yet — only UIKit's
 // UIHingeInteraction — so this one file is the whole UIKit surface: an invisible view that reports
-// the angle and nothing else.
+// the angle and whether the hinge is half folded.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import SwiftUI
 import UIKit
@@ -8,7 +8,7 @@ import UIKit
 @available(iOS 27.1, *)
 struct HingeAngleReader: UIViewRepresentable {
     /// Degrees between the two halves (180 = flat open); nil when the hierarchy has no hinge.
-    let onChange: (CGFloat?) -> Void
+    let onChange: (CGFloat?, Bool) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -24,7 +24,8 @@ struct HingeAngleReader: UIViewRepresentable {
                       degrees.map { String(format: "%.1f", $0) } ?? "nil",
                       update.hinge.map { "\($0.status.rawValue)" } ?? "nil")
             #endif
-            onChange(degrees)
+            // Half folded: the two panes on either side of the fold may not be collapsed into one.
+            onChange(degrees, update.hinge?.status == .partiallyOpen)
         }
         view.addInteraction(interaction)
         context.coordinator.interaction = interaction
@@ -41,11 +42,17 @@ struct HingeAngleReader: UIViewRepresentable {
 extension View {
     /// Reports the hinge angle while the device is fitted with one; does nothing elsewhere.
     @ViewBuilder
-    func readingHinge(_ onChange: @escaping (CGFloat?) -> Void) -> some View {
+    func readingHinge(_ onChange: @escaping (CGFloat?, Bool) -> Void) -> some View {
         if #available(iOS 27.1, *) {
             background(HingeAngleReader(onChange: onChange))
         } else {
             self
         }
+    }
+
+    /// Reports the hinge angle alone, for callers that do not need the folded state.
+    @ViewBuilder
+    func readingHinge(_ onChange: @escaping (CGFloat?) -> Void) -> some View {
+        readingHinge { angle, _ in onChange(angle) }
     }
 }
