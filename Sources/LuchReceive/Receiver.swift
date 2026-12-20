@@ -576,7 +576,6 @@ final class ControlServer: @unchecked Sendable {
             owner?.audioCodec = audioCodec
             owner?.audioRate = audio?["rate"] as? Int ?? 48_000
             owner?.audioFrameMs = audio?["frame_ms"] as? Double ?? 5
-            log("viewer: audio codec=\(audioCodec ?? "none") rate=\(owner?.audioRate ?? 0) frame=\(owner?.audioFrameMs ?? 0)")
             if let refused = refuseCodec(video: codecText, audio: audioCodec) {
                 control.send([
                     "t": "error", "code": "codec", "detail": refused, "for": "start",

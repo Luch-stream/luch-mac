@@ -9,7 +9,6 @@
 import Foundation
 import LuchNet
 import LuchProto
-import OSLog
 
 /// Where a broadcast stands.
 public enum ScreenSendState: Sendable, Equatable {
@@ -91,8 +90,6 @@ public final class ScreenSender: @unchecked Sendable {
     private let chooseVideo: @Sendable ([String: Any]) -> String
 
     private let lock = NSLock()
-    private var diagAudioFrames = 0
-    private let audioLog = Logger(subsystem: "dev.luch.sender", category: "audio")
     private var current: ScreenSendState = .connecting
     private var over = false
     private var stopping = false
@@ -184,16 +181,11 @@ public final class ScreenSender: @unchecked Sendable {
     public func sendAudio(_ frame: [UInt8], ptsUS: UInt32) {
         guard let tx = lock.withLock({ audio }) else { return }
         tx.send(frame: frame, flags: [], ptsUS: ptsUS, hostLat: 0)
-        diagAudioFrames += 1
-        if diagAudioFrames <= 3 || diagAudioFrames % 200 == 0 {
-            audioLog.error("send n=\(self.diagAudioFrames, privacy: .public) bytes=\(frame.count, privacy: .public) pts=\(ptsUS, privacy: .public)")
-        }
     }
 
     /// The OpusHead (or any codec header) before the audio frames.
     public func sendAudioConfig(_ head: [UInt8], ptsUS: UInt32) {
         guard let tx = lock.withLock({ audio }) else { return }
-        audioLog.error("head bytes=\(head.count, privacy: .public)")
         tx.send(frame: head, flags: .config, ptsUS: ptsUS, hostLat: 0)
     }
 
@@ -247,7 +239,6 @@ public final class ScreenSender: @unchecked Sendable {
         let opus = audioCodec == "audio/opus"
         let audioRate = opus ? 48_000 : setup.audioRate
         let audioFrameMs: Double = opus ? 5 : setup.audioFrameMs
-        audioLog.error("codec=\(audioCodec ?? "none", privacy: .public) rate=\(audioRate, privacy: .public) frame=\(audioFrameMs, privacy: .public) sound=\(sound, privacy: .public)")
         let start = StartPayload(
             audio: audioCodec.map { StartAudioPayload(codec: $0, rate: audioRate, channels: 2, frame_ms: audioFrameMs) },
             mode: "mirror",
@@ -281,7 +272,6 @@ public final class ScreenSender: @unchecked Sendable {
             audio = atx
             keyframeWanted = true
         }
-        audioLog.error("audioPort=\(audioPort, privacy: .public) atx=\(atx != nil, privacy: .public)")
         if let audioCodec, atx != nil { onAudioCodec?(audioCodec) }
         set(.streaming(codec: codec, sealed: seal != nil))
         return await follow(ctl)

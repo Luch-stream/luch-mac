@@ -14,7 +14,6 @@ import LuchProto
 import LuchScreenSend
 import ReplayKit
 import UIKit
-import OSLog
 import VideoToolbox
 
 /// A ReplayKit audio sample kept across the hop from its callback to the audio queue. The copy is only read on that
@@ -53,17 +52,8 @@ final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable {
     /// Audio is re-sampled, encoded and sent here, off ReplayKit's callback: a callback that takes longer than the
     /// audio buffer's duration makes ReplayKit drop buffers, and the sender's media clock then falls behind real time.
     private let audioQueue = DispatchQueue(label: "dev.luch.broadcast.audio", qos: .userInteractive)
-    private let audioSeenLock = NSLock()
-    private var audioSeen = 0
-    private var audioHandled = 0
-    private var audioLogAt: UInt64 = 0
-    private var audioLogSeen = 0
-    private var audioLogHandled = 0
-    private var diagPcmSends = 0
-    private var diagOpusSends = 0
-    private let pcm = PcmFramer(sampleRate: 44_100, frameMs: 10, name: "pcm")
-    private let opusPcm = PcmFramer(sampleRate: 48_000, frameMs: 5, resample: true, name: "opus")
-    private let audioLog = Logger(subsystem: "dev.luch.broadcast", category: "audio")
+    private let pcm = PcmFramer(sampleRate: 44_100, frameMs: 10)
+    private let opusPcm = PcmFramer(sampleRate: 48_000, frameMs: 5, resample: true)
     private let sourceAdvertiser = BroadcastSourceAdvertiser()
 
     override func broadcastStarted(withSetupInfo setupInfo: [String: NSObject]?) {
@@ -141,7 +131,6 @@ final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable {
             guard let self else { return }
             if codec == "audio/opus" {
                 let encoder = OpusEncoder()
-                audioLog.error("send codec=\(codec, privacy: .public) encoder=\(encoder == nil ? "nil" : "ok", privacy: .public) head=\(encoder?.head.count ?? 0, privacy: .public)")
                 if let head = encoder?.head { sender?.sendAudioConfig(head, ptsUS: 0) }
                 self.lock.withLock {
                     self.audioCodec = codec
@@ -152,27 +141,18 @@ final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable {
                     self.audioCodec = codec
                     self.opusEncoder = nil
                 }
-                audioLog.error("send codec=\(codec, privacy: .public) encoder=pcm")
             }
         }
         opusPcm.onFloatFrame = { [weak self, weak sender] samples, pts in
             guard let self else { return }
             let (codec, encoder) = self.lock.withLock { (self.audioCodec, self.opusEncoder) }
             guard codec == "audio/opus", let encoder, let packet = encoder.encode(samples) else { return }
-            diagOpusSends += 1
-            if diagOpusSends <= 3 || diagOpusSends % 200 == 0 {
-                audioLog.error("send opus n=\(self.diagOpusSends, privacy: .public) bytes=\(packet.count, privacy: .public) pts=\(pts, privacy: .public)")
-            }
             sender?.sendAudio(packet, ptsUS: pts)
         }
         pcm.onFrame = { [weak self, weak sender] frame, pts in
             guard let self else { return }
             let codec = self.lock.withLock { self.audioCodec }
             guard codec == "audio/pcm" else { return }
-            diagPcmSends += 1
-            if diagPcmSends <= 3 || diagPcmSends % 200 == 0 {
-                audioLog.error("send pcm n=\(self.diagPcmSends, privacy: .public) bytes=\(frame.count, privacy: .public) pts=\(pts, privacy: .public)")
-            }
             sender?.sendAudio(frame, ptsUS: pts)
         }
         lock.withLock { self.sender = sender }
@@ -296,7 +276,6 @@ final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable {
         // picker) would interleave with it in one framer, at another rate and channel count.
         if sampleBufferType == .audioApp {
             guard lock.withLock({ self.encoder != nil }) else { return }
-            audioSeenLock.withLock { audioSeen += 1 }
             guard let sample = Self.copyAudio(sampleBuffer) else { return }
             audioQueue.async { [weak self] in self?.handleAudio(sample) }
             return
@@ -372,9 +351,7 @@ final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable {
         return AudioSampleBuffer(copy)
     }
 
-    /// The audio part off ReplayKit's queue: resample, frame, Opus-encode and send. `audioSeen` counts what ReplayKit
-    /// handed over, `audioHandled` what got here; the two rates over the same interval show whether ReplayKit dropped
-    /// buffers or the audio queue is slower than real time.
+    /// The audio part off ReplayKit's queue: resample, frame, Opus-encode and send.
     private func handleAudio(_ sample: AudioSampleBuffer) {
         let codec = lock.withLock { self.audioCodec }
         if codec == "audio/opus" {
@@ -382,22 +359,6 @@ final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable {
         } else if codec == "audio/pcm" {
             pcm.push(sample.buffer)
         }
-        audioHandled += 1
-        if audioHandled <= 5 {
-            audioLog.error("audio buffer n=\(self.audioHandled, privacy: .public) codec=\(codec ?? "nil", privacy: .public)")
-        }
-        guard audioHandled % 200 == 0 else { return }
-        let now = DispatchTime.now().uptimeNanoseconds
-        let seen = audioSeenLock.withLock { audioSeen }
-        if audioLogAt != 0 {
-            let seconds = Double(now - audioLogAt) / 1e9
-            if seconds > 0 {
-                audioLog.error("audio seen=\(seen, privacy: .public) handled=\(self.audioHandled, privacy: .public) seenPerSec=\(Double(seen - self.audioLogSeen) / seconds, privacy: .public) handledPerSec=\(Double(self.audioHandled - self.audioLogHandled) / seconds, privacy: .public)")
-            }
-        }
-        audioLogAt = now
-        audioLogSeen = seen
-        audioLogHandled = audioHandled
     }
 
     private static func orientation(of sampleBuffer: CMSampleBuffer) -> CGImagePropertyOrientation? {

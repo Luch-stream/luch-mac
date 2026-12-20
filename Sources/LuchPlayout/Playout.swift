@@ -301,9 +301,6 @@ public final class Playout: @unchecked Sendable {
     private var frameSeconds: Double { Double(frameFrames) / rate }
     /// Frames written and not yet played: the ring, the resampler's look ahead and what is kept back for a splice.
     public var queuedFrames: Int { ring.available + resampler.held + pending.count / config.channels }
-    public var debugState: String {
-        "gain=\(gain) queued=\(queuedFrames) ring=\(ring.available) pending=\(pending.count / config.channels) next=\(nextSeq ?? 0) target=\(targetSeconds) frame=\(frameFrames)"
-    }
     /// The delay before the ear of a packet that would come now, the newest, in frames: what is written, and the
     /// packets before it (here or still to come). Network thread only.
     public var delayFrames: Int {

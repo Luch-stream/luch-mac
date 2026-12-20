@@ -138,7 +138,6 @@ final class Viewer {
             let sink: AudioSink = isOpus
                 ? OpusSink(input: input)
                 : PcmSink(input: input, rate: receiver.audioRate, frameMs: receiver.audioFrameMs)
-            NSLog("Luch audio sink %@", isOpus ? "opus" : "pcm")
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { self?.audio = sink }
             }

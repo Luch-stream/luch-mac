@@ -17,8 +17,6 @@ public final class OpusCodec: PlayoutCodec {
     private var pcm = [Float](repeating: 0, count: 5760 * 2)
     /// The last packet decoded, given again for one that never came.
     private var last: [UInt8] = []
-    private var diagDecoded = 0
-    private var diagErrors = 0
 
     public init() {}
 
@@ -49,10 +47,6 @@ public final class OpusCodec: PlayoutCodec {
         guard let decoder else { return 0 }
         last = packet
         let n = Int(opus_decode_float(decoder, packet, Int32(packet.count), &pcm, 5760, 0))
-        if n <= 0 {
-            diagErrors += 1
-            if diagErrors <= 5 { NSLog("Luch opus decode error n=%d bytes=%lu", n, packet.count) }
-        }
         return deliver(n, into: &out)
     }
 
@@ -77,17 +71,6 @@ public final class OpusCodec: PlayoutCodec {
             let i = (from + f) * channels
             out[2 * f] = pcm[i]
             out[2 * f + 1] = pcm[i + channels - 1]
-        }
-        if frames > 0 {
-            diagDecoded += 1
-            if diagDecoded <= 5 || diagDecoded % 400 == 0 {
-                var sum: Double = 0
-                for i in 0..<(frames * 2) {
-                    let v = Double(out[i])
-                    sum += v * v
-                }
-                NSLog("Luch opus decoded frames=%d rms=%.6f", frames, sqrt(sum / Double(frames * 2)))
-            }
         }
         return frames
     }

@@ -4,7 +4,6 @@
 import CoreMedia
 import Foundation
 import LuchProto
-import OSLog
 
 final class PcmFramer {
     /// (payload, pts in microseconds)
@@ -15,8 +14,6 @@ final class PcmFramer {
     private let sampleRate: Int
     private let frameMs: Int
     private let resampleEnabled: Bool
-    private let debugName: String
-    private let audioLog = Logger(subsystem: "dev.luch.broadcast", category: "audio")
     private let channels = 2
     private var pending: [Float] = []
     private var inputRate: Double = 0
@@ -24,18 +21,13 @@ final class PcmFramer {
     private var resampleInput: [Float] = []
     private var resamplePosition: Double = 0
     private var nextPTSUS: UInt32?
-    private var diagInputFrames = 0
-    private var diagOutputFrames = 0
-    private var diagLoggedFormat = false
-    private var diagSignals = 0
 
     private var frameSamples: Int { sampleRate * frameMs / 1000 }
 
-    init(sampleRate: Int = 48_000, frameMs: Int = 5, resample: Bool = false, name: String = "pcm") {
+    init(sampleRate: Int = 48_000, frameMs: Int = 5, resample: Bool = false) {
         self.sampleRate = sampleRate
         self.frameMs = frameMs
         resampleEnabled = resample
-        debugName = name
     }
 
     func push(_ sampleBuffer: CMSampleBuffer) {
@@ -48,11 +40,6 @@ final class PcmFramer {
         guard rate > 0, inputChannels == 1 || inputChannels == 2 else { return }
         let frames = CMSampleBufferGetNumSamples(sampleBuffer)
         guard frames > 0 else { return }
-        if !diagLoggedFormat {
-            diagLoggedFormat = true
-            audioLog.error("src name=\(self.debugName, privacy: .public) fmt=\(Int(asbd.mFormatID), privacy: .public) rate=\(rate, privacy: .public) ch=\(inputChannels, privacy: .public) flags=\(asbd.mFormatFlags, privacy: .public) bits=\(asbd.mBitsPerChannel, privacy: .public) bpf=\(asbd.mBytesPerFrame, privacy: .public) frames=\(frames, privacy: .public) resample=\(self.resampleEnabled, privacy: .public)")
-        }
-        diagInputFrames += frames
 
         let seconds = CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds
         let ptsUS: UInt32 = seconds.isFinite && seconds > 0
@@ -88,17 +75,6 @@ final class PcmFramer {
             }
         }
         if nextPTSUS == nil { nextPTSUS = ptsUS }
-        if !samples.isEmpty {
-            diagSignals += 1
-            if diagSignals <= 5 || diagSignals % 400 == 0 {
-                var sum: Double = 0
-                for s in samples {
-                    let v = Double(s)
-                    sum += v * v
-                }
-                audioLog.error("signal name=\(self.debugName, privacy: .public) rms=\(sqrt(sum / Double(samples.count)), privacy: .public) samples=\(samples.count, privacy: .public)")
-            }
-        }
         pending.append(contentsOf: samples)
         let length = frameSamples * channels
         while pending.count >= length {
@@ -113,12 +89,6 @@ final class PcmFramer {
             onFloatFrame?(chunk, outPTS)
             onFrame?([UInt8](data), outPTS)
             nextPTSUS = outPTS &+ UInt32(frameMs * 1000)
-            diagOutputFrames += frameSamples
-            if diagInputFrames >= 44_100 {
-                audioLog.error("pcm name=\(self.debugName, privacy: .public) in=\(self.diagInputFrames, privacy: .public) out=\(self.diagOutputFrames, privacy: .public) ratio=\(Double(self.diagOutputFrames) / Double(self.diagInputFrames), privacy: .public) pts=\(outPTS, privacy: .public)")
-                diagInputFrames = 0
-                diagOutputFrames = 0
-            }
         }
     }
 

@@ -6,7 +6,6 @@ import AVFoundation
 import LuchPlayout
 import LuchProto
 import LuchReceive
-import OSLog
 
 class PlayoutSink: AudioSink, @unchecked Sendable {
     /// The session's sound: from the sender only, whole frames, opened with the session's key.
@@ -18,9 +17,6 @@ class PlayoutSink: AudioSink, @unchecked Sendable {
     private let lock = NSLock()
     private var running = true
     private let rate: Int
-    private var diagFrames = 0
-    private var diagRender = 0
-    private let audioLog = Logger(subsystem: "dev.luch.ios", category: "audio")
 
     init(input: AudioInput, opus: Bool, rate: Int = 48_000, frameMs: Double = 5) {
         self.input = input
@@ -55,7 +51,6 @@ class PlayoutSink: AudioSink, @unchecked Sendable {
     }
 
     private func setup() {
-        NSLog("Luch audio engine rate=%d frameMs=%d", rate, playout.config.frameMs)
         // Without a session the engine has no proper output route, and the sound arrives as clicks.
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
@@ -63,7 +58,6 @@ class PlayoutSink: AudioSink, @unchecked Sendable {
         // output a real buffer instead of relying on the host's minimum.
         try? session.setPreferredIOBufferDuration(0.02)
         try? session.setActive(true)
-        audioLog.error("audio io requestedRate=\(self.rate, privacy: .public) sessionRate=\(session.sampleRate, privacy: .public) ioBuffer=\(session.ioBufferDuration, privacy: .public)")
         guard let format = AVAudioFormat(standardFormatWithSampleRate: Double(rate), channels: 2) else { return }
         let engine = AVAudioEngine()
         let playout = self.playout
@@ -72,7 +66,6 @@ class PlayoutSink: AudioSink, @unchecked Sendable {
             guard let left = buffers.first?.mData?.assumingMemoryBound(to: Float.self) else { return noErr }
             let right = buffers.count > 1 ? buffers[1].mData?.assumingMemoryBound(to: Float.self) : nil
             playout.render(frames: Int(frameCount), left: left, right: right)
-            self?.logEngineOutput(left: left, right: right, frames: Int(frameCount))
             return noErr
         }
         engine.attach(source)
@@ -91,9 +84,7 @@ class PlayoutSink: AudioSink, @unchecked Sendable {
         guard lock.withLock({ running }), let engine else { return }
         do {
             try engine.start()
-            NSLog("Luch audio engine started")
         } catch {
-            NSLog("Luch audio engine failed: %@", error.localizedDescription)
             return
         }
         let session = AVAudioSession.sharedInstance()
@@ -121,39 +112,14 @@ class PlayoutSink: AudioSink, @unchecked Sendable {
         }
     }
 
-    private func logEngineOutput(left: UnsafeMutablePointer<Float>,
-                                 right: UnsafeMutablePointer<Float>?, frames: Int) {
-        diagRender += 1
-        guard diagRender <= 5 || diagRender % 400 == 0 else { return }
-        var sum = 0.0
-        for i in 0..<frames {
-            let l = Double(left[i])
-            sum += l * l
-            if let right {
-                let r = Double(right[i])
-                sum += r * r
-            }
-        }
-        let rms = sqrt(sum / Double(frames * 2))
-        print("Luch engine out n=\(diagRender) rms=\(rms) \(playout.debugState)")
-    }
-
     private func handle(_ frame: AudioFrame) {
         if frame.isConfig {
             // A new OpusCodec is already attached to this Playout; restarting here cleared jitter/waiting
             // and made every following Opus packet look late, so the sound never started.
             if let opus { _ = opus.configure(head: frame.bytes) }
-            NSLog("Luch audio config bytes=%lu ready=%d", frame.bytes.count, opus?.ready == true ? 1 : 0)
             return
         }
         if let opus, !opus.ready { return }
-        diagFrames += 1
-        if diagFrames <= 5 {
-            NSLog("Luch audio frame n=%d seq=%u pts=%u bytes=%lu", diagFrames, frame.seq, frame.pts, frame.bytes.count)
-        }
-        if diagFrames % 200 == 0 {
-            NSLog("Luch audio stats %@", String(describing: playout.stats().json))
-        }
         let now = Double(DispatchTime.now().uptimeNanoseconds) / 1e9
         // Copies of earlier frames first: one that fills a gap plays before this packet's own frame.
         for c in frame.copies {
