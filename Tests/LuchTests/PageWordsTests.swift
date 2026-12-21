@@ -5,6 +5,8 @@
 import Foundation
 import XCTest
 import LuchProto
+@testable import LuchPresent
+@testable import LuchWeb
 
 final class PageWordsTests: XCTestCase {
     private func sections(_ file: String) throws -> [String: [String: Any]] {
@@ -39,6 +41,15 @@ final class PageWordsTests: XCTestCase {
                     XCTAssertFalse(text.contains("<"), "\(code) \(page).\(key) goes into a <script> as it is")
                 }
             }
+        }
+    }
+
+    /// The pages served with words have the mark once, and nothing of it is left once they are in.
+    func testThePagesHaveTheirMark() {
+        for (name, page) in [("web", WebPage.html), ("present.js", PresentPage.script)] {
+            XCTAssertEqual(page.components(separatedBy: PageWords.mark).count, 2, name)
+            let served = PageWords.withWords(page)
+            XCTAssertTrue(served.contains(PageWords.words) && !served.contains(PageWords.mark), name)
         }
     }
 

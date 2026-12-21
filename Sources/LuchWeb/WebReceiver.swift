@@ -238,7 +238,7 @@ public final class WebReceiver: @unchecked Sendable {
             return
         }
         // Any GET (not just /) serves the page: TV browsers append or mangle paths.
-        let (code, type, body) = first.hasPrefix("GET ") ? ("200 OK", "text/html; charset=utf-8", Data(WebPage.html.utf8))
+        let (code, type, body) = first.hasPrefix("GET ") ? ("200 OK", "text/html; charset=utf-8", Data(PageWords.withWords(WebPage.html).utf8))
             : ("404 Not Found", "text/plain", Data("not found".utf8))
         s.write(Data("HTTP/1.1 \(code)\r\nContent-Type: \(type)\r\nContent-Length: \(body.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".utf8) + body)
     }
