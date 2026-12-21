@@ -1,0 +1,5 @@
+// The build's versions, for the app and its broadcast extension alike. Signing (team, style, profiles) is your own,
+// in Local.xcconfig: not committed, see Local.xcconfig.example. Without one the project builds unsigned settings.
+MARKETING_VERSION = 0.6.0
+CURRENT_PROJECT_VERSION = 13
+#include? "Local.xcconfig"

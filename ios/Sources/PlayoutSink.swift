@@ -19,13 +19,19 @@ class PlayoutSink: AudioSink, @unchecked Sendable {
 
     init(input: AudioInput, opus: Bool) {
         self.input = input
+        var config = Playout.Config()
+        #if targetEnvironment(simulator)
+        // The simulator's Wi-Fi has 40-90 ms tails and the phone's sound comes in bursts: the 30 ms network cap
+        // left the ring dry there. A device keeps the default.
+        config.maxWaitSeconds = 0.1
+        #endif
         if opus {
             let codec = OpusCodec()
             self.opus = codec
-            playout = Playout(codec: codec)
+            playout = Playout(codec: codec, config: config)
         } else {
             self.opus = nil
-            playout = Playout(codec: PcmCodec())
+            playout = Playout(codec: PcmCodec(), config: config)
         }
     }
 
@@ -46,7 +52,12 @@ class PlayoutSink: AudioSink, @unchecked Sendable {
         // Without a session the engine has no proper output route, and the sound arrives as clicks.
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        #if targetEnvironment(simulator)
+        // The simulator's 5 ms buffer starved the source callback; a device keeps 5 ms.
+        try? session.setPreferredIOBufferDuration(0.02)
+        #else
         try? session.setPreferredIOBufferDuration(0.005)
+        #endif
         try? session.setActive(true)
         guard let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2) else { return }
         let engine = AVAudioEngine()
@@ -105,7 +116,9 @@ class PlayoutSink: AudioSink, @unchecked Sendable {
 
     private func handle(_ frame: AudioFrame) {
         if frame.isConfig {
-            if let opus, opus.configure(head: frame.bytes) { playout.restart() }
+            // The OpusHead comes again with every IDR; the decoder takes it once (a repeat changes nothing). The
+            // playout is not restarted for it: that cleared its timing and every following packet looked late.
+            if let opus { _ = opus.configure(head: frame.bytes) }
             return
         }
         if let opus, !opus.ready { return }

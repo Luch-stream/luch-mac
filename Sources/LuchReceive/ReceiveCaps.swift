@@ -98,11 +98,16 @@ public enum ReceiveCaps {
 
     /// The video codecs VideoToolbox decodes in hardware here, in the order Android lists them: H.264, HEVC, AV1.
     public static func videoDecoders() -> [String] {
-        var list: [String] = []
-        if VTIsHardwareDecodeSupported(kCMVideoCodecType_H264) { list.append("video/avc") }
-        if VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC) { list.append("video/hevc") }
-        if AV1.hardwareDecode { list.append("video/av01") }
-        return list
+        #if targetEnvironment(simulator)
+            // The simulator's VideoToolbox reports no hardware decoders, but its software H.264 decoder still runs.
+            return ["video/avc"]
+        #else
+            var list: [String] = []
+            if VTIsHardwareDecodeSupported(kCMVideoCodecType_H264) { list.append("video/avc") }
+            if VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC) { list.append("video/hevc") }
+            if AV1.hardwareDecode { list.append("video/av01") }
+            return list
+        #endif
     }
 
     /// Short names for the mDNS TXT `dec=` (Android's: "avc", "hevc", "av1").

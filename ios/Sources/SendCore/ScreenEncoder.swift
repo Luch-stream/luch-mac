@@ -17,6 +17,8 @@ final class ScreenEncoder: @unchecked Sendable {
     var onKeyframeRequest: (() -> Void)?
     /// Called once, with the first frame's size, so the app can show that media really flows.
     var onFirstFrame: ((Int) -> Void)?
+    /// An encode call was refused (a changed capture size, a codec failure): the extension says so and rebuilds.
+    var onEncodeError: ((OSStatus) -> Void)?
     private var reportedFirstFrame = false
 
     private var session: VTCompressionSession?
@@ -84,13 +86,24 @@ final class ScreenEncoder: @unchecked Sendable {
         let pts = CMTime(value: CMTimeValue(ptsUS), timescale: 1_000_000)
         var flags: VTEncodeInfoFlags = []
         let properties = keyframe ? [kVTEncodeFrameOptionKey_ForceKeyFrame: kCFBooleanTrue] as CFDictionary : nil
-        VTCompressionSessionEncodeFrame(
+        let status = VTCompressionSessionEncodeFrame(
             session, imageBuffer: pixelBuffer, presentationTimeStamp: pts, duration: .invalid,
             frameProperties: properties, infoFlagsOut: &flags
         ) { [weak self] status, _, sampleBuffer in
-            guard let self, status == noErr, let sampleBuffer else { return }
+            guard let self else { return }
+            guard status == noErr, let sampleBuffer else {
+                if status != noErr { self.onEncodeError?(status) }
+                return
+            }
             self.handle(sampleBuffer)
         }
+        if status != noErr { onEncodeError?(status) }
+    }
+
+    /// The rate frames now come at (the extension's auto divisor stepped): the rate control follows.
+    func setFrameRate(_ fps: Int) {
+        guard let session else { return }
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: fps as CFNumber)
     }
 
     func invalidate() {

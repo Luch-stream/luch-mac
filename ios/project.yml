@@ -49,6 +49,9 @@ targets:
         product: LuchCast
       - package: Luch
         product: LuchGallery
+      # The web receiver: a TV's browser opens https://<phone>:47801/ and watches this screen.
+      - package: Luch
+        product: LuchWeb
       # The line to the broadcast extension (BroadcastLink): the TV to mirror to, the pairing code back.
       - package: Luch
         product: LuchScreenSend
@@ -58,11 +61,14 @@ targets:
       path: Info.plist
       properties:
         CFBundleDisplayName: Luch
-        CFBundleShortVersionString: "0.6.0"
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         NSLocalNetworkUsageDescription: Доступ к локальной сети нужен, чтобы принимать поток с отправителя Луча и показывать его на этом устройстве.
         NSPhotoLibraryUsageDescription: Луч показывает ваши фото и видео на телевизоре в исходном качестве. Сами файлы никуда, кроме выбранного телевизора, не уходят.
         # Limited access is handled in the gallery itself (a banner with "Change"): no system alert at every launch.
         PHPhotoLibraryPreventAutomaticLimitedAccessAlert: true
+        # Standard encryption only (TLS and AES-GCM): TestFlight does not need the export compliance questionnaire.
+        ITSAppUsesNonExemptEncryption: false
         # A video on the TV is fetched from the phone while it plays: a silent audio session keeps Luch serving it in
         # the background (BackgroundKeeper.swift).
         UIBackgroundModes:
@@ -88,21 +94,19 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: dev.luch.ios
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "1,2"
-        CODE_SIGN_STYLE: Automatic
+        # Signing comes from Local.xcconfig (CODE_SIGN_STYLE, DEVELOPMENT_TEAM, the profiles): nothing set here may
+        # override it. The versions are in Luch.xcconfig.
+        PROVISIONING_PROFILE_SPECIFIER: $(PROVISIONING_PROFILE_SPECIFIER_APP)
 
     configFiles:
-      Debug: Local.xcconfig
-      Release: Local.xcconfig
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.luch.ios
-        PROVISIONING_PROFILE_SPECIFIER: $(PROVISIONING_PROFILE_SPECIFIER_APP)
+      Debug: Luch.xcconfig
+      Release: Luch.xcconfig
   LuchBroadcast:
     type: app-extension
     platform: iOS
     configFiles:
-      Debug: Local.xcconfig
-      Release: Local.xcconfig
+      Debug: Luch.xcconfig
+      Release: Luch.xcconfig
     sources: [Sources/SendCore, Sources/Broadcast]
     dependencies:
       - framework: Frameworks/opus.xcframework
@@ -117,10 +121,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.luch.ios.broadcast
-        CODE_SIGN_STYLE: Manual
         PROVISIONING_PROFILE_SPECIFIER: $(PROVISIONING_PROFILE_SPECIFIER_EXT)
-        MARKETING_VERSION: "0.6.0"
-        CURRENT_PROJECT_VERSION: "7"
         INFOPLIST_FILE: Broadcast/Info.plist
         SWIFT_VERSION: "6.0"
         IPHONEOS_DEPLOYMENT_TARGET: "18.0"

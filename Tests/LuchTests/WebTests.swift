@@ -319,4 +319,21 @@ final class WebTests: XCTestCase {
         XCTAssertNotNil(b.expect("confirm"))
         XCTAssertEqual(b.expect("denied")?["reason"] as? String, "refused on the computer")
     }
+
+    /// /diag is for a browser let in before, and only with diagnostics on: a stranger gets nothing, and what an
+    /// allowed one posts is logged short and with its control characters escaped.
+    func testDiagnosticsAreNotForStrangers() throws {
+        let web = WebReceiver(dir: dir())
+        web.diagnostics = true
+        try web.start(port: 0)
+        defer { web.stop() }
+        let get = try ByteStream.connect(host: "127.0.0.1", port: web.port, parameters: ByteStream.tlsAnyCertificate(), timeout: 5)
+        get.write(Data("GET /diag HTTP/1.1\r\nHost: x\r\n\r\n".utf8))
+        let answer = String(decoding: get.readHead(timeout: 5) ?? Data(), as: UTF8.self)
+        XCTAssertTrue(answer.hasPrefix("HTTP/1.1 404"), answer)
+
+        XCTAssertEqual(WebReceiver.loggable("ok\nweb 1.2.3.4: forged\u{1b}[31m", limit: 100), "ok\\nweb 1.2.3.4: forged\\u{001b}[31m")
+        XCTAssertEqual(WebReceiver.loggable(String(repeating: "a", count: 10), limit: 4), "aaaa…")
+        XCTAssertFalse(WebReceiver(dir: dir()).diagnostics, "off unless asked for")
+    }
 }

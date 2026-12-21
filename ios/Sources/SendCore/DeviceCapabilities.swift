@@ -5,8 +5,8 @@ import Foundation
 import VideoToolbox
 
 enum DeviceCapabilities {
-    /// No Opus decoder on this side, so raw PCM is what a sender may send us.
-    static let audio = ["audio/pcm"]
+    /// PCM is the best quality; Opus is available for narrow channels. The receiver advertises best first.
+    static let audio = ["audio/pcm", "audio/opus"]
 
     /// Video decoders VideoToolbox runs here, best first: AV1 (A17 Pro, M3 and later), HEVC, H.264.
     static var videoDecoders: [String] {

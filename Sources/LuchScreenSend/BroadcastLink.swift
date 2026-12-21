@@ -52,9 +52,11 @@ public enum BroadcastLink {
         public var interfaceIndex: UInt32
         /// Its other addresses, to try after `host` in this order (PROTOCOL.md 2), each with its interface.
         public var more: [ReceiverAddress]
+        /// Which video frames the extension keeps: 1 (all), 2 (1/2), 4 (1/4). Internal app → extension.
+        public var divisor: Int
 
         public init(id: String, name: String, host: String, port: UInt16, tlsPort: UInt16, interfaceIndex: UInt32,
-                    more: [ReceiverAddress] = []) {
+                    more: [ReceiverAddress] = [], divisor: Int = 1) {
             self.id = id
             self.name = name
             self.host = host
@@ -62,11 +64,12 @@ public enum BroadcastLink {
             self.tlsPort = tlsPort
             self.interfaceIndex = interfaceIndex
             self.more = more
+            self.divisor = divisor
         }
 
-        public init(_ r: Receiver) {
+        public init(_ r: Receiver, divisor: Int = 1) {
             self.init(id: r.id, name: r.name, host: r.address, port: r.port, tlsPort: r.tlsPort,
-                      interfaceIndex: r.interfaceIndex, more: Array(r.tries.dropFirst()))
+                      interfaceIndex: r.interfaceIndex, more: Array(r.tries.dropFirst()), divisor: divisor)
         }
 
         /// The receiver to connect to: `host` first, then those of `more` that are on this device's network (as
@@ -100,6 +103,7 @@ public enum BroadcastLink {
             if !t.more.isEmpty {
                 target["more"] = t.more.map { ["host": $0.address, "ifindex": Int($0.interfaceIndex)] as [String: Any] }
             }
+            target["divisor"] = t.divisor
             object = ["target": target]
         case let .status(s):
             object = ["status": s]
@@ -134,9 +138,10 @@ public enum BroadcastLink {
                 guard let h = m["host"] as? String else { return nil }
                 return ReceiverAddress(address: h, interfaceIndex: UInt32(clamping: max(0, m["ifindex"] as? Int ?? 0)))
             }
+            let divisor = t["divisor"] as? Int ?? 1
             return .target(Target(id: t["id"] as? String ?? host, name: t["name"] as? String ?? host, host: host,
                                   port: UInt16(port), tlsPort: UInt16(clamping: max(0, tls)),
-                                  interfaceIndex: UInt32(clamping: max(0, ifindex)), more: more))
+                                  interfaceIndex: UInt32(clamping: max(0, ifindex)), more: more, divisor: divisor))
         }
         if let s = o["status"] as? String { return .status(s) }
         if let p = o["pairing"] as? [String: Any], let step = p["step"] as? String {

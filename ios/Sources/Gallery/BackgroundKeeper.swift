@@ -19,6 +19,9 @@ final class BackgroundKeeper {
 
     private enum Need { case none, photo, video }
     private var need = Need.none
+    /// A browser is a receiver: its page and the WebReceiver server must stay up while the person starts the
+    /// broadcast and while it runs, also when the app goes to the background.
+    private var webActive = false
     private var task: UIBackgroundTaskIdentifier = .invalid
     private var engine: AVAudioEngine?
     private var observers: [NSObjectProtocol] = []
@@ -34,17 +37,28 @@ final class BackgroundKeeper {
     /// What the TV shows from this phone now: a photo list, a video, or nothing.
     func showing(video: Bool?) {
         need = video.map { $0 ? .video : .photo } ?? .none
-        if need == .none { foreground() } else if UIApplication.shared.applicationState == .background { background() }
+        wake()
+    }
+
+    /// A browser became a receiver or went away.
+    func browser(_ on: Bool) {
+        webActive = on
+        wake()
+    }
+
+    private func wake() {
+        if need == .none && !webActive { foreground() }
+        else if UIApplication.shared.applicationState == .background { background() }
     }
 
     private func background() {
-        guard need != .none else { return }
+        guard need != .none || webActive else { return }
         if task == .invalid {
             task = UIApplication.shared.beginBackgroundTask(withName: "luch-serve") { [weak self] in
                 MainActor.assumeIsolated { self?.endTask() }
             }
         }
-        if need == .video, Self.keepsVideo { startSilence() }
+        if webActive || (need == .video && Self.keepsVideo) { startSilence() }
     }
 
     private func foreground() {

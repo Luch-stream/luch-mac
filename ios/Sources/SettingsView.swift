@@ -54,6 +54,7 @@ struct SettingsView: View {
 
     @State private var video = CodecSettings.video
     @State private var audio = CodecSettings.audio
+    @State private var divisor = CodecSettings.streamDivisor
 
     private var codecCard: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -77,8 +78,24 @@ struct SettingsView: View {
             .pickerStyle(.segmented)
             .onChange(of: audio) { _, new in CodecSettings.audio = new }
 
+            Picker(tr("Делитель потока", uk: "Дільник потоку"), selection: $divisor) {
+                Text("auto").tag(0)
+                Text("1").tag(1)
+                Text("1/2").tag(2)
+                Text("1/4").tag(4)
+            }
+            .pickerStyle(.segmented)
+            .onChange(of: divisor) { _, new in
+                CodecSettings.streamDivisor = new
+                tvs?.refreshBroadcastTarget()
+            }
+
             Text(tr("Auto — порядок, который даёт железо. Выбор уходит приёмнику в welcome и меняет предпочтение отправителя.",
                     uk: "Auto — порядок, який задає залізо пристрою. Вибір передається приймачу у welcome і змінює пріоритет відправника."))
+                .font(.caption)
+                .foregroundStyle(LuchStyle.secondaryText)
+            Text(tr("Трансляция экрана: 1 — 60 кадров/с, 1/2 — 30, 1/4 — 15. auto: 60, при нехватке памяти 30, затем 15, и обратно, когда память освободится.",
+                    uk: "Трансляція екрана: 1 — 60 кадрів/с, 1/2 — 30, 1/4 — 15. auto: 60, при нестачі пам'яті 30, потім 15, і назад, коли пам'ять звільниться."))
                 .font(.caption)
                 .foregroundStyle(LuchStyle.secondaryText)
         }

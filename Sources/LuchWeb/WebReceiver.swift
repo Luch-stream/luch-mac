@@ -59,6 +59,8 @@ public final class WebReceiver: @unchecked Sendable {
     private var bridges: [String: WebBridge] = [:]
     private let queue = DispatchQueue(label: "luch.web")
     public private(set) var port: UInt16 = 0
+    /// Serves /diag to a browser let in before, and logs what it reports (off unless LUCH_WEB_DIAG=1 or set here).
+    public var diagnostics = ProcessInfo.processInfo.environment["LUCH_WEB_DIAG"] == "1"
 
     /// Ask this Mac's person (the app shows the code with Allow and Deny); answer with `answer`.
     public var onAsk: ((Question) -> Void)?
@@ -198,6 +200,27 @@ public final class WebReceiver: @unchecked Sendable {
         let peer = Self.plain(s.remoteAddress)
         // A browser allowed before carries its cookie; any other is asked about on this Mac first.
         let allowed = WebAuth.cookie(head).map { WebAuth.known(dir, token: $0) } ?? false
+        // The diagnostic page is for a TV browser that cannot run the receiver page; it reports from ES5. Only with
+        // `diagnostics` on, and only to a browser let in before: what it posts is untrusted text, kept short in the log.
+        if path.split(separator: "?").first == "/diag" {
+            guard diagnostics, allowed else {
+                s.write(Data("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8))
+                return
+            }
+            log("web \(peer): \(Self.loggable(first, limit: 200)) · user-agent \(Self.loggable(headers["user-agent"] ?? "-", limit: 200))")
+            if first.hasPrefix("GET ") {
+                let body = Data(WebDiagnostics.html.utf8)
+                s.write(Data("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".utf8) + body)
+            } else if first.hasPrefix("POST ") {
+                let n = min(Self.diagnosticsMax, Int(headers["content-length"] ?? "0") ?? 0)
+                let body = n > 0 ? s.read(n, timeout: 10) ?? Data() : Data()
+                log("web \(peer): diagnostics \(Self.loggable(String(decoding: body, as: UTF8.self), limit: Self.diagnosticsMax))")
+                s.write(Data("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8))
+            } else {
+                s.write(Data("HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8))
+            }
+            return
+        }
         if first.hasPrefix("POST /auth ") {
             let n = min(256, Int(headers["content-length"] ?? "0") ?? 0)
             let token = n > 0 ? String(decoding: s.read(n, timeout: 10) ?? Data(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) : ""
@@ -218,6 +241,33 @@ public final class WebReceiver: @unchecked Sendable {
         let (code, type, body) = first.hasPrefix("GET ") ? ("200 OK", "text/html; charset=utf-8", Data(WebPage.html.utf8))
             : ("404 Not Found", "text/plain", Data("not found".utf8))
         s.write(Data("HTTP/1.1 \(code)\r\nContent-Type: \(type)\r\nContent-Length: \(body.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".utf8) + body)
+    }
+
+    /// The most of a diagnostics report that is read and logged.
+    static let diagnosticsMax = 4096
+
+    /// Untrusted text for the log: control characters (a forged log line's newline) escaped, cut at `limit`.
+    static func loggable(_ text: String, limit: Int) -> String {
+        var out = ""
+        for scalar in text.unicodeScalars {
+            if out.unicodeScalars.count >= limit {
+                out += "…"
+                break
+            }
+            switch scalar {
+            case "\n": out += "\\n"
+            case "\r": out += "\\r"
+            case "\t": out += "\\t"
+            default:
+                if scalar.value < 0x20 || scalar.value == 0x7f || (0x80..<0xa0).contains(scalar.value)
+                    || [0x2028, 0x2029].contains(scalar.value) {
+                    out += String(format: "\\u{%04x}", scalar.value)
+                } else {
+                    out.unicodeScalars.append(scalar)
+                }
+            }
+        }
+        return out
     }
 
     /// An IPv4 address as a browser reached us over IPv6 sockets ("::ffff:a.b.c.d") made plain.

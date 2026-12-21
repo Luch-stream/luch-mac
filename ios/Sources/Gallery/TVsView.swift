@@ -4,6 +4,7 @@
 import LuchNet
 import LuchWays
 import SwiftUI
+import UIKit
 
 /// The TVs tab: where photos, videos and the mirrored screen go.
 struct TVsView: View {
@@ -32,14 +33,71 @@ struct TVsView: View {
                         uk: "Потрібен Luch на телевізорі, проєкторі або комп’ютері в тій самій мережі."))
             }
 
+            Section {
+                if let url = tvs.web.url {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(url)
+                            .font(.system(.footnote, design: .monospaced))
+                            .textSelection(.enabled)
+                        Button {
+                            UIPasteboard.general.string = url
+                        } label: {
+                            Label(tr("Скопировать адрес", uk: "Скопіювати адресу"), systemImage: "doc.on.doc")
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                } else {
+                    Text(tvs.web.failed ?? tr("Нужна сеть Wi‑Fi, чтобы у страницы появился адрес.",
+                                               uk: "Потрібна мережа Wi‑Fi, щоб у сторінки з’явилася адреса."))
+                        .foregroundStyle(LuchStyle.secondaryText)
+                }
+                if !tvs.web.allowed.isEmpty {
+                    ForEach(tvs.web.allowed) { b in
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(b.name)
+                                    .foregroundStyle(LuchStyle.primaryText)
+                                Text(b.address)
+                                    .font(.caption2)
+                                    .foregroundStyle(LuchStyle.secondaryText)
+                            }
+                            Spacer()
+                            Button(tr("Забыть", uk: "Забути")) { tvs.web.forget(b.id) }
+                                .buttonStyle(.borderless)
+                        }
+                    }
+                }
+            } header: {
+                Text(tr("Браузер на телевизоре", uk: "Браузер на телевізорі"))
+            } footer: {
+                Text(tr("Откройте этот адрес в браузере на телевизоре и примите предупреждение о сертификате. "
+                        + "На странице нажмите «Смотреть» — появится код, разрешите его здесь. Вводить код в браузере "
+                        + "не нужно. Затем выберите «Браузер ТВ» в списке и нажмите «Повтор экрана».",
+                        uk: "Відкрийте цю адресу в браузері на телевізорі та прийміть попередження про сертифікат. "
+                        + "На сторінці натисніть «Дивитися» — з’явиться код, дозвольте його тут. Вводити код у браузері "
+                        + "не потрібно. Потім виберіть «Браузер ТБ» у списку й натисніть «Дублювання екрана»."))
+            }
+
             if let r = tvs.chosen {
                 Section {
-                    Button {
-                        BroadcastStarter.present(target: SendTarget(id: r.id, name: r.name, host: r.address,
-                                                                    port: r.port, model: r.model))
-                    } label: {
-                        Label(tr("Повтор экрана", uk: "Дублювання екрана"), systemImage: "rectangle.on.rectangle")
+                    #if targetEnvironment(simulator)
+                    systemBroadcastRow
+                    #else
+                    if #available(iOS 27.0, *) {
+                        if tvs.mirroring {
+                            Button(role: .destructive) { tvs.stopScreenMirror() } label: {
+                                Label(tr("Остановить повтор", uk: "Зупинити дублювання"), systemImage: "stop.fill")
+                            }
+                        } else {
+                            Button { tvs.startScreenMirror() } label: {
+                                Label(tr("Повтор экрана", uk: "Дублювання екрана"),
+                                      systemImage: "rectangle.on.rectangle")
+                            }
+                        }
+                    } else {
+                        systemBroadcastRow
                     }
+                    #endif
                     if remote.isShowing {
                         Button { remote.presented = true } label: {
                             Label(tr("Пульт показа", uk: "Пульт показу"), systemImage: "appletvremote.gen4")
@@ -63,6 +121,21 @@ struct TVsView: View {
         .background(LuchStyle.background)
         .navigationTitle(tr("Телевизоры", uk: "Телевізори"))
     }
+
+    private var systemBroadcastRow: some View {
+        HStack(spacing: 12) {
+            SystemBroadcastPicker(preferredExtension: "dev.luch.ios.broadcast")
+                .frame(width: 56, height: 56)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(tr("Повтор экрана", uk: "Дублювання екрана"))
+                    .foregroundStyle(LuchStyle.primaryText)
+                Text(tr("Нажмите круглую кнопку записи, чтобы начать трансляцию",
+                        uk: "Натисніть круглу кнопку запису, щоб почати трансляцію"))
+                    .font(.caption)
+                    .foregroundStyle(LuchStyle.secondaryText)
+            }
+        }
+    }
 }
 
 struct TVRow: View {
@@ -76,7 +149,7 @@ struct TVRow: View {
             HStack(spacing: 14) {
                 // The way it is reached (Luch, the only one this app speaks), in the icon every Luch app uses.
                 Group {
-                    if let icon = Ways.image(Way.luch.icon, size: 24) {
+                    if let icon = Ways.image(way.icon, size: 24) {
                         Image(uiImage: icon)
                     } else {
                         Image(systemName: "tv").font(.title3)
@@ -84,13 +157,13 @@ struct TVRow: View {
                 }
                 .foregroundStyle(LuchStyle.accent)
                 .frame(width: 30)
-                .accessibilityLabel(Ways.name(.luch, .app))
+                .accessibilityLabel(Ways.name(way, .app))
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text(receiver.name)
                             .foregroundStyle(LuchStyle.primaryText)
                             .lineLimit(1)
-                        ForEach(Ways.badges(.luch), id: \.self) { badge in
+                        ForEach(Ways.badges(way, can: way == .luch ? ["mirror", "audio"] : nil), id: \.self) { badge in
                             if let image = Ways.image(badge.icon, size: 12) {
                                 Image(uiImage: image)
                                     .foregroundStyle(LuchStyle.secondaryText)
@@ -98,13 +171,16 @@ struct TVRow: View {
                             }
                         }
                     }
-                    Text(Ways.line(.luch, .app))
+                    Text(Ways.line(way, can: way == .luch ? ["mirror", "audio"] : nil, .app))
                         .font(.caption)
                         .foregroundStyle(LuchStyle.secondaryText)
                         .lineLimit(2)
-                    Text(paired ? tr("Сопряжён · \(receiver.address)", uk: "Сполучено · \(receiver.address)") : receiver.address)
-                        .font(.caption2)
-                        .foregroundStyle(LuchStyle.secondaryText)
+                    if way != .browser {
+                        Text(paired ? tr("Сопряжён · \(receiver.address)", uk: "Сполучено · \(receiver.address)")
+                             : receiver.address)
+                            .font(.caption2)
+                            .foregroundStyle(LuchStyle.secondaryText)
+                    }
                 }
                 Spacer()
                 if chosen {
@@ -117,6 +193,11 @@ struct TVRow: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+
+    /// A Luch receiver is the Luch way; a browser on the TV is the browser way.
+    private var way: Way {
+        Way.of(kind: receiver.service, id: receiver.id) ?? .luch
     }
 }
 

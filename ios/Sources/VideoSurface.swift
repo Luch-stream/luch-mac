@@ -1,6 +1,7 @@
 // Слой, в который приходят уже декодированные кадры.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import AVFoundation
+import CoreImage
 import LuchProto
 import LuchReceive
 import SwiftUI
@@ -16,6 +17,13 @@ final class VideoSurfaceView: UIView, @preconcurrency VideoSink {
     private var status = ""
     private var frameSize = CGSize.zero
     var onBroken: (() -> Void)?
+
+    #if targetEnvironment(simulator)
+    // The simulator's software H.264 decoder gives buffers without an IOSurface; AVSampleBufferDisplayLayer
+    // shows those as black. Draw the decoded image in a normal view there; devices keep the display layer.
+    private let simulatorImage = UIImageView()
+    private let ciContext = CIContext(options: [.useSoftwareRenderer: true])
+    #endif
 
     // The person driving the sender from this screen (SurfaceInput.swift).
     /// The receiver's input; nil while no receiver runs.
@@ -41,9 +49,17 @@ final class VideoSurfaceView: UIView, @preconcurrency VideoSink {
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .black
+        layer.masksToBounds = true
         displayLayer.videoGravity = .resizeAspect
         displayLayer.backgroundColor = UIColor.black.cgColor
+        displayLayer.isOpaque = true
         layer.addSublayer(displayLayer)
+        #if targetEnvironment(simulator)
+        simulatorImage.contentMode = .scaleAspectFit
+        simulatorImage.backgroundColor = .clear
+        simulatorImage.isUserInteractionEnabled = false
+        addSubview(simulatorImage)
+        #endif
         isMultipleTouchEnabled = true
         setUpInput()
     }
@@ -52,13 +68,7 @@ final class VideoSurfaceView: UIView, @preconcurrency VideoSink {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let bounds = bounds
-        layerQueue.sync {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            displayLayer.frame = bounds
-            CATransaction.commit()
-        }
+        updateGeometry()
     }
 
     var enqueued: Int { layerQueue.sync { enqueuedCount } }
@@ -82,12 +92,38 @@ final class VideoSurfaceView: UIView, @preconcurrency VideoSink {
             }
             displayLayer.enqueue(sample)
         }
+        #if targetEnvironment(simulator)
+        if let imageBuffer = CMSampleBufferGetImageBuffer(sample) {
+            let ci = CIImage(cvPixelBuffer: imageBuffer)
+            if let cg = ciContext.createCGImage(ci, from: ci.extent) {
+                let image = UIImage(cgImage: cg)
+                DispatchQueue.main.async { [weak self] in
+                    self?.simulatorImage.image = image
+                }
+            }
+        }
+        #endif
         // Never call back into the app while the layer queue is held: the handler hops to main.
         if broke { onBroken?() }
     }
 
     func flush() {
         layerQueue.sync { displayLayer.flush() }
+    }
+
+    /// The layer (and on the simulator its image view) fills the view; the picture is fitted by its gravity. The
+    /// sender sends it the way it stands: nothing is turned here.
+    private func updateGeometry() {
+        let bounds = bounds
+        layerQueue.sync {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            displayLayer.frame = bounds
+            CATransaction.commit()
+        }
+        #if targetEnvironment(simulator)
+        simulatorImage.frame = bounds
+        #endif
     }
 }
 

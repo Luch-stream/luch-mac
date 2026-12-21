@@ -6,15 +6,16 @@
 //
 
 import Foundation
+import LuchProto
 
 enum LocalAddress {
 
-    /// The first usable IPv4 interface: link-local addresses are skipped, private ranges win.
+    /// The IPv4 address to show: a LAN address wins; cellular is only the fallback when there is no LAN one.
     static func preferred() -> String? {
         var head: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&head) == 0, let first = head else { return nil }
         defer { freeifaddrs(head) }
-        var found: String?
+        var interfaces: [(name: String, address: String)] = []
         var cur: UnsafeMutablePointer<ifaddrs>? = first
         while let pointer = cur {
             let flags = Int32(pointer.pointee.ifa_flags)
@@ -26,14 +27,13 @@ enum LocalAddress {
                     addr, socklen_t(addr.pointee.sa_len), &host, socklen_t(host.count), nil, 0,
                     NI_NUMERICHOST) == 0
                 {
-                    let text = String(cString: host)
-                    if text.hasPrefix("169.254.") { cur = pointer.pointee.ifa_next; continue }
-                    found = text
-                    if text.hasPrefix("192.168.") || text.hasPrefix("10.") { break }
+                    interfaces.append((
+                        name: String(cString: pointer.pointee.ifa_name),
+                        address: String(cString: host)))
                 }
             }
             cur = pointer.pointee.ifa_next
         }
-        return found
+        return LocalInterface.preferredIPv4(interfaces)
     }
 }

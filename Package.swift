@@ -44,6 +44,8 @@ let package = Package(
         .library(name: "LuchNet", targets: ["LuchNet"]),
         .library(name: "LuchCast", targets: ["LuchCast"]),
         .library(name: "LuchGallery", targets: ["LuchGallery"]),
+        // The phone's browser receiver: a TV's browser opens Luch's page and watches this screen.
+        .library(name: "LuchWeb", targets: ["LuchWeb"]),
         // The iOS broadcast extension's conversation with the TV: TLS and pairing, Allow on the TV, sealed media.
         .library(name: "LuchScreenSend", targets: ["LuchScreenSend"]),
         .library(name: "LuchAudio", targets: ["LuchAudio"]),

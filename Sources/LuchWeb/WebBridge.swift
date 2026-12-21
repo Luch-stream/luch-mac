@@ -46,7 +46,8 @@ final class WebBridge {
         return ["t": "welcome", "v": Int(Proto.version), "name": hello["name"] as? String ?? "Web",
                 "model": hello["model"] as? String ?? "", "modes": ["mirror", "audio"], "decoders": ["video/avc"],
                 "bench": ["prefer": "video/avc"],
-                "hw": ["audio": ["audio/opus"],
+                // The page plays both; PCM lets the iPhone's broadcast extension, which sends raw PCM, be heard.
+                "hw": ["audio": ["audio/opus", "audio/pcm"],
                        "display": ["current": "\(w)x\(h)@60", "refresh": 60],
                        "video": ["video/avc": ["max": big ? "3840x2160" : "1920x1080", "1080p60": true, "2160p60": big,
                                                "low_latency": true]]]]

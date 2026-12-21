@@ -62,7 +62,7 @@ enum AudioPreference: String, CaseIterable, Identifiable {
     var codecs: [String] {
         switch self {
         case .auto: return DeviceCapabilities.audio
-        case .pcm: return ["audio/pcm"]
+        case .pcm: return ["audio/pcm"] + DeviceCapabilities.audio.filter { $0 != "audio/pcm" }
         }
     }
 }
@@ -71,6 +71,7 @@ enum AudioPreference: String, CaseIterable, Identifiable {
 enum CodecSettings {
     private static let videoKey = "codec.video"
     private static let audioKey = "codec.audio"
+    private static let divisorKey = "broadcast.divisor"
 
     static var video: VideoPreference {
         get { VideoPreference(rawValue: UserDefaults.standard.string(forKey: videoKey) ?? "") ?? .auto }
@@ -80,5 +81,25 @@ enum CodecSettings {
     static var audio: AudioPreference {
         get { AudioPreference(rawValue: UserDefaults.standard.string(forKey: audioKey) ?? "") ?? .auto }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: audioKey) }
+    }
+
+    /// The broadcast extension's frame rate (FramePacer): 0 auto (60, then 30 or 15 while its memory is near the cap), or 1/2/4: 60, 30, 15.
+    static var streamDivisor: Int {
+        get {
+            guard UserDefaults.standard.object(forKey: divisorKey) != nil else { return 0 }
+            let value = UserDefaults.standard.integer(forKey: divisorKey)
+            if value == 0 { return 0 }
+            return value == 4 ? 4 : (value == 2 ? 2 : 1)
+        }
+        set {
+            let value: Int
+            switch newValue {
+            case 0: value = 0
+            case 4: value = 4
+            case 2: value = 2
+            default: value = 1
+            }
+            UserDefaults.standard.set(value, forKey: divisorKey)
+        }
     }
 }
