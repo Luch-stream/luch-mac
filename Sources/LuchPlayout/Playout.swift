@@ -40,7 +40,6 @@ import os
 public final class Playout: @unchecked Sendable {
     public struct Config: Sendable {
         public var rate = 48_000
-        public var frameMs = 5
         public var channels = 2
         /// The quantile of lateness the ring is to cover.
         public var quantile = 0.95
@@ -278,7 +277,7 @@ public final class Playout: @unchecked Sendable {
         jitter = JitterWindow(seconds: config.windowSeconds, quantile: config.quantile, slotSeconds: config.slotSeconds,
                               slots: config.slots)
         resampler = Resampler(channels: config.channels)
-        frameFrames = config.rate * config.frameMs / 1000
+        frameFrames = config.rate / 200
         frame = [Float](repeating: 0, count: 5760 * config.channels)
         spare = [Float](repeating: 0, count: 5760 * config.channels)
         resampled.reserveCapacity(8192 * config.channels)

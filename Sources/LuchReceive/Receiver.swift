@@ -38,9 +38,6 @@ public final class Receiver: @unchecked Sendable {
     /// The audio codec the current sender chose; nil when it sends no sound.
     /// Written by the control server when a sender starts; read by the app to pick a decoder.
     public fileprivate(set) var audioCodec: String?
-    /// The rate and frame length of the sender's PCM; Opus always decodes at 48 kHz in 5 ms frames.
-    public fileprivate(set) var audioRate = 48_000
-    public fileprivate(set) var audioFrameMs = 5.0
     /// The codec the person chose in settings; nil keeps the hardware order.
     private let videoPreference: String?
 
@@ -571,11 +568,8 @@ final class ControlServer: @unchecked Sendable {
             let video = message["video"] as? [String: Any] ?? [:]
             let codecText = video["codec"] as? String ?? "video/avc"
             // If the codec is not one this device has, say so instead of showing a frozen picture.
-            let audio = message["audio"] as? [String: Any]
-            let audioCodec = audio?["codec"] as? String
+            let audioCodec = (message["audio"] as? [String: Any])?["codec"] as? String
             owner?.audioCodec = audioCodec
-            owner?.audioRate = audio?["rate"] as? Int ?? 48_000
-            owner?.audioFrameMs = audio?["frame_ms"] as? Double ?? 5
             if let refused = refuseCodec(video: codecText, audio: audioCodec) {
                 control.send([
                     "t": "error", "code": "codec", "detail": refused, "for": "start",
@@ -672,12 +666,6 @@ final class ControlServer: @unchecked Sendable {
             // What the sender makes and shows now: the judge of a missing picture reads it (PROTOCOL.md 4).
             if let session = state.withLock({ current === control ? self.session : nil }) {
                 session.senderStats(message)
-            }
-        case "display":
-            // The sender showing its own screen: how its picture stands (PROTOCOL.md 4, Turning).
-            if let rotation = (message["rotation"] as? NSNumber)?.intValue,
-               let session = state.withLock({ current === control ? self.session : nil }) {
-                session.setRotation(rotation)
             }
         case "pong", "error", "now_playing":
             break  // nothing to do with them here

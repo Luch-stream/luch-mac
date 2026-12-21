@@ -17,7 +17,7 @@ public enum LocalInterface {
             if name.hasPrefix("utun") || name.hasPrefix("awdl") || name.hasPrefix("llw") { continue }
             let address = interface.address
             if address.hasPrefix("127.") || address.hasPrefix("169.254.") { continue }
-            let isPrivate = address.hasPrefix("10.") || address.hasPrefix("192.168.")
+            let isPrivate = isPrivateIPv4(address)
             if name.hasPrefix("pdp_ip") {
                 if isPrivate {
                     if cellularPrivate == nil { cellularPrivate = address }
@@ -31,5 +31,12 @@ public enum LocalInterface {
             }
         }
         return lanPrivate ?? lanFallback ?? cellularPrivate ?? cellularFallback
+    }
+
+    /// RFC 1918: 10/8, 172.16/12, 192.168/16.
+    static func isPrivateIPv4(_ address: String) -> Bool {
+        let parts = address.split(separator: ".").compactMap { Int($0) }
+        guard parts.count == 4 else { return false }
+        return parts[0] == 10 || (parts[0] == 172 && (16...31).contains(parts[1])) || (parts[0] == 192 && parts[1] == 168)
     }
 }

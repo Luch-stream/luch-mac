@@ -73,8 +73,6 @@ targets:
         # the background (BackgroundKeeper.swift).
         UIBackgroundModes:
           - audio
-          # iOS 27 ScreenCaptureKit: the mirror keeps capturing the display while Luch is not frontmost.
-          - screen-capture
         NSBonjourServices:
           - _luch._tcp
           - _luchsrc._tcp
@@ -96,19 +94,19 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: dev.luch.ios
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "1,2"
-        CODE_SIGN_STYLE: Automatic
-        MARKETING_VERSION: "0.6.0"
-        CURRENT_PROJECT_VERSION: "13"
+        # Signing comes from Local.xcconfig (CODE_SIGN_STYLE, DEVELOPMENT_TEAM, the profiles): nothing set here may
+        # override it. The versions are in Luch.xcconfig.
+        PROVISIONING_PROFILE_SPECIFIER: $(PROVISIONING_PROFILE_SPECIFIER_APP)
 
     configFiles:
-      Debug: Local.xcconfig
-      Release: Local.xcconfig
+      Debug: Luch.xcconfig
+      Release: Luch.xcconfig
   LuchBroadcast:
     type: app-extension
     platform: iOS
     configFiles:
-      Debug: Local.xcconfig
-      Release: Local.xcconfig
+      Debug: Luch.xcconfig
+      Release: Luch.xcconfig
     sources: [Sources/SendCore, Sources/Broadcast]
     dependencies:
       - framework: Frameworks/opus.xcframework
@@ -123,9 +121,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.luch.ios.broadcast
-        CODE_SIGN_STYLE: Automatic
-        MARKETING_VERSION: "0.6.0"
-        CURRENT_PROJECT_VERSION: "13"
+        PROVISIONING_PROFILE_SPECIFIER: $(PROVISIONING_PROFILE_SPECIFIER_EXT)
         INFOPLIST_FILE: Broadcast/Info.plist
         SWIFT_VERSION: "6.0"
         IPHONEOS_DEPLOYMENT_TARGET: "18.0"

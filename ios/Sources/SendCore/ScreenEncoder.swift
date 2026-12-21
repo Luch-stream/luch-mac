@@ -100,6 +100,12 @@ final class ScreenEncoder: @unchecked Sendable {
         if status != noErr { onEncodeError?(status) }
     }
 
+    /// The rate frames now come at (the extension's auto divisor stepped): the rate control follows.
+    func setFrameRate(_ fps: Int) {
+        guard let session else { return }
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: fps as CFNumber)
+    }
+
     func invalidate() {
         if let session { VTCompressionSessionInvalidate(session) }
         session = nil

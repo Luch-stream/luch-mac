@@ -109,7 +109,6 @@ final class WebBrowsers {
         let found = server.receivers
         let before = receivers.map(\.id)
         if before != found.map(\.id) { receivers = found }
-        BackgroundKeeper.shared.browser(!receivers.isEmpty)
     }
 
     /// The person's answer to the code card.

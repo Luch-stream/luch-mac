@@ -1,36 +1,24 @@
-// ReplayKit hands audio as CMSampleBuffers of float samples; the wire wants 48 kHz stereo Int16 in
-// 5 ms frames, which is what the receivers without an Opus decoder can play.
+// ReplayKit (and ScreenCaptureKit) hand audio as CMSampleBuffers in whatever format the system has; the wire wants
+// 48 kHz stereo in 5 ms frames (PROTOCOL.md 4, Audio). This reads the samples out; LuchScreenSend's AudioFramer
+// resamples and frames them, its clock started again after a gap.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import CoreMedia
 import Foundation
 import LuchProto
+import LuchScreenSend
 
+/// One caller's thread only (the audio queue).
 final class PcmFramer {
-    /// (payload, pts in microseconds)
-    var onFrame: (([UInt8], UInt32) -> Void)?
-    /// 48 kHz Float frames for the Opus encoder (only when resampling for the Opus fallback).
-    var onFloatFrame: (([Float], UInt32) -> Void)?
-
-    private let sampleRate: Int
-    private let frameMs: Int
-    private let resampleEnabled: Bool
-    private let channels = 2
-    private var pending: [Float] = []
-    private var inputRate: Double = 0
-    private let resampleHalfWindow = 8
-    private var resampleInput: [Float] = []
-    private var resamplePosition: Double = 0
-    private var nextPTSUS: UInt32?
-
-    private var frameSamples: Int { sampleRate * frameMs / 1000 }
-
-    init(sampleRate: Int = 48_000, frameMs: Int = 5, resample: Bool = false) {
-        self.sampleRate = sampleRate
-        self.frameMs = frameMs
-        resampleEnabled = resample
+    /// (960-byte PCM frame, the same samples as floats for Opus, pts in microseconds)
+    var onFrame: (([UInt8], [Float], UInt32) -> Void)? {
+        get { framer.onFrame }
+        set { framer.onFrame = newValue }
     }
 
-    func push(_ sampleBuffer: CMSampleBuffer) {
+    private let framer = AudioFramer()
+
+    /// `clock`: the capture's seconds to the session's microseconds (the same clock as the picture's).
+    func push(_ sampleBuffer: CMSampleBuffer, clock: (Double) -> Int64) {
         guard let format = CMSampleBufferGetFormatDescription(sampleBuffer),
             let asbdPointer = CMAudioFormatDescriptionGetStreamBasicDescription(format)
         else { return }
@@ -40,56 +28,15 @@ final class PcmFramer {
         guard rate > 0, inputChannels == 1 || inputChannels == 2 else { return }
         let frames = CMSampleBufferGetNumSamples(sampleBuffer)
         guard frames > 0 else { return }
-
         let seconds = CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds
-        let ptsUS: UInt32 = seconds.isFinite && seconds > 0
-            ? UInt32(min(Double(UInt32.max), seconds * 1_000_000)) : 0
-
+        guard seconds.isFinite, seconds > 0 else { return }
         // The AudioBufferList route fails on some ReplayKit audio buffers (their format has no channel layout);
-        // the sample's own block buffer still holds the PCM. Fall back to the AudioBufferList if the raw buffer
-        // cannot be read.
-        if let samples = Self.rawSamples(sampleBuffer, asbd: asbd, frames: frames, channels: inputChannels) {
-            process(samples, inputChannels: inputChannels, rate: rate, ptsUS: ptsUS)
-            return
-        }
-        guard let samples = Self.bufferListSamples(sampleBuffer, asbd: asbd, frames: frames,
-                                                    channels: inputChannels) else { return }
-        process(samples, inputChannels: inputChannels, rate: rate, ptsUS: ptsUS)
-    }
-
-    private func process(_ input: [Float], inputChannels: Int, rate: Double, ptsUS: UInt32) {
-        var samples = input
-        if inputChannels == 1 {
-            samples = samples.flatMap { [$0, $0] }
-        }
-        if resampleEnabled {
-            if inputRate != rate {
-                inputRate = rate
-                resampleInput.removeAll()
-                resamplePosition = Double(resampleHalfWindow)
-                pending.removeAll()
-                nextPTSUS = nil
-            }
-            if rate != Double(sampleRate) {
-                samples = resample(samples, from: rate)
-            }
-        }
-        if nextPTSUS == nil { nextPTSUS = ptsUS }
-        pending.append(contentsOf: samples)
-        let length = frameSamples * channels
-        while pending.count >= length {
-            let chunk = Array(pending.prefix(length))
-            pending.removeFirst(length)
-            var data = Data(capacity: length * 2)
-            for sample in chunk {
-                var value = Int16(max(-1, min(1, sample)) * 32767).littleEndian
-                withUnsafeBytes(of: &value) { data.append(contentsOf: $0) }
-            }
-            let outPTS = nextPTSUS ?? ptsUS
-            onFloatFrame?(chunk, outPTS)
-            onFrame?([UInt8](data), outPTS)
-            nextPTSUS = outPTS &+ UInt32(frameMs * 1000)
-        }
+        // the sample's own block buffer still holds the PCM.
+        guard var samples = Self.rawSamples(sampleBuffer, asbd: asbd, frames: frames, channels: inputChannels)
+            ?? Self.bufferListSamples(sampleBuffer, asbd: asbd, frames: frames, channels: inputChannels)
+        else { return }
+        if inputChannels == 1 { samples = samples.flatMap { [$0, $0] } }
+        framer.push(samples, rate: rate, ptsUS: clock(seconds))
     }
 
     /// Reads the sample's PCM straight from its CMBlockBuffer. Handles interleaved and non-interleaved LPCM.
@@ -147,46 +94,8 @@ final class PcmFramer {
                     samples.append(value(at: offset))
                 }
             }
-        return samples
-    }
-    }
-
-    private func resample(_ input: [Float], from rate: Double) -> [Float] {
-        let ratio = rate / Double(sampleRate)
-        resampleInput.append(contentsOf: input)
-        let inputFrames = resampleInput.count / channels
-        var output: [Float] = []
-        let half = resampleHalfWindow
-        while true {
-            let center = Int(resamplePosition)
-            guard center + half < inputFrames else { break }
-            let fraction = resamplePosition - Double(center)
-            for channel in 0..<channels {
-                var sum: Float = 0
-                var weightSum: Float = 0
-                for k in -half...half {
-                    let x = fraction - Double(k)
-                    if abs(x) >= Double(half) { continue }
-                    let w = Float(Self.sinc(x) * Self.sinc(x / Double(half)))
-                    sum += resampleInput[(center + k) * channels + channel] * w
-                    weightSum += w
-                }
-                output.append(weightSum > 0 ? sum / weightSum : 0)
-            }
-            resamplePosition += ratio
+            return samples
         }
-        let keepFrom = max(0, Int(resamplePosition) - half)
-        if keepFrom > 0 {
-            resampleInput.removeFirst(keepFrom * channels)
-            resamplePosition -= Double(keepFrom)
-        }
-        return output
-    }
-
-    private static func sinc(_ x: Double) -> Double {
-        if abs(x) < 1e-12 { return 1 }
-        let p = Double.pi * x
-        return sin(p) / p
     }
 
     /// The older route: ReplayKit's AudioBufferList. Kept for sample buffers whose raw block cannot be read.

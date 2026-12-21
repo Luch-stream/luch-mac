@@ -16,17 +16,15 @@ class PlayoutSink: AudioSink, @unchecked Sendable {
     private var observer: NSObjectProtocol?
     private let lock = NSLock()
     private var running = true
-    private let rate: Int
 
-    init(input: AudioInput, opus: Bool, rate: Int = 48_000, frameMs: Double = 5) {
+    init(input: AudioInput, opus: Bool) {
         self.input = input
-        self.rate = rate
         var config = Playout.Config()
-        config.rate = rate
-        config.frameMs = Int(frameMs.rounded())
-        // The phone sends 1024-frame buffers in bursts and the Wi-Fi to the simulator has 40-90 ms tails; the
-        // default 30 ms network cap left the ring dry. Cover it (the sound can be up to ~100 ms behind the picture).
+        #if targetEnvironment(simulator)
+        // The simulator's Wi-Fi has 40-90 ms tails and the phone's sound comes in bursts: the 30 ms network cap
+        // left the ring dry there. A device keeps the default.
         config.maxWaitSeconds = 0.1
+        #endif
         if opus {
             let codec = OpusCodec()
             self.opus = codec
@@ -54,14 +52,17 @@ class PlayoutSink: AudioSink, @unchecked Sendable {
         // Without a session the engine has no proper output route, and the sound arrives as clicks.
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
-        // The simulator's 5 ms buffer at 44.1/48 kHz starved the source callback; 96 kHz output worked. Give the
-        // output a real buffer instead of relying on the host's minimum.
+        #if targetEnvironment(simulator)
+        // The simulator's 5 ms buffer starved the source callback; a device keeps 5 ms.
         try? session.setPreferredIOBufferDuration(0.02)
+        #else
+        try? session.setPreferredIOBufferDuration(0.005)
+        #endif
         try? session.setActive(true)
-        guard let format = AVAudioFormat(standardFormatWithSampleRate: Double(rate), channels: 2) else { return }
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2) else { return }
         let engine = AVAudioEngine()
         let playout = self.playout
-        let source = AVAudioSourceNode(format: format) { [weak self] _, _, frameCount, list -> OSStatus in
+        let source = AVAudioSourceNode(format: format) { _, _, frameCount, list -> OSStatus in
             let buffers = UnsafeMutableAudioBufferListPointer(list)
             guard let left = buffers.first?.mData?.assumingMemoryBound(to: Float.self) else { return noErr }
             let right = buffers.count > 1 ? buffers[1].mData?.assumingMemoryBound(to: Float.self) : nil
@@ -85,10 +86,11 @@ class PlayoutSink: AudioSink, @unchecked Sendable {
         do {
             try engine.start()
         } catch {
+            NSLog("Luch sound: engine failed: %@", error.localizedDescription)
             return
         }
         let session = AVAudioSession.sharedInstance()
-        playout.deviceFrames = max(64, Int((session.ioBufferDuration * Double(rate)).rounded()))
+        playout.deviceFrames = max(64, Int((session.ioBufferDuration * 48_000).rounded()))
         playout.outputLatency = session.outputLatency + session.ioBufferDuration
     }
 
@@ -114,8 +116,8 @@ class PlayoutSink: AudioSink, @unchecked Sendable {
 
     private func handle(_ frame: AudioFrame) {
         if frame.isConfig {
-            // A new OpusCodec is already attached to this Playout; restarting here cleared jitter/waiting
-            // and made every following Opus packet look late, so the sound never started.
+            // The OpusHead comes again with every IDR; the decoder takes it once (a repeat changes nothing). The
+            // playout is not restarted for it: that cleared its timing and every following packet looked late.
             if let opus { _ = opus.configure(head: frame.bytes) }
             return
         }

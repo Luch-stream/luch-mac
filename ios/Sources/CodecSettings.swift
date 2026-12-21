@@ -83,7 +83,7 @@ enum CodecSettings {
         set { UserDefaults.standard.set(newValue.rawValue, forKey: audioKey) }
     }
 
-    /// 0 = auto (display rate, then /2 or /4 under memory footprint pressure), or 1/2/4 = fixed divisor.
+    /// The broadcast extension's frame rate (FramePacer): 0 auto (60, then 30 or 15 while its memory is near the cap), or 1/2/4: 60, 30, 15.
     static var streamDivisor: Int {
         get {
             guard UserDefaults.standard.object(forKey: divisorKey) != nil else { return 0 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import LuchProto
+@testable import LuchProto
 import XCTest
 
 final class LocalInterfaceTests: XCTestCase {
@@ -56,5 +56,16 @@ final class LocalInterfaceTests: XCTestCase {
             (name: "en0", address: "169.254.1.1"),
         ]
         XCTAssertNil(LocalInterface.preferredIPv4(interfaces))
+    }
+
+    func testOneSevenTwoSixteenIsPrivate() {
+        let interfaces = [
+            (name: "en1", address: "203.0.113.7"),
+            (name: "en0", address: "172.20.1.10"),
+        ]
+        XCTAssertEqual(LocalInterface.preferredIPv4(interfaces), "172.20.1.10")
+        XCTAssertTrue(LocalInterface.isPrivateIPv4("172.31.255.1"))
+        XCTAssertFalse(LocalInterface.isPrivateIPv4("172.32.0.1"))
+        XCTAssertFalse(LocalInterface.isPrivateIPv4("172.15.0.1"))
     }
 }

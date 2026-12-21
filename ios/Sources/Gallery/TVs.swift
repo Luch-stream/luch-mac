@@ -168,6 +168,15 @@ final class TVs {
         // The broadcast extension mirrors to the chosen TV, also the one remembered from the last launch (only
         // choosing it again set this before, so a broadcast after a restart found no TV).
         configServer.target = chosen.map { BroadcastLink.Target($0, divisor: CodecSettings.streamDivisor) }
+        keepBrowserAwake()
+    }
+
+    /// The silent audio that keeps this app (and the page's server) running in the background, only while a browser
+    /// that is a receiver now is the chosen one: the broadcast goes to it through this app. App Review may question
+    /// a silent audio session; it is never on otherwise.
+    private func keepBrowserAwake() {
+        let id = chosenID ?? ""
+        BackgroundKeeper.shared.browser(id.hasPrefix("web-") && web.receivers.contains { $0.id == id })
     }
 
     /// Settings → stream divisor: the next extension connection gets the new value in its target.
@@ -188,6 +197,7 @@ final class TVs {
         if !r.id.hasPrefix("web-") { UserDefaults.standard.set(r.id, forKey: "gallery.tv") }
         // The broadcast extension mirrors to the same TV.
         configServer.target = BroadcastLink.Target(r, divisor: CodecSettings.streamDivisor)
+        keepBrowserAwake()
         let old = session
         session = nil
         Task { await old?.close() }

@@ -9,12 +9,6 @@ public protocol VideoSink: AnyObject {
     func enqueue(_ sample: CMSampleBuffer)
     /// The picture is broken: flush and wait for a keyframe.
     func flush()
-    /// The source picture's display rotation, clockwise in degrees (0, 90, 180, 270).
-    func setRotation(_ degrees: Int)
-}
-
-public extension VideoSink {
-    func setRotation(_ degrees: Int) {}
 }
 
 /// Its reader thread and the control server both hold it; the socket and the decoder are the only
@@ -93,7 +87,6 @@ public final class VideoSession: @unchecked Sendable {
     private var statsSince = false
     /// The sender's latest `sender_stats` (its fps and capture as it sent them), for the log's line.
     private var latestStats: (fps: Any?, capture: Any?)?
-    private var lastRotation = 0
 
     public init(
         width: Int, height: Int, fps: Int, codec: AnnexB.Codec, sink: VideoSink, seal: MediaSeal? = nil,
@@ -218,15 +211,6 @@ public final class VideoSession: @unchecked Sendable {
             statsSince = true
         }
         noPicture.senderStats(fps: fps?.doubleValue, capture: message["capture"] as? String)
-    }
-
-    /// The sender's screen rotation from its natural orientation; the picture is turned back for display.
-    public func setRotation(_ degrees: Int) {
-        let natural = ((degrees % 360) + 360) % 360
-        let render = (360 - natural) % 360
-        guard render != lastRotation else { return }
-        lastRotation = render
-        sink.setRotation(render)
     }
 
     /// Whether sound or a `sender_stats` came since the last look: the sender is there though no picture comes.

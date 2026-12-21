@@ -1,5 +1,4 @@
 import LuchPlayout
-import Foundation
 
 // Opus for the playout (LuchPlayout): decodes into stereo, drops the head's pre-skip once, and keeps the decoder in
 // step over a packet that never came (the playout makes up its sound). The iOS app compiles this same file (ios/project.yml), with libopus from its

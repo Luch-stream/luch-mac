@@ -11,20 +11,8 @@ import UIKit
 /// keeps a stable sink instead of a view that may already be gone.
 final class VideoRelay: VideoSink {
     weak var view: VideoSurfaceView?
-    var rotation = 0
     func enqueue(_ sample: CMSampleBuffer) { view?.enqueue(sample) }
     func flush() { view?.flush() }
-    func setRotation(_ degrees: Int) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.rotation = degrees
-            self.view?.setRotation(degrees)
-        }
-    }
-    func resetRotation() {
-        rotation = 0
-        view?.setRotation(0)
-    }
 }
 
 /// Owns the receiver and exposes only what the interface needs. Networking threads never touch the
@@ -134,10 +122,9 @@ final class Viewer {
         gamepads = pads
         receiver.makeAudio = { [weak self] input in
             // The sender names the audio codec in its start message; Opus needs the decoder path.
-            let isOpus = receiver.audioCodec?.contains("opus") == true
-            let sink: AudioSink = isOpus
-                ? OpusSink(input: input)
-                : PcmSink(input: input, rate: receiver.audioRate, frameMs: receiver.audioFrameMs)
+            let sink: AudioSink =
+                receiver.audioCodec?.contains("opus") == true
+                ? OpusSink(input: input) : PcmSink(input: input)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { self?.audio = sink }
             }
@@ -177,7 +164,6 @@ final class Viewer {
     func attach(_ view: VideoSurfaceView) {
         surface = view
         relay.view = view
-        view.setRotation(relay.rotation)
         view.input = receiver?.input
         view.controlEnabled = controlOn
         view.onBroken = { [weak self] in
@@ -331,7 +317,6 @@ final class Viewer {
             sessionActive = true
             senderName = Self.displayName(for: sender)
             resetStats()
-            relay.resetRotation()
             UIApplication.shared.isIdleTimerDisabled = true
             phase = .streaming
         } else {
@@ -340,13 +325,10 @@ final class Viewer {
             relay.flush()
             relay.view = nil
             surface = nil
-            relay.resetRotation()
             UIApplication.shared.isIdleTimerDisabled = false
             guard wasStreaming else { return }
             resetStats()
-            // A finished sender must not leave the receiver stuck on an ended screen: the listener is still
-            // running, so go straight back to discovery and accept the next broadcast automatically.
-            phase = .waiting
+            phase = .ended
         }
     }
 
