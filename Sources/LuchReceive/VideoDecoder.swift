@@ -68,12 +68,12 @@ public final class VideoDecoder {
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         ]
         #if targetEnvironment(simulator)
-        // The simulator has no hardware decoder; software H.264 decoding still works.
-        let specification: [String: Any] = [:]
+            // The simulator has no hardware decoder; software H.264 decoding still works.
+            let specification: [String: Any] = [:]
         #else
-        let specification: [String: Any] = [
-            kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder as String: true
-        ]
+            let specification: [String: Any] = [
+                kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder as String: true
+            ]
         #endif
         var created: VTDecompressionSession?
         let status = VTDecompressionSessionCreate(
