@@ -411,6 +411,8 @@ final class PlainTV: @unchecked Sendable {
     var afterReady: [[String: Any]] = []
     /// The TV goes away after ready (switched off, out of the network): the connection is closed with no word.
     var closeAfterReady = false
+    /// The welcome's `hw.audio`.
+    var hwAudio = ["audio/pcm"]
 
     private let fd: Int32
     private let lock = NSLock()
@@ -467,7 +469,7 @@ final class PlainTV: @unchecked Sendable {
             switch t {
             case "hello":
                 link.send(["t": "welcome", "v": 0, "id": "tv-1", "name": "Living room TV", "tls_port": 0,
-                           "decoders": ["video/avc", "audio/pcm"], "hw": ["audio": ["audio/pcm"]],
+                           "decoders": ["video/avc", "audio/pcm"], "hw": ["audio": hwAudio],
                            "modes": ["mirror"]])
             case "start":
                 if refused < refuseStarts {

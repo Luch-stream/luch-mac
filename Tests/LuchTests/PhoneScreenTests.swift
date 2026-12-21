@@ -220,4 +220,63 @@ final class PhoneScreenTests: XCTestCase {
         XCTAssertEqual(tv.media.receive()?.first, MediaKind.video.rawValue, "no head before a P frame")
         try runBlocking { await s.stop() }
     }
+
+    /// Opus: the OpusHead is the first thing on the sound's port, before any sound frame, after `ready` and again on
+    /// the new ports of a later start (PROTOCOL.md 4, Audio): a receiver never gets Opus it has no head for.
+    func testNoOpusFrameGoesBeforeTheOpusHead() throws {
+        let dir = try tempDir()
+        let mine = try SenderCertificate.load(dir: dir)
+        let connector = Connector(dir: dir, certificate: { mine })
+        let tv = PlainTV()
+        tv.hwAudio = ["audio/opus", "audio/pcm"]
+        let r = Receiver(id: "tv-1", name: "Living room TV", model: "Acme Box", address: "127.0.0.1",
+                         interfaceName: "lo0", interfaceIndex: 0, port: tv.port, service: "tv", tlsPort: 0)
+        let setup = ScreenSendSetup(receiver: r, id: "phone-1", name: "iPhone", app: "luch-ios/test",
+                                    width: 1178, height: 2556, fps: 60, audioCodecs: ["audio/opus", "audio/pcm"])
+        var timing = ScreenSender.Timing()
+        timing.allowRetry = 0.1
+        let s = ScreenSender(setup, connector: connector, timing: timing) { _ in "video/avc" }
+        let head = Proto.opusHead(preSkip: 312)
+        let chosen = Box<String?>(nil)
+        // As the app does: the encoder (and its head) made when the format is known.
+        s.onAudioCodec = { [weak s] codec in
+            chosen.value = codec
+            s?.setAudioHead(head)
+        }
+        let states = StateLog()
+        s.onState = { states.add($0) }
+        let resized = expectation(description: "resized")
+        s.onResized = { _, _ in resized.fulfill() }
+        s.start()
+        _ = states.wait { if case .streaming = $0 { return true } else { return false } }
+        XCTAssertEqual(chosen.value, "audio/opus")
+
+        let opus: [UInt8] = [0xfc, 1, 2, 3]
+        func expectHeadThenFrame(_ what: String) {
+            let a = tv.media.receive()
+            XCTAssertEqual(a?.first, MediaKind.audio.rawValue, what)
+            XCTAssertTrue(a.map { PacketFlags(rawValue: $0[1]).contains(.config) } ?? false, "\(what): the head first")
+            XCTAssertEqual(a.map { Array($0.dropFirst(Proto.headerSize)) }, head, what)
+            let b = tv.media.receive()
+            XCTAssertFalse(b.map { PacketFlags(rawValue: $0[1]).contains(.config) } ?? true, what)
+            XCTAssertEqual(b.map { Array($0.dropFirst(Proto.headerSize)) }, opus, what)
+        }
+        // The first sound before any picture: the head goes before it.
+        s.sendAudio(opus, ptsUS: 1000)
+        expectHeadThenFrame("after ready")
+        s.sendAudio(opus, ptsUS: 6000)
+        let next = tv.media.receive()
+        XCTAssertFalse(next.map { PacketFlags(rawValue: $0[1]).contains(.config) } ?? true, "the head once")
+        // The IDR still brings it again.
+        s.sendVideo([0, 0, 0, 1, 0x65, 9], ptsUS: 7000, keyframe: true)
+        XCTAssertEqual(tv.media.receive().map { Array($0.dropFirst(Proto.headerSize)) }, head, "again with the IDR")
+        XCTAssertEqual(tv.media.receive()?.first, MediaKind.video.rawValue)
+
+        // A turn: new ports; their first sound frame again after a head.
+        XCTAssertTrue(s.resize(width: 2556, height: 1178))
+        wait(for: [resized], timeout: 5)
+        s.sendAudio(opus, ptsUS: 20_000)
+        expectHeadThenFrame("after the later start")
+        try runBlocking { await s.stop() }
+    }
 }

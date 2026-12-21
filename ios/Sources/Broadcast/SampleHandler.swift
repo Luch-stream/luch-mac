@@ -134,7 +134,7 @@ final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable {
         sender.onAudioCodec = { [weak self, weak sender] codec in
             guard let self else { return }
             let encoder = codec == "audio/opus" ? OpusEncoder() : nil
-            // The OpusHead goes before every IDR (the first one too), on the sender's own.
+            // The OpusHead goes before the first sound frame and again before every IDR, on the sender's own.
             sender?.setAudioHead(encoder?.head)
             self.lock.withLock {
                 self.audioCodec = encoder == nil && codec == "audio/opus" ? nil : codec

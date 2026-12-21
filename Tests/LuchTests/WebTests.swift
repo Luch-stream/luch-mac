@@ -309,6 +309,23 @@ final class WebTests: XCTestCase {
         XCTAssertEqual(body[4] & 0x1f, 7, "an SPS first")
     }
 
+    /// The sound formats in the welcome are those the page said it plays (its hello's `audio`, luchd's web_welcome):
+    /// a browser without WebCodecs' AudioDecoder but with an AudioWorklet gets PCM, not Opus it cannot decode.
+    func testTheWelcomeOffersTheSoundTheBrowserPlays() {
+        func plays(_ hello: [String: Any]) -> [String]? {
+            (WebBridge.welcome(hello)["hw"] as? [String: Any])?["audio"] as? [String]
+        }
+        XCTAssertEqual(plays(["audio": ["audio/opus", "audio/pcm"]]), ["audio/opus", "audio/pcm"])
+        XCTAssertEqual(plays(["audio": ["audio/pcm"]]), ["audio/pcm"], "no AudioDecoder: PCM only")
+        XCTAssertEqual(plays(["audio": [String]()]), [], "no AudioWorklet: no sound")
+        XCTAssertEqual(plays(["audio": ["audio/flac", "audio/pcm"]]), ["audio/pcm"], "only what the page plays")
+        XCTAssertEqual(plays([:]), ["audio/opus"], "a page without the list plays Opus")
+        // What the Mac's Engine then sends: Auto takes the browser's best.
+        XCTAssertEqual(SoundFormat.auto.pick(plays(["audio": ["audio/pcm"]]) ?? []), "audio/pcm")
+        XCTAssertEqual(SoundFormat.auto.pick(plays(["audio": ["audio/opus", "audio/pcm"]]) ?? []), "audio/opus")
+        XCTAssertNil(SoundFormat.opus.pick(plays(["audio": [String]()]) ?? []))
+    }
+
     func testARefusedBrowserIsToldSo() throws {
         let web = WebReceiver(dir: dir())
         web.onAsk = { q in web.answer(q.id, allow: false) }
