@@ -325,7 +325,13 @@ final class ThisMacGroupTests: XCTestCase {
         g.attach(mac)
         let got = expectation(description: "answer")
         let answer = Handoff<(String, Message)>()
-        g.onMessage = { id, m in answer.set((id, m)); got.fulfill() }
+        // Only this Mac's answer: a member's other messages go to onMessage too, and one more fulfill (even after
+        // the test, from the group still stopping) is an API violation that ends the whole test process.
+        g.onMessage = { id, m in
+            guard id == ThisMac.macID, case .probeDone = m, answer.value == nil else { return }
+            answer.set((id, m))
+            got.fulfill()
+        }
         XCTAssertTrue(try runBlocking { await g.send(.probe(ProbePayload(at: 5_000_000, id: "p1")), to: ThisMac.macID) })
         wait(for: [got], timeout: 2)
         XCTAssertEqual(answer.value?.0, ThisMac.macID)

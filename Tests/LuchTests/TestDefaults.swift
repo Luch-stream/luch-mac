@@ -9,14 +9,61 @@
 import Foundation
 import XCTest
 
-extension XCTestCase {
-    /// Settings that start empty, are this test's alone and are gone, file and all, when it ends. Call it from
-    /// setUp() or from the test itself.
-    func scratchDefaults(file: StaticString = #filePath, line: UInt = #line) -> UserDefaults {
-        scratchSettings(file: file, line: line).defaults
+/// UserDefaults kept in a dictionary under a lock: the calls the app makes (object, string, bool, double, integer,
+/// set, removeObject) never reach cfprefsd or a file.
+final class MemoryDefaults: UserDefaults, @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [String: Any] = [:]
+
+    init() {
+        super.init(suiteName: nil)!
     }
 
-    /// The same, and the one file they are kept in.
+    override func object(forKey key: String) -> Any? {
+        lock.lock()
+        defer { lock.unlock() }
+        return values[key]
+    }
+
+    override func set(_ value: Any?, forKey key: String) {
+        lock.lock()
+        values[key] = value
+        lock.unlock()
+    }
+
+    override func removeObject(forKey key: String) { set(nil, forKey: key) }
+    override func set(_ value: Int, forKey key: String) { set(value as Any?, forKey: key) }
+    override func set(_ value: Double, forKey key: String) { set(value as Any?, forKey: key) }
+    override func set(_ value: Float, forKey key: String) { set(value as Any?, forKey: key) }
+    override func set(_ value: Bool, forKey key: String) { set(value as Any?, forKey: key) }
+    override func set(_ url: URL?, forKey key: String) { set(url as Any?, forKey: key) }
+    override func string(forKey key: String) -> String? { object(forKey: key) as? String }
+    override func data(forKey key: String) -> Data? { object(forKey: key) as? Data }
+    override func array(forKey key: String) -> [Any]? { object(forKey: key) as? [Any] }
+    override func stringArray(forKey key: String) -> [String]? { object(forKey: key) as? [String] }
+    override func dictionary(forKey key: String) -> [String: Any]? { object(forKey: key) as? [String: Any] }
+    override func url(forKey key: String) -> URL? { object(forKey: key) as? URL }
+    override func integer(forKey key: String) -> Int { (object(forKey: key) as? NSNumber)?.intValue ?? 0 }
+    override func double(forKey key: String) -> Double { (object(forKey: key) as? NSNumber)?.doubleValue ?? 0 }
+    override func float(forKey key: String) -> Float { (object(forKey: key) as? NSNumber)?.floatValue ?? 0 }
+    override func bool(forKey key: String) -> Bool { (object(forKey: key) as? NSNumber)?.boolValue ?? false }
+    override func dictionaryRepresentation() -> [String: Any] {
+        lock.lock()
+        defer { lock.unlock() }
+        return values
+    }
+}
+
+extension XCTestCase {
+    /// Settings that start empty, are this test's alone and are gone when it ends: in memory, so what a test wrote
+    /// is what it reads, at once, from any thread. A file-backed suite goes through cfprefsd, which writes behind
+    /// the process's back: on a busy CI runner a value written one moment read back as the one before it
+    /// (ThisMacGroupTests on 2026-12-18: the route just set to "Headphones" read "BuiltInSpeakerDevice").
+    func scratchDefaults() -> UserDefaults {
+        MemoryDefaults()
+    }
+
+    /// Settings kept in a file of their own, for a test about that file; the file goes when the test ends.
     func scratchSettings(file: StaticString = #filePath, line: UInt = #line) -> (defaults: UserDefaults, file: URL) {
         let fm = FileManager.default
         let dir = fm.temporaryDirectory.appendingPathComponent("luch-defaults-\(UUID().uuidString)", isDirectory: true)
