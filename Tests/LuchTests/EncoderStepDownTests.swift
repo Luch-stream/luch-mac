@@ -232,7 +232,9 @@ final class EncoderStepDownTests: XCTestCase {
         try XCTSkipUnless(VideoEncoder.supportsTenBit(.hevc), "no 10-bit HEVC encoder on this Mac")
         Engine.hdrBrokeInThisRun = false
         defer { Engine.hdrBrokeInThisRun = false }
-        let run = try show(codec: .auto, fault: "fail-after:20:video/hevc", color: .pq)
+        // HEVC asked for: with "auto" the plan goes by the decoders' bench, and on a busy runner H.264 won (60.2 to
+        // 53.8), so no HEVC ever broke and the show never ended. Its ladder still has H.264 (in software) next.
+        let run = try show(codec: .hevc, fault: "fail-after:20:video/hevc", color: .pq)
         run.waitUntil { run.stopped.value != nil }
         let why = try XCTUnwrap(run.stopped.value, run.log())
         XCTAssertEqual(why, Engine.hdrBrokeWords(EncoderRung(codec: .hevc, mode: .hardware),
