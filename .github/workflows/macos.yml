@@ -109,12 +109,25 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: luch-mac
-      # The pages and test vectors the Mac shares with luch-linux (luchd's web, presenter and latency pages): the
-      # tests that keep the copies equal look for a luch-linux checkout next to this one, and skip without it.
+      # The pages and test vectors the Mac shares with luch-linux (luchd's web, presenter and latency pages and their
+      # words): the tests that keep the copies equal look for a luch-linux checkout next to this one, and skip
+      # without it. A luch-linux branch of this branch's name is the one these copies follow until both are merged.
+      - name: The luch-linux to compare with
+        id: linux
+        continue-on-error: true
+        run: |
+          branch="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
+          ref=main
+          if git ls-remote --exit-code --heads https://github.com/Luch-stream/luch-linux.git "$branch" >/dev/null; then
+            ref=$branch
+          fi
+          echo "luch-linux $ref"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         continue-on-error: true
         with:
           repository: Luch-stream/luch-linux
+          ref: ${{ steps.linux.outputs.ref || 'main' }}
           path: luch-linux
       - name: libopus
         run: brew install opus
@@ -189,12 +202,25 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: luch-mac
-      # The pages and test vectors the Mac shares with luch-linux (luchd's web, presenter and latency pages): the
-      # tests that keep the copies equal look for a luch-linux checkout next to this one, and skip without it.
+      # The pages and test vectors the Mac shares with luch-linux (luchd's web, presenter and latency pages and their
+      # words): the tests that keep the copies equal look for a luch-linux checkout next to this one, and skip
+      # without it. A luch-linux branch of this branch's name is the one these copies follow until both are merged.
+      - name: The luch-linux to compare with
+        id: linux
+        continue-on-error: true
+        run: |
+          branch="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
+          ref=main
+          if git ls-remote --exit-code --heads https://github.com/Luch-stream/luch-linux.git "$branch" >/dev/null; then
+            ref=$branch
+          fi
+          echo "luch-linux $ref"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         continue-on-error: true
         with:
           repository: Luch-stream/luch-linux
+          ref: ${{ steps.linux.outputs.ref || 'main' }}
           path: luch-linux
       - name: libopus
         run: brew install opus
@@ -225,12 +251,25 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: luch-mac
-      # The pages and test vectors the Mac shares with luch-linux (luchd's web, presenter and latency pages): the
-      # tests that keep the copies equal look for a luch-linux checkout next to this one, and skip without it.
+      # The pages and test vectors the Mac shares with luch-linux (luchd's web, presenter and latency pages and their
+      # words): the tests that keep the copies equal look for a luch-linux checkout next to this one, and skip
+      # without it. A luch-linux branch of this branch's name is the one these copies follow until both are merged.
+      - name: The luch-linux to compare with
+        id: linux
+        continue-on-error: true
+        run: |
+          branch="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
+          ref=main
+          if git ls-remote --exit-code --heads https://github.com/Luch-stream/luch-linux.git "$branch" >/dev/null; then
+            ref=$branch
+          fi
+          echo "luch-linux $ref"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         continue-on-error: true
         with:
           repository: Luch-stream/luch-linux
+          ref: ${{ steps.linux.outputs.ref || 'main' }}
           path: luch-linux
       - name: libopus
         run: brew install opus

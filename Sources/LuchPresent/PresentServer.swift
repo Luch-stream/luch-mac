@@ -295,7 +295,7 @@ public final class PresentServer {
         case "":
             HTTP.reply(fd, "200 OK", "text/html; charset=utf-8", Data(PresentPage.html.utf8))
         case "present.js":
-            HTTP.reply(fd, "200 OK", "text/javascript; charset=utf-8", Data(PresentPage.script.utf8))
+            HTTP.reply(fd, "200 OK", "text/javascript; charset=utf-8", Data(PageWords.withWords(PresentPage.script).utf8))
         case "ws" where q.headers["upgrade"]?.lowercased() == "websocket":
             // A websocket is not bound by the same-origin rule: only our own page may open one.
             let origin = q.headers["origin"].flatMap { $0.hasPrefix("http://") ? String($0.dropFirst(7)) : nil }
