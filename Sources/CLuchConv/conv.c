@@ -22,10 +22,45 @@
 #include <stdlib.h>
 #include <string.h>
 
+// What reading and converting a file needs of FFmpeg, named in `out` when this one was built without it (empty:
+// nothing lacks). A build configured with --disable-everything has none of it: every open then fails with "Protocol
+// not found" or "Invalid data", which says nothing of the cause.
+void luch_conv_missing(char *out, size_t n) {
+    if (!n) return;
+    out[0] = 0;
+    void *opaque = NULL;
+    const char *p;
+    int file = 0;
+    while ((p = avio_enum_protocols(&opaque, 0)))
+        if (!strcmp(p, "file")) file = 1;
+    struct { int lacks; const char *name; } need[] = {
+        {!file, "the file protocol"},
+        {!av_find_input_format("mov"), "the mov/mp4 demuxer"},
+        {!av_find_input_format("matroska"), "the matroska demuxer"},
+        {!av_find_input_format("mpegts"), "the mpegts demuxer"},
+        {!av_guess_format("mp4", NULL, NULL), "the mp4 muxer"},
+        {!av_guess_format("matroska", NULL, NULL), "the matroska muxer"},
+        {!avcodec_find_decoder(AV_CODEC_ID_H264), "the h264 decoder"},
+        {!avcodec_find_encoder_by_name("aac"), "the aac encoder"},
+    };
+    for (size_t i = 0; i < sizeof need / sizeof need[0]; i++) {
+        if (!need[i].lacks) continue;
+        size_t l = strlen(out);
+        if (l + 1 < n) snprintf(out + l, n - l, "%s%s", l ? ", " : "", need[i].name);
+    }
+}
+
 static void say(char *err, size_t n, const char *what, int r) {
     char e[128] = "";
     if (r < 0) av_strerror(r, e, sizeof e);
     snprintf(err, n, "%s%s%s", what, r < 0 ? ": " : "", e);
+    // A file that will not open in an FFmpeg built without the parts for it: said so.
+    if (r < 0 && !strcmp(what, "open")) {
+        char m[256];
+        luch_conv_missing(m, sizeof m);
+        size_t l = strlen(err);
+        if (m[0] && l + 1 < n) snprintf(err + l, n - l, " (this FFmpeg was built without %s)", m);
+    }
 }
 
 static void copy_str(char *dst, size_t n, const char *s) { snprintf(dst, n, "%s", s ? s : ""); }
@@ -86,6 +121,18 @@ static const char *sound_mime(const AVCodecParameters *p) {
     }
 }
 
+static int bits_of(const AVCodecParameters *p) {
+    const AVPixFmtDescriptor *d = av_pix_fmt_desc_get(p->format);
+    if (d) return d->comp[0].depth;
+    // AV1 without a decoder here (luchd's FFmpeg has none): MP4's av1C and Matroska's CodecPrivate carry the
+    // sequence header's high_bitdepth and twelve_bit (AV1-ISOBMFF 2.3), after the marker and version byte 0x81.
+    if (p->codec_id == AV_CODEC_ID_AV1 && p->extradata_size >= 4 && p->extradata[0] == 0x81) {
+        uint8_t f = p->extradata[2];
+        return f & 0x40 ? (f & 0x20 ? 12 : 10) : 8;
+    }
+    return p->bits_per_raw_sample > 0 ? p->bits_per_raw_sample : 8;
+}
+
 // hw.play's names of profiles: baseline, main, high, high10, high422, high444 (H.264); main, main10, rext (HEVC);
 // main, high, professional (AV1); 0..3 (VP9).
 static void profile_name(const AVCodecParameters *p, char *out, size_t n) {
@@ -110,7 +157,7 @@ static void profile_name(const AVCodecParameters *p, char *out, size_t n) {
         break;
     case AV_CODEC_ID_AV1:
         switch (p->profile) {
-        case AV_PROFILE_AV1_MAIN: s = p->bits_per_raw_sample > 8 ? "main10" : "main"; break;
+        case AV_PROFILE_AV1_MAIN: s = bits_of(p) > 8 ? "main10" : "main"; break;
         case AV_PROFILE_AV1_HIGH: s = "high"; break;
         case AV_PROFILE_AV1_PROFESSIONAL: s = "professional"; break;
         }
@@ -160,11 +207,6 @@ static const char *container_mime(const AVFormatContext *ic, int webm) {
     return "application/octet-stream";
 }
 
-static int bits_of(const AVCodecParameters *p) {
-    const AVPixFmtDescriptor *d = av_pix_fmt_desc_get(p->format);
-    if (d) return d->comp[0].depth;
-    return p->bits_per_raw_sample > 0 ? p->bits_per_raw_sample : 8;
-}
 
 static void hdr_of(const AVStream *st, char *out, size_t n) {
     const AVCodecParameters *p = st->codecpar;

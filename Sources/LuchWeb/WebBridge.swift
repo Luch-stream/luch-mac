@@ -37,17 +37,23 @@ final class WebBridge {
         welcome = Self.welcome(hello)
     }
 
+    /// The sound formats the page can play, in its order of preference.
+    static let sound = ["audio/opus", "audio/pcm"]
+
     /// What the Engine is told the browser can do: H.264 (WebCodecs' HEVC is not everywhere) and Opus, at its screen.
     static func welcome(_ hello: [String: Any]) -> [String: Any] {
         let display = hello["display"] as? [String: Any] ?? [:]
         let w = (display["width"] as? NSNumber)?.intValue ?? 1920
         let h = (display["height"] as? NSNumber)?.intValue ?? 1080
         let big = max(w, h) >= 3000
+        // The sound formats this browser plays, best first, as its page says in its hello (WebPage's
+        // soundFormats: Opus only where WebCodecs' AudioDecoder is, PCM wherever an AudioWorklet is; none without
+        // one). A page without the list plays Opus (luchd's web_welcome, PROTOCOL.md 5).
+        let plays = (hello["audio"] as? [String]).map { $0.filter(Self.sound.contains) } ?? ["audio/opus"]
         return ["t": "welcome", "v": Int(Proto.version), "name": hello["name"] as? String ?? "Web",
                 "model": hello["model"] as? String ?? "", "modes": ["mirror", "audio"], "decoders": ["video/avc"],
                 "bench": ["prefer": "video/avc"],
-                // The page plays both; PCM lets the iPhone's broadcast extension, which sends raw PCM, be heard.
-                "hw": ["audio": ["audio/opus", "audio/pcm"],
+                "hw": ["audio": plays,
                        "display": ["current": "\(w)x\(h)@60", "refresh": 60],
                        "video": ["video/avc": ["max": big ? "3840x2160" : "1920x1080", "1080p60": true, "2160p60": big,
                                                "low_latency": true]]]]

@@ -92,8 +92,11 @@ public final class ScreenSender: @unchecked Sendable {
     private var audio: UdpSender?
     private var keyframeWanted = false
     private var task: Task<Void, Never>?
-    /// The OpusHead, sent before every IDR's frame (PROTOCOL.md 4, Audio).
+    /// The OpusHead, sent before the first sound frame on each port and before every IDR (PROTOCOL.md 4, Audio).
     private var audioHead: [UInt8]?
+    /// Whether the OpusHead went to the current sound port: the first Opus frame on new ports (after `ready`, and
+    /// after each later start) goes after it, never before.
+    private var headSent = false
     /// What the session agreed at its first start: a later one sends the same with a new size.
     private var agreed: (codec: String, audio: String?, fps: Int)?
     /// The size of the last `start` sent, and of one sent but not answered yet.
@@ -164,7 +167,7 @@ public final class ScreenSender: @unchecked Sendable {
             video: StartVideoPayload(codec: codec, width: width, height: height, fps: fps))
     }
 
-    /// The OpusHead to send before every IDR (nil for PCM, which has none).
+    /// The OpusHead to send before the first sound frame and every IDR (nil for PCM, which has none).
     public func setAudioHead(_ head: [UInt8]?) {
         lock.withLock { audioHead = head }
     }
@@ -200,16 +203,36 @@ public final class ScreenSender: @unchecked Sendable {
     // MARK: - media, from the encoder's and ReplayKit's threads
 
     public func sendVideo(_ frame: [UInt8], ptsUS: UInt32, keyframe: Bool) {
-        let (tx, atx, head) = lock.withLock { (video, audio, audioHead) }
+        let (tx, atx, head) = lock.withLock { () -> (UdpSender?, UdpSender?, [UInt8]?) in
+            guard let tx = video else { return (nil, nil, nil) }
+            // The OpusHead again with every IDR: a receiver that joined late or lost it starts there. The first one
+            // on these ports goes under the lock, so no sound frame can pass it.
+            let first = keyframe && sendHeadIfNeeded(ptsUS: ptsUS)
+            return (tx, keyframe && !first ? audio : nil, audioHead)
+        }
         guard let tx else { return }
-        // The OpusHead comes first and again with every IDR: a receiver that joined late or lost it starts there.
-        if keyframe, let atx, let head { atx.send(frame: head, flags: .config, ptsUS: ptsUS, hostLat: 0) }
+        if let atx, let head { atx.send(frame: head, flags: .config, ptsUS: ptsUS, hostLat: 0) }
         tx.send(frame: frame, flags: keyframe ? .idr : [], ptsUS: ptsUS, hostLat: 0)
     }
 
     public func sendAudio(_ frame: [UInt8], ptsUS: UInt32) {
-        guard let tx = lock.withLock({ audio }) else { return }
+        let tx = lock.withLock { () -> UdpSender? in
+            // Opus: the OpusHead first (PROTOCOL.md 4), before the first frame on these ports.
+            sendHeadIfNeeded(ptsUS: ptsUS)
+            return audio
+        }
+        guard let tx else { return }
         tx.send(frame: frame, flags: [], ptsUS: ptsUS, hostLat: 0)
+    }
+
+    /// Under `lock`: the OpusHead to ports that have not had it yet (nil head: PCM, which has none).
+    /// Returns whether it went now.
+    @discardableResult
+    private func sendHeadIfNeeded(ptsUS: UInt32) -> Bool {
+        guard !headSent, let atx = audio, let head = audioHead else { return false }
+        atx.send(frame: head, flags: .config, ptsUS: ptsUS, hostLat: 0)
+        headSent = true
+        return true
     }
 
     /// Whether the TV asked for a fresh IDR since the last call (it lost a frame).
@@ -276,6 +299,7 @@ public final class ScreenSender: @unchecked Sendable {
         lock.withLock {
             video = opened.video
             audio = opened.audio
+            headSent = false
             agreed = (codec, opened.audio != nil ? audioCodec : nil, setup.fps)
             keyframeWanted = true
         }
@@ -419,6 +443,7 @@ public final class ScreenSender: @unchecked Sendable {
                         size = wanted
                         video = m.video
                         audio = m.audio
+                        headSent = false
                         keyframeWanted = true
                         return wanted
                     }
