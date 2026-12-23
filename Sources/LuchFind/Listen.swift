@@ -78,14 +78,13 @@ public enum Microphone {
         try allowed(.audio, what: "microphone")
         let engine = AVAudioEngine()
         let input = engine.inputNode
-        let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0 else { throw FindError("no microphone") }
+        let format = try MicTap.format(of: input)
         let decoder = SoundDecoder()
         let lock = NSLock()
         var heard: [[UInt8]] = []
         let done = DispatchSemaphore(value: 0)
         let work = DispatchQueue(label: "luch.listen")
-        input.installTap(onBus: 0, bufferSize: 4800, format: format) { buffer, _ in
+        try MicTap.install(input, bufferSize: 4800, format: format) { buffer, _ in
             // Decoding takes a while: off the audio thread, in order.
             guard let copy = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: buffer.frameLength) else { return }
             copy.frameLength = buffer.frameLength

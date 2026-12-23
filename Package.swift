@@ -72,7 +72,8 @@ let package = Package(
         .target(name: "LuchNowPlaying", path: "Sources/LuchNowPlaying", linkerSettings: [.linkedFramework("AppKit")]),
         .target(name: "LuchLocal", dependencies: ["LuchProto"], path: "Sources/LuchLocal"),
         // Finding receivers past mDNS and waking them (PROTOCOL.md 1, luchd's find/ and wake.rs).
-        .target(name: "LuchFind", dependencies: ["LuchProto", "LuchNet"], path: "Sources/LuchFind"),
+        .target(name: "CLuchTry", path: "Sources/CLuchTry"),
+        .target(name: "LuchFind", dependencies: ["LuchProto", "LuchNet", "CLuchTry"], path: "Sources/LuchFind"),
         .target(name: "LuchCast", dependencies: ["LuchProto", "LuchNet"], path: "Sources/LuchCast"),
         // Converting what a TV cannot play, for Luch.app (FFmpeg: not in the iOS app, which links LuchCast).
         convC,

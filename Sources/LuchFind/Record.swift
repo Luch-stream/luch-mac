@@ -23,15 +23,14 @@ public final class MicRecorder {
     public func start() throws {
         try allowed(.audio, what: "microphone")
         let input = engine.inputNode
-        let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0 else { throw FindError("no microphone") }
+        let format = try MicTap.format(of: input)
         lock.lock()
         rate = format.sampleRate
         samples = []
         anchors = []
         lock.unlock()
         let limit = Int(format.sampleRate * Self.maxSeconds)
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, when in
+        try MicTap.install(input, bufferSize: 1024, format: format) { [weak self] buffer, when in
             guard let self, let ch = buffer.floatChannelData else { return }
             let n = Int(buffer.frameLength), channels = Int(buffer.format.channelCount)
             // Mono: the channels' mean (a built-in array's beams arrive together).
