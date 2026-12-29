@@ -30,7 +30,7 @@ public final class Receiver: @unchecked Sendable {
     public let id: String
     public var accepting = true
     /// The certificate of the sender whose screen the person here asked for (PROTOCOL.md 4n): it takes the screen from
-    /// another one without a question.
+    /// another one without a question, and is let in while `accepting` is off.
     public var asked: [UInt8]?
     /// Provided by the app: it decides whether audio is played at all.
     /// Given the session's sound: from the sender only, opened with the session's key (AudioInput); a sink that is
@@ -694,8 +694,7 @@ final class ControlServer: @unchecked Sendable {
         let me = control.senderName ?? control.address
         let them = other.senderName ?? other.address
         let sameComputer = control.senderID.map { !$0.isEmpty && $0 == other.senderID } ?? false
-        let asked = control.fp.map { $0 == owner?.asked } ?? false
-        if !sameComputer, !asked, let trust {
+        if !sameComputer, !askedFor(control), let trust {
             guard
                 let dismiss = trust.prompt.ask(
                     .allow(sender: me, why: .instead(of: them)), answer: { inbox.post(.answer($0)) })
@@ -726,9 +725,12 @@ final class ControlServer: @unchecked Sendable {
 
     // MARK: - who may come in (PROTOCOL.md 3a)
 
-    private func welcome(secure: Bool) -> [String: Any] {
+    /// The person here asked for this sender's screen (PROTOCOL.md 4n).
+    private func askedFor(_ control: Control) -> Bool { control.fp.map { $0 == owner?.asked } ?? false }
+
+    private func welcome(_ control: Control, secure: Bool) -> [String: Any] {
         var w = ReceiveCaps.welcome(
-            name: name, id: id, accepting: owner?.accepting ?? true, audioCodecs: audioCodecs,
+            name: name, id: id, accepting: (owner?.accepting ?? true) || askedFor(control), audioCodecs: audioCodecs,
             videoPreference: videoPreference)
         // v1 over TLS; an older sender on the plain port hears v0 and where the TLS port is.
         w["v"] = secure ? 1 : 0
@@ -746,7 +748,7 @@ final class ControlServer: @unchecked Sendable {
     /// refused, the connection closes.
     private func hello(_ message: [String: Any], _ control: Control, _ inbox: Inbox) -> Bool {
         if message["probe"] as? Bool == true {
-            var w = welcome(secure: control.secure)
+            var w = welcome(control, secure: control.secure)
             w["probe"] = true
             control.send(w)
             return true
@@ -764,19 +766,19 @@ final class ControlServer: @unchecked Sendable {
             "viewer: hello from \(sender) app=\(message["app"] as? String ?? "?")"
                 + (control.secure ? " (TLS)" : " (plain)"))
         guard let trust else {
-            control.send(welcome(secure: false))
+            control.send(welcome(control, secure: false))
             return true
         }
         if control.secure {
             guard admit(control, inbox, trust, repair: message["pair"] as? Bool == true) else { return false }
-            let w = welcome(secure: true)
+            let w = welcome(control, secure: true)
             log("viewer: welcome with \(w["bench"] ?? "no bench")")
             control.send(w)
             control.allowed = true
             return true
         }
         // An older sender: the welcome as before, then the person decides here.
-        control.send(welcome(secure: false))
+        control.send(welcome(control, secure: false))
         if trust.allowPlain {
             control.allowed = true
             return true

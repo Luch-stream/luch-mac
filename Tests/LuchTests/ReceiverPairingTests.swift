@@ -500,12 +500,18 @@ final class ReceiverPairingTests: XCTestCase {
         XCTAssertEqual(offMain { a.waitForAny(["ready", "error"], timeout: 5) }?["t"] as? String, "ready")
 
         trust.gate.pair(fp: PairCheck.hex(me.fp), id: "mac-1", name: "Laptop", now: Gate.now())
+        r.accepting = false
+        let refused = try SyncChannel.openTLS(port: r.tlsPort, me: me, pinned: try XCTUnwrap(r.fingerprint))
+        refused.send(helloFields)
+        XCTAssertEqual(offMain { refused.waitForAny(["welcome"], timeout: 5) }?["modes"] as? [String], [])
+        refused.closeChannel("test")
         r.asked = me.fp
         XCTAssertFalse(r.shows(me.fp))
         let b = try SyncChannel.openTLS(port: r.tlsPort, me: me, pinned: try XCTUnwrap(r.fingerprint))
         defer { b.closeChannel("test") }
         b.send(helloFields)
-        XCTAssertNotNil(offMain { b.waitForAny(["welcome"], timeout: 5) })
+        XCTAssertNotEqual(offMain { b.waitForAny(["welcome"], timeout: 5) }?["modes"] as? [String], [])
+        XCTAssertFalse(r.accepting)
         b.send(start)
         XCTAssertEqual(offMain { b.waitForAny(["ready", "error"], timeout: 5) }?["t"] as? String, "ready")
         XCTAssertEqual(offMain { a.waitForAny(["stop"], timeout: 5) }?["reason"] as? String, "replaced")

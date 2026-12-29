@@ -189,11 +189,11 @@ public final class MacReceiver {
     /// What a request for a sender's screen is made with (PROTOCOL.md 4n), while this Mac receives over TLS.
     public var identity: SecIdentity? { receiver?.identity }
 
-    /// The person here asked for the screen of the sender with this certificate: it may come, over another's too.
+    /// The person here asked for the screen of the sender with this certificate: it may come, over another's too and
+    /// while new senders are not taken.
     /// Returns whether it is shown now, to be asked from any thread.
     public func expect(_ fp: [UInt8]) -> @Sendable () -> Bool {
         receiver?.asked = fp
-        receiver?.accepting = true
         return { [weak receiver] in receiver?.shows(fp) ?? false }
     }
 

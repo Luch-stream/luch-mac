@@ -31,9 +31,9 @@ them pair again.
 (PROTOCOL.md 4n): it lists the devices nearby that take requests, looked for only while the list is open. A device that
 was never shown here has to be once first, which pairs the two. Its person is asked there; the window here says how it
 goes, and Cancel withdraws the question. If this Mac does not receive yet, it starts to, until Luch quits. A screen
-asked for takes the place of one already shown, without a question. After a yes the screen has 20 s to come. The
-request goes with the receiver's certificate, over the network the device was found on, only to the certificate it
-paired with.
+asked for takes the place of one already shown, without a question, and comes also while **Take New Senders** is off.
+After a yes the screen has 20 s to come. The request goes with the receiver's certificate, over the network the device
+was found on, only to the certificate it paired with.
 
 **Controlling the shown computer** (PROTOCOL.md 4i): when the sender can be driven (luchd, Luch for Windows,
 another Mac; it says "input" in its hello), a line at the bottom of the window says "Click the picture to control …".
