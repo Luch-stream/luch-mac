@@ -198,6 +198,8 @@ final class PlainTests: XCTestCase {
     /// A refusal of each kind, as the receivers and luchd word it.
     private func sample(_ kind: String) -> String {
         [
+            "firewall": "the device did not answer SETUP: a firewall here may block it",
+            "castStall": "TV stopped taking the picture over Google Cast",
             "noService": "(is luchd running?)", "sleepOff": "sleep is off on the receiver",
             "sleepOld": "too old to be put to sleep", "wrongCode": "wrong code: try again",
             "codeDigits": "the code is 6 digits", "codeLate": "no code was entered for TV in time",
