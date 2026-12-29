@@ -29,6 +29,9 @@ public enum Plain {
         // both tell problems.json alike (this Mac has no NetworkManager).
         ("p2pNotReady", "Wi-Fi Direct on this computer isn.t ready|because device is not available"
             + "|management interface is currently unavailable"),
+        // An AirPlay TV's requests do not arrive: a firewall here ("did not answer" is in it too).
+        ("firewall", "a firewall here may block it"),
+        ("castStall", "stopped taking the (picture|sound) over Google Cast"),
         ("sleepOff", "sleep is off on the receiver"),
         ("sleepOld", "too old to be put to sleep"),
         // An AirPlay TV's pairing that failed at a step its words name ("(M6)"): luchd's, luch-win's and this Mac's
@@ -74,6 +77,8 @@ public enum Plain {
     private static let words: [String: String] = [
         "noService": "Luch's service is not running on this computer.",
         "p2pNotReady": "Wi-Fi Direct on this computer isn't ready (its Wi-Fi is reconnecting). Try again in a moment.",
+        "firewall": "A firewall on this Mac seems to block the TV. Allow Luch in System Settings › Network › Firewall › Options, then try again.",
+        "castStall": "The TV stopped playing over Google Cast. Show again another way (AirPlay or Miracast), or turn the sound off for this TV.",
         "sleepOff": "This TV cannot be turned off from here yet. On the TV, open Luch › Settings › Turn off from a computer.",
         "sleepOld": "This TV cannot be turned off from here: it needs Android 9 or newer.",
         "wrongCode": "Wrong code. The TV shows a new one: do it again and type that.",
