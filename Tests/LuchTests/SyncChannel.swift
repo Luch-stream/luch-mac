@@ -16,6 +16,13 @@ final class SyncChannel: @unchecked Sendable {
             .flatMap { $0 }.map(SyncChannel.init)
     }
 
+    /// The TLS port, as a paired sender reaches it.
+    static func openTLS(port: UInt16, me: SenderCertificate, pinned: Fingerprint) throws -> SyncChannel {
+        SyncChannel(try runBlocking {
+            try await AsyncControlChannel.openTLS(ip: "127.0.0.1", port: port, interfaceIndex: 0, me: me, pinned: pinned).0
+        })
+    }
+
     func send(_ fields: [String: Any]) {
         let m = message(fields)
         _ = try? runBlocking { [channel] in await channel.send(m) }

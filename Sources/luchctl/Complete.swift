@@ -23,7 +23,8 @@ enum Complete {
         ("page", "turn a document's pages"), ("blank", "black out a receiver's screen"),
         ("present", "a presentation with the presenter view here"), ("quiet", "hide notifications while showing"),
         ("watch-device", "watch the TV's heat"),
-        ("receive", "this Mac as a receiver too"), ("update", "Luch's newest version"),
+        ("receive", "this Mac as a receiver too"), ("ask", "another device's screen, to show here"),
+        ("update", "Luch's newest version"),
         ("sleep", "put a receiver to sleep"), ("wake", "turn a receiver on"), ("find", "look harder for receivers"),
         ("add", "a receiver by its QR link or address"), ("refresh", "look for receivers again"),
         ("info", "what a receiver is and can do"), ("id", "this Mac's id"), ("known", "receivers met before"),
@@ -48,6 +49,12 @@ enum Complete {
     static func receivers() -> [(String, String)] {
         let r = (try? LocalClient.request(["cmd": "receivers"], timeout: 1.5))?["receivers"] as? [[String: Any]] ?? []
         return r.compactMap { d in (d["name"] as? String).map { ($0, d["model"] as? String ?? "receiver") } }
+    }
+
+    /// The devices whose screen can be asked for, looked for now.
+    static func askable() -> [(String, String)] {
+        let r = (try? LocalClient.request(["cmd": "ask_devices"], timeout: 4))?["devices"] as? [[String: Any]] ?? []
+        return r.compactMap { d in (d["name"] as? String).map { ($0, d["hint"] as? String ?? "") } }
     }
 
     /// `words`: after "luchctl", the last one being the word under the cursor (maybe empty).
@@ -130,6 +137,7 @@ enum Complete {
         case "quiet": if before.isEmpty { out.add([("ask", "ask once"), ("on", ""), ("off", "")]) }
         case "watch-device": if before.isEmpty { out.add([("on", "a badge on a hot TV"), ("off", "")]) }
         case "receive": if before.isEmpty { out.add([("on", "show other senders' screens here"), ("off", "")]) }
+        case "ask": if before.isEmpty { out.add(askable()) }
         case "update":
             if before.isEmpty {
                 out.add([("check", "ask GitHub now"), ("install", "get it and start again"), ("auto", "check daily")])

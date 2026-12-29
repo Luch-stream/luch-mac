@@ -302,6 +302,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
     let tvMirroring = TVMirroring()
     /// "Receive on This Mac" (AppDelegate+Receive.swift).
     let receiving = MacReceiver()
+    /// Another device asked for its screen, the last one (AppDelegate+AskForScreen.swift).
+    var asking: Asking?
     /// Updating the app by itself (Updates.swift).
     let updates = AppUpdates()
     /// Where a paired TV asks for this screen or says it started a problem report (PROTOCOL.md 4n, 6d;
@@ -332,6 +334,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                 return PairingCommands.handle(request, receivers: known)
             }
             if let answer = self.together.intercept(request) { return answer }
+            if Self.askCommands.contains(request["cmd"] as? String ?? "") { return self.handleAsk(request) }
             if Self.reportCommands.contains(request["cmd"] as? String ?? "") { return self.handleReport(request) }
             if AppUpdates.commands.contains(request["cmd"] as? String ?? "") { return self.updates.handle(request) }
             if Self.autoReportCommands.contains(request["cmd"] as? String ?? "") {
@@ -578,7 +581,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         }
         finding.addMenu(to: menu, online: receivers)
         menu.addItem(webMenuItem())
-        MainActor.assumeIsolated { addReceiveItems() }
+        MainActor.assumeIsolated {
+            addReceiveItems()
+            menu.addItem(askItem())
+        }
 
         menu.addItem(.separator())
         together.addMenuItems(to: menu, receivers: receivers)

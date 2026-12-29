@@ -375,6 +375,9 @@ case "receive" where args.count == 1 || (args.count == 2 && ["on", "off"].contai
     if let stats = r["stats"] as? String { line += " (\(stats))" }
     print(line)
 
+case "ask" where args.count <= 2:
+    askCommand(args.count == 2 ? args[1] : nil)
+
 case "quiet" where args.count <= 2:
     // Do not disturb while presenting or mirroring; ask: the app asks once.
     let r = call(args.count == 2 ? ["cmd": "quiet", "mode": args[1]] : ["cmd": "quiet"])
@@ -502,7 +505,7 @@ default:
                    | media [r] [play|pause|toggle|seek m:ss|skip s|rate x|audio id|sub id|sub off]
                    | volume [r] [0..100|+|-|mute|unmute] | page [r] next|prev|<n> | blank [r] on|off
                    | present [r] <file> | quiet [ask|on|off] | watch-device [on|off] | sleep [r] | browser install
-                   | receive [on|off] | update [check|install|auto on|off]
+                   | receive [on|off] | ask [device] | update [check|install|auto on|off]
                    | find [auto|all|mdns,scan,ble,sound,qr] | add <link|host[:port]> | refresh | id | info [r]
                    | known | wake [r] | wake <r> learn | wake <r> mac|ble <value>|off
                    | pair [r] [code] | paired | forget <r> | reports | report <n> [open|dismiss] | reports auto [on|off]
@@ -515,6 +518,8 @@ default:
            watch-device: watch the TV's heat (off by default): on, a hot TV shows a badge over the
            picture and the menu tells the TV's battery and heat
            receive: this Mac as a receiver too: announced as a Luch receiver, a sender's screen shown in a window
+           ask: another computer's or phone's screen, shown here once its person says yes; without a device,
+           lists those nearby; Ctrl-C withdraws the request
            update: Luch's newest version on GitHub; install downloads it, checks its SHA-256 and signature, puts it in
            place of this app once nothing is shown and starts it; auto: check at launch and daily (on by default)
            pair: the first connection to a receiver shows a code on the TV, typed here (any command that connects

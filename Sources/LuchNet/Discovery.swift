@@ -17,6 +17,8 @@ public struct Receiver: Sendable {
     public var service: String
     /// The TLS port from the TXT "tls" (protocol v1, pairing), 0 for an older receiver.
     public var tlsPort: UInt16
+    /// A sender's port for a request for its screen (PROTOCOL.md 4n), 0 when it takes none.
+    public var askPort: UInt16
     /// Every address worth trying, in the order tried (orderAddresses), `address` first; empty: `address` alone.
     public var addresses: [ReceiverAddress]
 
@@ -40,7 +42,7 @@ public struct Receiver: Sendable {
     }
 
     public init(id: String, name: String, model: String, address: String, interfaceName: String,
-                interfaceIndex: UInt32, port: UInt16, service: String, tlsPort: UInt16 = 0,
+                interfaceIndex: UInt32, port: UInt16, service: String, tlsPort: UInt16 = 0, askPort: UInt16 = 0,
                 addresses: [ReceiverAddress] = []) {
         self.id = id
         self.name = name
@@ -51,6 +53,7 @@ public struct Receiver: Sendable {
         self.port = port
         self.service = service
         self.tlsPort = tlsPort
+        self.askPort = askPort
         self.addresses = addresses
     }
 }
@@ -164,9 +167,12 @@ public final class Discovery {
 
     /// Where the announcement goes: every interface (0), or this Mac alone (a test's kDNSServiceInterfaceIndexLocalOnly).
     private let announceOn: UInt32
+    /// Who is browsed for: receivers, or the senders (`Proto.senderType`) whose screen can be asked for (4n).
+    private let type: String
 
-    public init(announceOn: UInt32 = 0) {
+    public init(announceOn: UInt32 = 0, type: String = Proto.receiverType) {
         self.announceOn = announceOn
+        self.type = type
         queue.setSpecific(key: Self.onQueue, value: true)
     }
 
@@ -191,12 +197,12 @@ public final class Discovery {
         started = true
         let ctx = Unmanaged.passUnretained(self).toOpaque()
         // The LAN's interfaces; Apple's peer-to-peer Wi-Fi in a browse of its own, which can be stopped.
-        let err = DNSServiceBrowse(&browserRef, 0, 0, Proto.receiverType, nil, browseCallback, ctx)
+        let err = DNSServiceBrowse(&browserRef, 0, 0, type, nil, browseCallback, ctx)
         guard err == kDNSServiceErr_NoError, let ref = browserRef else {
-            log("bonjour: browse \(Proto.receiverType) failed: \(err)")
+            log("bonjour: browse \(type) failed: \(err)")
             return
         }
-        log("bonjour: browsing \(Proto.receiverType)")
+        log("bonjour: browsing \(type)")
         process(ref)
         queue.async { [self] in if p2pWanted { startPeerToPeer() } }
     }
@@ -216,7 +222,7 @@ public final class Discovery {
     private func startPeerToPeer() {
         guard p2pRef == nil else { return }
         let ctx = Unmanaged.passUnretained(self).toOpaque()
-        let err = DNSServiceBrowse(&p2pRef, 0, UInt32(kDNSServiceInterfaceIndexP2P), Proto.receiverType, nil,
+        let err = DNSServiceBrowse(&p2pRef, 0, UInt32(kDNSServiceInterfaceIndexP2P), type, nil,
                                    browseCallback, ctx)
         guard err == kDNSServiceErr_NoError, let ref = p2pRef else {
             log("bonjour: peer-to-peer browse failed: \(err)")
@@ -242,6 +248,12 @@ public final class Discovery {
             if found[service]?.isEmpty == true { found[service] = nil }
             update(service)
         }
+    }
+
+    /// The port a sender's TXT says for a request for its screen, 0 when it says none, or one for reports alone (1a).
+    static func askPort(_ txt: [String: String]) -> UInt16 {
+        if let takes = txt["asks"], !takes.split(separator: ",").contains("screen") { return 0 }
+        return UInt16(txt["ask"] ?? "") ?? 0
     }
 
     /// The TXT entries of this sender's announcement (PROTOCOL.md 1a).
@@ -358,7 +370,6 @@ public final class Discovery {
 
     private func resolve(_ service: String, ifIndex: UInt32) {
         var ref: DNSServiceRef?
-        let type = Proto.receiverType
         let err = DNSServiceResolve(&ref, p2p, ifIndex, service, type, "local.", resolveCallback,
                                     Unmanaged.passUnretained(self).toOpaque())
         guard err == kDNSServiceErr_NoError, let ref else {
@@ -389,7 +400,8 @@ public final class Discovery {
         let hostTarget = String(cString: host)
         let base = Receiver(id: txt["id"] ?? serviceName, name: txt["name"] ?? serviceName, model: txt["model"] ?? "",
                             address: "", interfaceName: "", interfaceIndex: 0, port: UInt16(bigEndian: port),
-                            service: serviceName, tlsPort: UInt16(txt["tls"] ?? "") ?? 0)
+                            service: serviceName, tlsPort: UInt16(txt["tls"] ?? "") ?? 0,
+                            askPort: Self.askPort(txt))
         // Every address of the host, both families, as they come (PROTOCOL.md 2): the receiver is listed at the best
         // so far and moves to a better one when it comes (IPv4 after a link-local IPv6 one, say).
         // A resolve that answers again (before it is let go) asks for the addresses anew: the earlier ask goes.
@@ -470,7 +482,7 @@ public final class Discovery {
         lock.unlock()
         if let r = receiver {
             guard before?.address != r.address || before?.interfaceIndex != r.interfaceIndex || before?.port != r.port
-                || before?.tlsPort != r.tlsPort || before?.name != r.name || before?.addresses != r.addresses else { return }
+                || before?.tlsPort != r.tlsPort || before?.askPort != r.askPort || before?.name != r.name || before?.addresses != r.addresses else { return }
             let more = r.addresses.dropFirst().map(\.address)
             log("bonjour: found \(r.name) id=\(r.id) \(hostPort(r.address, r.port)) via \(r.interfaceName)(\(r.interfaceIndex))"
                 + (more.isEmpty ? "" : ", then \(more.joined(separator: ", "))"))

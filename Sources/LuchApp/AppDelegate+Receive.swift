@@ -38,6 +38,7 @@ extension AppDelegate {
                 return "cannot receive: \(error.localizedDescription)"
             }
         } else {
+            asking?.cancel()
             receiving.stop()
         }
         Preferences.shared.receive = on

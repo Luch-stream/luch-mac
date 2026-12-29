@@ -489,6 +489,30 @@ final class ReceiverPairingTests: XCTestCase {
         XCTAssertEqual(offMain { b.waitForAny(["stop"], timeout: 5) }?["reason"] as? String, "replaced")
     }
 
+    /// PROTOCOL.md 4n: the sender whose screen the person here asked for takes it from another without a question.
+    func testTheScreenAskedForComesWithoutAQuestion() throws {
+        let r = try openReceiver()
+        defer { r.stop() }
+        XCTAssertNotNil(r.identity)
+        let a = try sender(r, id: "computer-a", name: "Laptop A")
+        defer { a.closeChannel("test") }
+        a.send(start)
+        XCTAssertEqual(offMain { a.waitForAny(["ready", "error"], timeout: 5) }?["t"] as? String, "ready")
+
+        trust.gate.pair(fp: PairCheck.hex(me.fp), id: "mac-1", name: "Laptop", now: Gate.now())
+        r.asked = me.fp
+        XCTAssertFalse(r.shows(me.fp))
+        let b = try SyncChannel.openTLS(port: r.tlsPort, me: me, pinned: try XCTUnwrap(r.fingerprint))
+        defer { b.closeChannel("test") }
+        b.send(helloFields)
+        XCTAssertNotNil(offMain { b.waitForAny(["welcome"], timeout: 5) })
+        b.send(start)
+        XCTAssertEqual(offMain { b.waitForAny(["ready", "error"], timeout: 5) }?["t"] as? String, "ready")
+        XCTAssertEqual(offMain { a.waitForAny(["stop"], timeout: 5) }?["reason"] as? String, "replaced")
+        XCTAssertEqual(prompt.questions, [])
+        XCTAssertTrue(r.shows(me.fp))
+    }
+
     /// PROTOCOL.md 3: an unknown `t` is answered with an error naming it; what a sender says in passing is not.
     func testAnUnknownMessageIsAnsweredWithAnError() throws {
         let r = try openReceiver()

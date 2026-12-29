@@ -29,6 +29,9 @@ public final class Receiver: @unchecked Sendable {
     public let name: String
     public let id: String
     public var accepting = true
+    /// The certificate of the sender whose screen the person here asked for (PROTOCOL.md 4n): it takes the screen from
+    /// another one without a question.
+    public var asked: [UInt8]?
     /// Provided by the app: it decides whether audio is played at all.
     /// Given the session's sound: from the sender only, opened with the session's key (AudioInput); a sink that is
     /// not made leaves it to the receiver to close.
@@ -104,6 +107,13 @@ public final class Receiver: @unchecked Sendable {
     /// Forgets a paired sender by its fingerprint, id or name, all with nil; how many went.
     @discardableResult
     public func forget(_ who: String?) -> Int { server.trust?.gate.forget(who) ?? 0 }
+
+    /// The key this receiver asks for a sender's screen with (PROTOCOL.md 4n); nil without its TLS port, where the
+    /// sender would come.
+    public var identity: SecIdentity? { tlsPort > 0 ? server.trust?.certificate?.identity : nil }
+
+    /// Whether the sender with this certificate is shown now.
+    public func shows(_ fp: [UInt8]) -> Bool { server.showing()?.1.fp == fp }
 
     public func stop() {
         server.stop()
@@ -684,7 +694,8 @@ final class ControlServer: @unchecked Sendable {
         let me = control.senderName ?? control.address
         let them = other.senderName ?? other.address
         let sameComputer = control.senderID.map { !$0.isEmpty && $0 == other.senderID } ?? false
-        if !sameComputer, let trust {
+        let asked = control.fp.map { $0 == owner?.asked } ?? false
+        if !sameComputer, !asked, let trust {
             guard
                 let dismiss = trust.prompt.ask(
                     .allow(sender: me, why: .instead(of: them)), answer: { inbox.post(.answer($0)) })
@@ -1092,7 +1103,7 @@ final class ControlServer: @unchecked Sendable {
     }
 
     /// The session running now and its connection.
-    private func showing() -> (VideoSession, Control)? {
+    func showing() -> (VideoSession, Control)? {
         state.withLock {
             guard let session, let current else { return nil }
             return (session, current)

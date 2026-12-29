@@ -177,6 +177,28 @@ public final class MacReceiver {
     /// The senders paired with this Mac, by name, the most recently used first.
     public var pairedSenders: [String] { receiver?.paired.map(\.name) ?? [] }
 
+    /// The certificate pinned for each paired sender's id, also while this Mac does not receive.
+    public var pins: [String: [UInt8]] {
+        let paired =
+            receiver?.paired ?? Gate(file: Home.support.appendingPathComponent("receiver-paired.json")).paired
+        return paired.reduce(into: [:]) { pins, s in
+            if !s.id.isEmpty { pins[s.id] = PairCheck.unhex(s.fp) }
+        }
+    }
+
+    /// What a request for a sender's screen is made with (PROTOCOL.md 4n), while this Mac receives over TLS.
+    public var identity: SecIdentity? { receiver?.identity }
+
+    /// The person here asked for the screen of the sender with this certificate: it may come, over another's too.
+    /// Returns whether it is shown now, to be asked from any thread.
+    public func expect(_ fp: [UInt8]) -> @Sendable () -> Bool {
+        receiver?.asked = fp
+        receiver?.accepting = true
+        return { [weak receiver] in receiver?.shows(fp) ?? false }
+    }
+
+    public func expectNobody() { receiver?.asked = nil }
+
     /// Forgets every paired sender: each pairs again with a new code.
     public func forgetPairedSenders() {
         let n = receiver?.forget(nil) ?? 0
