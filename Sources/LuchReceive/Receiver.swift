@@ -1117,8 +1117,9 @@ final class ControlServer: @unchecked Sendable {
                 server.sayNoPicture(session, control)
 
                 // The sender speaks every second; four quiet seconds mean it is gone, even if the
-                // socket close never reached us.
-                if Date().timeIntervalSince(server.lastMessageAt) > 4 {
+                // socket close never reached us. One whose sound still comes is there.
+                let heard = session.takeHeard()
+                if !heard, Date().timeIntervalSince(server.lastMessageAt) > 4 {
                     log("viewer: no word from the sender for 4 s, ending the session")
                     server.endSession()
                     return
@@ -1126,7 +1127,6 @@ final class ControlServer: @unchecked Sendable {
                 // Silence watchdog: ask for a keyframe first, give up only after ten quiet seconds. Sound or the
                 // sender's stats in the last second keep the session (as Android ends only when media and control
                 // are both silent): its missing picture is said instead (sayNoPicture), never cut short.
-                let heard = session.takeHeard()
                 if stats.fps == 0 {
                     server.idleSeconds += 1
                     if server.idleSeconds == 5, !server.askedKeyframe {
@@ -1200,7 +1200,7 @@ final class ControlServer: @unchecked Sendable {
             let c = session.counts
             log(
                 "viewer: mirror ended: in=\(session.framesTotal) decoder=\(session.decoderName) datagrams=\(c.datagrams)"
-                    + " sound=\(c.sound)")
+                    + " sound=\(c.sound)" + (c.repaired > 0 ? " repaired=\(c.repaired)" : ""))
         }
         owner?.input.end()
         audio?.stop()

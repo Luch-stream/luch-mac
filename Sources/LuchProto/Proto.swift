@@ -45,13 +45,13 @@ public enum Proto {
     /// 24-byte big-endian datagram header. `delay`: the playout delay D in 0.1 ms (PROTOCOL.md 4k), 0 = at once.
     public static func header(kind: MediaKind, flags: PacketFlags, shard: UInt16, shards: UInt16,
                               seq: UInt32, ptsUS: UInt32, frameLen: UInt32, hostLat: UInt16,
-                              delay: UInt16 = 0) -> [UInt8] {
+                              delay: UInt16 = 0, parity: UInt16 = 0) -> [UInt8] {
         var h = [UInt8](repeating: 0, count: headerSize)
         h[0] = kind.rawValue
         h[1] = flags.rawValue
         h.putBE16(2, shard)
         h.putBE16(4, shards)
-        h.putBE16(6, 0) // parity shards: no FEC yet
+        h.putBE16(6, parity)
         h.putBE32(8, seq)
         h.putBE32(12, ptsUS)
         h.putBE32(16, frameLen)

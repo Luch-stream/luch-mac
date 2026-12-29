@@ -261,7 +261,11 @@ public final class VideoEncoder {
         set(kVTCompressionPropertyKey_ExpectedFrameRate, fps as CFNumber)
         set(kVTCompressionPropertyKey_AverageBitRate, (kbps * 1000) as CFNumber)
         // [bytes per second, seconds]; VideoToolbox has no one-frame VBV, this is the closest control.
-        set(kVTCompressionPropertyKey_DataRateLimits, [kbps * 125, 1] as CFArray)
+        let second: [NSNumber] = [NSNumber(value: kbps * 125), 1]
+        // Tried (Try.framecap): three frames' bytes in three frames' time as well, as luch-kms holds its encoder.
+        let three = 3.0 / Double(max(1, fps))
+        let short: [NSNumber] = [NSNumber(value: Int(Double(kbps * 125) * three)), NSNumber(value: three)]
+        set(kVTCompressionPropertyKey_DataRateLimits, (Try.framecap.on ? second + short : second) as CFArray)
         set(kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, kCFBooleanTrue)
         // The colour said in the stream's VUI, never left to the receiver's guess (PROTOCOL.md 4, start.video.color).
         set(kVTCompressionPropertyKey_ColorPrimaries, color.vtPrimaries)

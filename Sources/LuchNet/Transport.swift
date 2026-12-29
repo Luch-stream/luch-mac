@@ -12,6 +12,9 @@ public final class UdpSender {
     let fd: Int32
     /// The session's media key (from `ready` over TLS); nil for an older receiver, whose media is plain.
     private let seal: MediaSeal?
+    /// The experiments of this socket (Try), settable for the tests.
+    var fec = Try.fec.on
+    var burst = Try.burst.on
     private let lock = NSLock()
     private var seq: UInt32 = 0
     /// A sealed OpusHead's own numbers: the top half, so that the frames' numbers run on without a gap.
@@ -126,23 +129,27 @@ public final class UdpSender {
         // A sound frame in one datagram carries copies; the flag is in the header the seal binds.
         let copies = red != nil && kind == .audio && shards == 1 && !flags.contains(.config)
         if copies { flags.insert(.red) }
-        func header(_ shard: Int) -> [UInt8] {
-            Proto.header(kind: kind, flags: flags, shard: UInt16(shard), shards: shards,
-                         seq: sq, ptsUS: ptsUS, frameLen: UInt32(length), hostLat: hostLat, delay: d)
+        // A receiver without FEC drops a parity shard by its flag (PROTOCOL.md 4).
+        let spare = kind == .video && fec ? Fec.count(data: Int(shards)) : 0
+        func header(_ shard: Int, _ more: PacketFlags = []) -> [UInt8] {
+            Proto.header(kind: kind, flags: flags.union(more), shard: UInt16(shard), shards: shards,
+                         seq: sq, ptsUS: ptsUS, frameLen: UInt32(length), hostLat: hostLat, delay: d,
+                         parity: UInt16(spare))
         }
         let body = seal.map { $0.seal(header: header(0), frame: frame) } ?? frame
-        let chunks = Proto.shards(body)
+        let chunks = Proto.shards(body) + Fec.parity(body, count: spare).map { $0[...] }
 
         var packet = [UInt8]()
         packet.reserveCapacity(Proto.headerSize + Proto.shardSize)
         var ok = 0
         for (i, chunk) in chunks.enumerated() {
             // Straight from the encoder thread, like luchd: no queue between encode and send.
-            if i > 0 && i % 16 == 0 {
+            if i >= (burst ? 64 : 16) && i % 16 == 0 {
                 usleep(250)
             }
             packet.removeAll(keepingCapacity: true)
-            packet.append(contentsOf: header(i))
+            let data = i < Int(shards)
+            packet.append(contentsOf: data ? header(i) : header(i - Int(shards), .parity))
             packet.append(contentsOf: chunk)
             if copies { red?.append(to: &packet, seq: sq) }
             let n = packet.withUnsafeBytes { Darwin.send(fd, $0.baseAddress, $0.count, 0) }

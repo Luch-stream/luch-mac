@@ -1093,6 +1093,10 @@ public final class Engine: @unchecked Sendable {
         case .keyframe:
             log("<- keyframe request")
             wantIDR.set()
+            // A still screen captures nothing, and the repeats (keepalive) are P-frames the receiver cannot use: the
+            // last frame is coded again, or the picture stays broken until something moves.
+            let still = firstLock.withLock { ProcessInfo.processInfo.systemUptime - lastCapturedAt >= 0.1 }
+            if still, let encoder, giveLastFrame(to: encoder) { _ = wantIDR.take() }
         case let .stats(stats):
             receiverStats = stats
             if let battery = stats.battery { deviceBattery = battery }

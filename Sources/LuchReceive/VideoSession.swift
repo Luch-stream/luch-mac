@@ -28,8 +28,6 @@ public final class VideoSession: @unchecked Sendable {
     /// The session's media key (a TLS sender's, PROTOCOL.md 4): every frame is opened with it before anything in it
     /// counts. Nil: plain media, from the plain port.
     private let seal: MediaSeal?
-    /// The header of the frame being put together, for its seal.
-    private var frameHeader: [UInt8] = []
     /// The MIME type this session decodes, for the benchmark memory.
     public var codecMime: String { codec.mime }
 
@@ -49,23 +47,17 @@ public final class VideoSession: @unchecked Sendable {
     private var needKeyframe = true
     /// When the keyframe was last asked for: one that got lost on the way is asked for again.
     private var askedKeyframeAt: UInt64 = 0
-    /// The number of the last frame whose first datagram came. A frame whose first datagram is lost never starts: its
-    /// other datagrams are dropped as another frame's, and only the gap in the numbers tells it was there.
-    private var lastSeq: UInt32?
     /// Set by the decoder's thread when a frame did not decode; the reader thread acts on it.
     private var decodeFailed = false
 
-    private var buffer: [UInt8] = []
-    private var frameSeq: UInt32 = 0
-    private var frameLen = 0
-    private var expectedShards = 0
-    private var gotShards = 0
-    private var frameIsIDR = false
-    private var frameStart: UInt64 = 0
+    /// The reader thread's alone.
+    private var frames = FrameAssembler()
 
     private let lock = NSLock()
     private var framesIn = 0
     private var lostCount = 0
+    /// Datagrams put back from the parity shards, for the end's line.
+    private var repairedCount = 0
     private var droppedCount = 0
     private var decodeMsSum: Double = 0
     private var decodeSamples = 0
@@ -225,7 +217,9 @@ public final class VideoSession: @unchecked Sendable {
     }
 
     /// The video datagrams and sound packets so far.
-    public var counts: (datagrams: Int, sound: Int) { lock.withLock { (datagrams, soundPackets) } }
+    public var counts: (datagrams: Int, sound: Int, repaired: Int) {
+        lock.withLock { (datagrams, soundPackets, repairedCount) }
+    }
 
     /// The frames that came whole and went to the decoder.
     public var framesTotal: Int { lock.withLock { completed } }
@@ -312,42 +306,10 @@ public final class VideoSession: @unchecked Sendable {
     private func handle(_ bytes: [UInt8], count: Int) {
         guard count > Proto.headerSize else { return }
         guard bytes[0] == MediaKind.video.rawValue else { return }
-        let flags = PacketFlags(rawValue: bytes[1])
-        let shard = Int(bytes.be16(2))
-        let shards = Int(bytes.be16(4))
-        let seq = bytes.be32(8)
-        let length = Int(bytes.be32(16))
-        let payload = bytes[Proto.headerSize..<count]
-
-        if shard == 0 {
-            if !buffer.isEmpty {
-                incomplete()
-            } else if Self.skipped(after: lastSeq, seq) {
-                lost()  // a whole frame never came, so the next ones decode against a picture we do not have
-            }
-            lastSeq = seq
-            frameHeader = Array(bytes[0..<Proto.headerSize])
-            buffer = Array(payload)
-            frameSeq = seq
-            frameLen = length
-            expectedShards = max(1, shards)
-            gotShards = 1
-            frameIsIDR = flags.contains(.idr)
-            frameStart = DispatchTime.now().uptimeNanoseconds
-        } else if !buffer.isEmpty, seq == frameSeq {
-            buffer.append(contentsOf: payload)
-            gotShards += 1
-        } else {
-            return
-        }
-        if !buffer.isEmpty, gotShards >= expectedShards || buffer.count >= frameLen {
-            complete()
-        }
-    }
-
-    private func incomplete() {
-        buffer = []
-        lost()
+        let evicted = frames.evicted
+        let whole = frames.take(bytes, count: count)
+        if frames.evicted != evicted { lost() }
+        if let whole { complete(whole) }
     }
 
     /// A frame is missing: what follows it cannot decode until the next keyframe, so flush and ask for one.
@@ -367,27 +329,26 @@ public final class VideoSession: @unchecked Sendable {
         onNeedsKeyframe?()
     }
 
-    /// Whether frame `seq` skips over at least one frame after `previous` (the numbers wrap at 2^32).
-    public static func skipped(after previous: UInt32?, _ seq: UInt32) -> Bool {
-        guard let previous else { return false }
-        let ahead = seq &- previous
-        return ahead > 1 && ahead < 1 << 31
-    }
-
-    private func complete() {
-        var data = buffer
-        buffer = []
+    private func complete(_ frame: FrameAssembler.Frame) {
         // The frame is its shards joined and cut to its length (PROTOCOL.md 4); a sealed one opens, or it is lost.
-        if frameLen > 0, data.count > frameLen { data.removeLast(data.count - frameLen) }
+        var data = frame.body
         if let seal {
-            guard let plain = seal.open(header: frameHeader, sealed: data) else {
+            guard let plain = seal.open(header: frame.header, sealed: data) else {
+                frames.refuse()
                 lost()
                 return
             }
             data = plain
         }
-        let isIDR = frameIsIDR
-        let started = frameStart
+        let isIDR = frame.idr
+        if frame.repaired > 0 { lock.withLock { repairedCount += frame.repaired } }
+        if frame.gap {
+            if isIDR {
+                lock.withLock { lostCount += 1 }  // the picture starts anew here: nothing to ask for
+            } else {
+                lost()
+            }
+        }
         lock.lock()
         let failed = decodeFailed
         decodeFailed = false
