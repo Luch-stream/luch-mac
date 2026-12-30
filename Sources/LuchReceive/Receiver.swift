@@ -730,7 +730,8 @@ final class ControlServer: @unchecked Sendable {
 
     private func welcome(_ control: Control, secure: Bool) -> [String: Any] {
         var w = ReceiveCaps.welcome(
-            name: name, id: id, accepting: (owner?.accepting ?? true) || askedFor(control), audioCodecs: audioCodecs,
+            name: name, id: id, accepting: (owner?.accepting ?? true) || askedFor(control),
+            audioCodecs: audioCodecs,
             videoPreference: videoPreference)
         // v1 over TLS; an older sender on the plain port hears v0 and where the TLS port is.
         w["v"] = secure ? 1 : 0
